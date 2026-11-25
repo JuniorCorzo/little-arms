@@ -1,0 +1,15 @@
+[package]
+name = "little-arms"
+description = "A native Linux desktop client for Rex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+rex-client = { path = "../crates/rex-client" }
+
+[build-dependencies]
+cxx-qt-build = "0.10"

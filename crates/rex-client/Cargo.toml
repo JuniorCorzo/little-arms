@@ -1,0 +1,8 @@
+[package]
+name = "rex-client"
+description = "Client for the Rex control and data protocols"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
