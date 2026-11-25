@@ -1,2 +1,34 @@
 //! Client for a Rex server: the `rex.control.v1` control connection and
 //! `rex.data.terminal.v1` data streams. See `docs/research/api-protocol.md`.
+
+mod control;
+mod data;
+mod endpoint;
+
+pub use control::{ClientInfo, Control, Event, Welcome, API_REVISION};
+pub use data::{open_terminal_stream, TerminalStream};
+pub use endpoint::{ensure_local_server, local_socket_path};
+
+/// Errors from talking to a Rex server.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("websocket: {0}")]
+    WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("protocol: {0}")]
+    Protocol(String),
+    #[error("{method} failed: {code} ({status}): {message}")]
+    Call {
+        method: String,
+        code: String,
+        status: u16,
+        message: String,
+    },
+    #[error("connection closed")]
+    Closed,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
