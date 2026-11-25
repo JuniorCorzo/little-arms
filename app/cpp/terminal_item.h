@@ -1,0 +1,121 @@
+#pragma once
+
+#include <QColor>
+#include <QFont>
+#include <QQuickItem>
+#include <QString>
+
+#include <memory>
+#include <vector>
+
+#include "terminal_core.h"
+
+class QSGNode;
+
+// Draws one Rex terminal block and turns keyboard, IME and wheel input into
+// Rex events for QML to send. Rendering goes through the Qt Quick scene
+// graph: background runs as rectangle nodes and text runs as QSGTextNodes
+// (GPU glyph atlases), with each row cached until libghostty-vt marks it dirty.
+class TerminalItem : public QQuickItem
+{
+    Q_OBJECT
+    QML_ELEMENT
+
+    Q_PROPERTY(QString blockId READ blockId WRITE setBlockId NOTIFY blockIdChanged)
+    Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY fontChanged)
+    Q_PROPERTY(qreal fontSize READ fontSize WRITE setFontSize NOTIFY fontChanged)
+    Q_PROPERTY(QColor background READ background WRITE setBackground NOTIFY colorsChanged)
+    Q_PROPERTY(QColor foreground READ foreground WRITE setForeground NOTIFY colorsChanged)
+    Q_PROPERTY(QColor cursorColor READ cursorColor WRITE setCursorColor NOTIFY colorsChanged)
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
+    Q_PROPERTY(bool interceptKeys MEMBER m_interceptKeys NOTIFY interceptKeysChanged)
+    Q_PROPERTY(int columns READ columns NOTIFY gridChanged)
+    Q_PROPERTY(int rows READ rows NOTIFY gridChanged)
+    Q_PROPERTY(qreal cellWidth READ cellWidth NOTIFY gridChanged)
+    Q_PROPERTY(qreal cellHeight READ cellHeight NOTIFY gridChanged)
+
+public:
+    explicit TerminalItem(QQuickItem *parent = nullptr);
+    ~TerminalItem() override;
+
+    QString blockId() const { return m_blockId; }
+    void setBlockId(const QString &id);
+    QString fontFamily() const { return m_font.family(); }
+    void setFontFamily(const QString &family);
+    qreal fontSize() const { return m_font.pixelSize(); }
+    void setFontSize(qreal size);
+    QColor background() const { return m_background; }
+    void setBackground(const QColor &c);
+    QColor foreground() const { return m_foreground; }
+    void setForeground(const QColor &c);
+    QColor cursorColor() const { return m_cursorColor; }
+    void setCursorColor(const QColor &c);
+    bool active() const { return m_active; }
+    void setActive(bool active);
+    int columns() const { return m_columns; }
+    int rows() const { return m_rows; }
+    qreal cellWidth() const { return m_cellWidth; }
+    qreal cellHeight() const { return m_cellHeight; }
+
+    Q_INVOKABLE void scrollToBottom();
+    Q_INVOKABLE QString clipboardText() const;
+    Q_INVOKABLE void copyText(const QString &text) const;
+
+signals:
+    void blockIdChanged();
+    void fontChanged();
+    void colorsChanged();
+    void activeChanged();
+    void interceptKeysChanged();
+    void gridChanged();
+    // A key for `client.key`, as the JSON `key` object Rex expects.
+    void keyInput(const QString &keyJson);
+    // Committed text from an input method, to type as-is.
+    void textInput(const QString &text);
+    // A key pressed while interceptKeys is on (the leader is waiting).
+    void interceptedKey(const QString &text, int key, int modifiers);
+    // A wheel event for `block.event` while a program is tracking the mouse.
+    void wheelInput(const QString &payloadJson);
+
+public slots:
+    void onOutput();
+
+protected:
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
+    void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
+    void wheelEvent(QWheelEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void focusInEvent(QFocusEvent *event) override;
+    void focusOutEvent(QFocusEvent *event) override;
+
+private:
+    void updateMetrics();
+    void updateGrid();
+    void releaseCore();
+
+    QString m_blockId;
+    std::shared_ptr<TerminalCore> m_core;
+    GhosttyRenderState m_renderState = nullptr;
+    GhosttyRenderStateRowIterator m_rowIterator = nullptr;
+    GhosttyRenderStateRowCells m_rowCells = nullptr;
+
+    QFont m_font;
+    QColor m_background{0x1a, 0x1b, 0x26};
+    QColor m_foreground{0xa9, 0xb1, 0xd6};
+    QColor m_cursorColor{0xc0, 0xca, 0xf5};
+    bool m_active = false;
+    bool m_interceptKeys = false;
+    bool m_rebuildAll = true;
+    qreal m_cellWidth = 8;
+    qreal m_cellHeight = 16;
+    qreal m_ascent = 12;
+    int m_columns = 0;
+    int m_rows = 0;
+    QPointF m_cursorPos;
+    QString m_preedit;
+    qreal m_wheelAccum = 0;
+};

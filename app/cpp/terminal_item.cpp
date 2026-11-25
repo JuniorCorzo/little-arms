@@ -1,0 +1,812 @@
+#include "terminal_item.h"
+
+#include <QClipboard>
+#include <QFontMetricsF>
+#include <QGuiApplication>
+#include <QInputMethodEvent>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QQuickWindow>
+#include <QSGRectangleNode>
+#include <QSGTextNode>
+#include <QTextLayout>
+#include <QWheelEvent>
+
+#include <cmath>
+#include <cstring>
+
+namespace {
+
+// evdev keycodes to the W3C KeyboardEvent.code names Rex uses (snake_case).
+const char *physicalKeyName(quint32 evdev)
+{
+    static const QHash<quint32, const char *> table = {
+        {1, "escape"},       {2, "digit_1"},      {3, "digit_2"},       {4, "digit_3"},
+        {5, "digit_4"},      {6, "digit_5"},      {7, "digit_6"},       {8, "digit_7"},
+        {9, "digit_8"},      {10, "digit_9"},     {11, "digit_0"},      {12, "minus"},
+        {13, "equal"},       {14, "backspace"},   {15, "tab"},          {16, "key_q"},
+        {17, "key_w"},       {18, "key_e"},       {19, "key_r"},        {20, "key_t"},
+        {21, "key_y"},       {22, "key_u"},       {23, "key_i"},        {24, "key_o"},
+        {25, "key_p"},       {26, "bracket_left"},{27, "bracket_right"},{28, "enter"},
+        {29, "control_left"},{30, "key_a"},       {31, "key_s"},        {32, "key_d"},
+        {33, "key_f"},       {34, "key_g"},       {35, "key_h"},        {36, "key_j"},
+        {37, "key_k"},       {38, "key_l"},       {39, "semicolon"},    {40, "quote"},
+        {41, "backquote"},   {42, "shift_left"},  {43, "backslash"},    {44, "key_z"},
+        {45, "key_x"},       {46, "key_c"},       {47, "key_v"},        {48, "key_b"},
+        {49, "key_n"},       {50, "key_m"},       {51, "comma"},        {52, "period"},
+        {53, "slash"},       {54, "shift_right"}, {55, "numpad_multiply"}, {56, "alt_left"},
+        {57, "space"},       {58, "caps_lock"},   {59, "f1"},           {60, "f2"},
+        {61, "f3"},          {62, "f4"},          {63, "f5"},           {64, "f6"},
+        {65, "f7"},          {66, "f8"},          {67, "f9"},           {68, "f10"},
+        {69, "num_lock"},    {70, "scroll_lock"}, {71, "numpad_7"},     {72, "numpad_8"},
+        {73, "numpad_9"},    {74, "numpad_subtract"}, {75, "numpad_4"}, {76, "numpad_5"},
+        {77, "numpad_6"},    {78, "numpad_add"},  {79, "numpad_1"},     {80, "numpad_2"},
+        {81, "numpad_3"},    {82, "numpad_0"},    {83, "numpad_decimal"}, {86, "intl_backslash"},
+        {87, "f11"},         {88, "f12"},         {96, "numpad_enter"}, {97, "control_right"},
+        {98, "numpad_divide"}, {99, "print_screen"}, {100, "alt_right"}, {102, "home"},
+        {103, "arrow_up"},   {104, "page_up"},    {105, "arrow_left"},  {106, "arrow_right"},
+        {107, "end"},        {108, "arrow_down"}, {109, "page_down"},   {110, "insert"},
+        {111, "delete"},     {113, "audio_volume_mute"}, {114, "audio_volume_down"},
+        {115, "audio_volume_up"}, {117, "numpad_equal"}, {119, "pause"}, {125, "meta_left"},
+        {126, "meta_right"}, {127, "context_menu"},
+    };
+    return table.value(evdev, "unidentified");
+}
+
+// The character a key types with no modifiers on a US layout, for keys
+// whose QKeyEvent text is a control character or shifted symbol.
+uint32_t usUnshifted(quint32 evdev)
+{
+    static const char row1[] = "1234567890-=";
+    static const char qrow[] = "qwertyuiop[]";
+    static const char arow[] = "asdfghjkl;'`";
+    static const char zrow[] = "\\zxcvbnm,./";
+    if (evdev >= 2 && evdev <= 13) return uint32_t(row1[evdev - 2]);
+    if (evdev >= 16 && evdev <= 27) return uint32_t(qrow[evdev - 16]);
+    if (evdev >= 30 && evdev <= 41) return uint32_t(arow[evdev - 30]);
+    if (evdev >= 43 && evdev <= 53) return uint32_t(zrow[evdev - 43]);
+    if (evdev == 57) return ' ';
+    return 0;
+}
+
+// The Rex key name for a key whose meaning comes from Qt's logical key,
+// for when the scancode can't be trusted (virtual keyboards, odd keymaps).
+const char *logicalKeyName(int key)
+{
+    switch (key) {
+    case Qt::Key_Escape: return "escape";
+    case Qt::Key_Return: return "enter";
+    case Qt::Key_Enter: return "numpad_enter";
+    case Qt::Key_Tab: case Qt::Key_Backtab: return "tab";
+    case Qt::Key_Backspace: return "backspace";
+    case Qt::Key_Delete: return "delete";
+    case Qt::Key_Insert: return "insert";
+    case Qt::Key_Home: return "home";
+    case Qt::Key_End: return "end";
+    case Qt::Key_PageUp: return "page_up";
+    case Qt::Key_PageDown: return "page_down";
+    case Qt::Key_Left: return "arrow_left";
+    case Qt::Key_Right: return "arrow_right";
+    case Qt::Key_Up: return "arrow_up";
+    case Qt::Key_Down: return "arrow_down";
+    case Qt::Key_Space: return "space";
+    case Qt::Key_Shift: return "shift_left";
+    case Qt::Key_Control: return "control_left";
+    case Qt::Key_Alt: return "alt_left";
+    case Qt::Key_Meta: case Qt::Key_Super_L: return "meta_left";
+    case Qt::Key_Super_R: return "meta_right";
+    case Qt::Key_CapsLock: return "caps_lock";
+    case Qt::Key_Menu: return "context_menu";
+    }
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F25) {
+        static const char *f[] = {"f1","f2","f3","f4","f5","f6","f7","f8","f9","f10","f11","f12","f13",
+                                  "f14","f15","f16","f17","f18","f19","f20","f21","f22","f23","f24","f25"};
+        return f[key - Qt::Key_F1];
+    }
+    return nullptr;
+}
+
+// The US-layout key that types `c`, with or without shift.
+const char *keyForChar(char32_t c)
+{
+    static const QHash<char32_t, const char *> table = [] {
+        QHash<char32_t, const char *> t;
+        static const char *letters[] = {"key_a","key_b","key_c","key_d","key_e","key_f","key_g","key_h","key_i",
+                                        "key_j","key_k","key_l","key_m","key_n","key_o","key_p","key_q","key_r",
+                                        "key_s","key_t","key_u","key_v","key_w","key_x","key_y","key_z"};
+        for (int i = 0; i < 26; ++i) {
+            t.insert(char32_t('a' + i), letters[i]);
+            t.insert(char32_t('A' + i), letters[i]);
+        }
+        static const char *digits[] = {"digit_0","digit_1","digit_2","digit_3","digit_4","digit_5","digit_6",
+                                       "digit_7","digit_8","digit_9"};
+        const char *shiftedDigits = ")!@#$%^&*(";
+        for (int i = 0; i < 10; ++i) {
+            t.insert(char32_t('0' + i), digits[i]);
+            t.insert(char32_t(shiftedDigits[i]), digits[i]);
+        }
+        const struct { char a, b; const char *name; } punct[] = {
+            {'-', '_', "minus"}, {'=', '+', "equal"}, {'[', '{', "bracket_left"}, {']', '}', "bracket_right"},
+            {'\\', '|', "backslash"}, {';', ':', "semicolon"}, {'\'', '"', "quote"}, {'`', '~', "backquote"},
+            {',', '<', "comma"}, {'.', '>', "period"}, {'/', '?', "slash"}, {' ', ' ', "space"},
+        };
+        for (const auto &p : punct) {
+            t.insert(char32_t(p.a), p.name);
+            t.insert(char32_t(p.b), p.name);
+        }
+        return t;
+    }();
+    return table.value(c, "unidentified");
+}
+
+QString modsString(Qt::KeyboardModifiers m)
+{
+    QStringList parts;
+    if (m & Qt::ShiftModifier) parts << QStringLiteral("shift");
+    if (m & Qt::ControlModifier) parts << QStringLiteral("ctrl");
+    if (m & Qt::AltModifier) parts << QStringLiteral("alt");
+    if (m & Qt::MetaModifier) parts << QStringLiteral("super");
+    return parts.join(u'+');
+}
+
+QColor toQColor(const GhosttyColorRgb &c)
+{
+    return QColor(c.r, c.g, c.b);
+}
+
+void deleteChildren(QSGNode *node)
+{
+    while (QSGNode *child = node->firstChild()) {
+        node->removeChildNode(child);
+        delete child;
+    }
+}
+
+struct CellStyle {
+    QColor fg;
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    bool strike = false;
+    bool operator==(const CellStyle &o) const
+    {
+        return fg == o.fg && bold == o.bold && italic == o.italic && underline == o.underline
+            && strike == o.strike;
+    }
+};
+
+// Root layout: [0] background, [1] rows container, [2] cursor container.
+struct RootNode : QSGNode {
+    QSGRectangleNode *background = nullptr;
+    QSGNode *rows = nullptr;
+    QSGNode *cursor = nullptr;
+    std::vector<QSGNode *> rowNodes;
+    std::vector<std::vector<QString>> cellText;
+};
+
+} // namespace
+
+TerminalItem::TerminalItem(QQuickItem *parent)
+    : QQuickItem(parent)
+{
+    setFlag(ItemHasContents);
+    setFlag(ItemAcceptsInputMethod);
+    setFlag(ItemIsFocusScope, false);
+    setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
+    m_font.setFamily(QStringLiteral("monospace"));
+    m_font.setPixelSize(14);
+    m_font.setKerning(false);
+    m_font.setStyleHint(QFont::Monospace);
+    updateMetrics();
+}
+
+TerminalItem::~TerminalItem()
+{
+    releaseCore();
+    if (m_rowCells) ghostty_render_state_row_cells_free(m_rowCells);
+    if (m_rowIterator) ghostty_render_state_row_iterator_free(m_rowIterator);
+    if (m_renderState) ghostty_render_state_free(m_renderState);
+}
+
+void TerminalItem::releaseCore()
+{
+    if (m_core) {
+        m_core->detach(this);
+        m_core.reset();
+    }
+}
+
+void TerminalItem::setBlockId(const QString &id)
+{
+    if (id == m_blockId)
+        return;
+    releaseCore();
+    m_blockId = id;
+    if (!id.isEmpty()) {
+        m_core = TerminalCore::get(id);
+        m_core->attach(this);
+    }
+    m_rebuildAll = true;
+    emit blockIdChanged();
+    update();
+}
+
+void TerminalItem::setFontFamily(const QString &family)
+{
+    if (family == m_font.family())
+        return;
+    m_font.setFamily(family);
+    updateMetrics();
+    emit fontChanged();
+}
+
+void TerminalItem::setFontSize(qreal size)
+{
+    const int px = qMax(6, int(std::round(size)));
+    if (px == m_font.pixelSize())
+        return;
+    m_font.setPixelSize(px);
+    updateMetrics();
+    emit fontChanged();
+}
+
+void TerminalItem::setBackground(const QColor &c)
+{
+    if (c == m_background) return;
+    m_background = c;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setForeground(const QColor &c)
+{
+    if (c == m_foreground) return;
+    m_foreground = c;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setCursorColor(const QColor &c)
+{
+    if (c == m_cursorColor) return;
+    m_cursorColor = c;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setActive(bool active)
+{
+    if (active == m_active) return;
+    m_active = active;
+    emit activeChanged();
+    update();
+}
+
+// Cells snap to device pixels so text and backgrounds line up exactly.
+void TerminalItem::updateMetrics()
+{
+    QFont plain = m_font;
+    plain.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+    QFontMetricsF fm(plain);
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : qApp->devicePixelRatio();
+    const qreal advance = fm.horizontalAdvance(QLatin1Char('M'));
+    m_cellWidth = std::max(1.0, std::round(advance * dpr)) / dpr;
+    m_cellHeight = std::ceil((fm.ascent() + fm.descent()) * dpr) / dpr;
+    m_ascent = fm.ascent();
+    m_font.setLetterSpacing(QFont::AbsoluteSpacing, m_cellWidth - advance);
+    m_rebuildAll = true;
+    updateGrid();
+    update();
+}
+
+void TerminalItem::updateGrid()
+{
+    const int cols = qMax(1, int(width() / m_cellWidth));
+    const int rows = qMax(1, int(height() / m_cellHeight));
+    if (cols != m_columns || rows != m_rows) {
+        m_columns = cols;
+        m_rows = rows;
+        emit gridChanged();
+    }
+}
+
+void TerminalItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
+{
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    if (newGeometry.size() != oldGeometry.size()) {
+        updateGrid();
+        update();
+    }
+}
+
+void TerminalItem::onOutput()
+{
+    if (m_core)
+        m_core->notified();
+    update();
+}
+
+void TerminalItem::scrollToBottom()
+{
+    if (!m_core) return;
+    std::lock_guard lock(m_core->mutex);
+    if (m_core->terminal) {
+        GhosttyTerminalScrollViewport bottom{};
+        bottom.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM;
+        ghostty_terminal_scroll_viewport(m_core->terminal, bottom);
+    }
+    update();
+}
+
+QString TerminalItem::clipboardText() const
+{
+    return QGuiApplication::clipboard()->text();
+}
+
+void TerminalItem::copyText(const QString &text) const
+{
+    QGuiApplication::clipboard()->setText(text);
+}
+
+QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
+{
+    auto *root = static_cast<RootNode *>(old);
+    if (!root) {
+        root = new RootNode;
+        root->background = window()->createRectangleNode();
+        root->rows = new QSGNode;
+        root->cursor = new QSGNode;
+        root->appendChildNode(root->background);
+        root->appendChildNode(root->rows);
+        root->appendChildNode(root->cursor);
+        m_rebuildAll = true;
+    }
+    root->background->setRect(boundingRect());
+
+    if (!m_renderState) {
+        ghostty_render_state_new(nullptr, &m_renderState);
+        ghostty_render_state_row_iterator_new(nullptr, &m_rowIterator);
+        ghostty_render_state_row_cells_new(nullptr, &m_rowCells);
+    }
+
+    bool haveTerminal = false;
+    if (m_core) {
+        std::lock_guard lock(m_core->mutex);
+        if (m_core->terminal) {
+            ghostty_render_state_update(m_renderState, m_core->terminal);
+            haveTerminal = true;
+        }
+    }
+    if (!haveTerminal) {
+        root->background->setColor(m_background);
+        deleteChildren(root->rows);
+        deleteChildren(root->cursor);
+        root->rowNodes.clear();
+        root->cellText.clear();
+        return root;
+    }
+
+    GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
+    ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
+    const QColor defaultBg = toQColor(colors.background);
+    const QColor defaultFg = toQColor(colors.foreground);
+    root->background->setColor(defaultBg);
+
+    GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+    ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty);
+    uint16_t termRows = 0;
+    ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_ROWS, &termRows);
+    const bool full = m_rebuildAll || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL
+        || root->rowNodes.size() != termRows;
+    if (root->rowNodes.size() != termRows) {
+        deleteChildren(root->rows);
+        root->rowNodes.assign(termRows, nullptr);
+        root->cellText.assign(termRows, {});
+        for (auto &node : root->rowNodes) {
+            node = new QSGNode;
+            root->rows->appendChildNode(node);
+        }
+    }
+
+    const qreal textTop = (m_cellHeight - (QFontMetricsF(m_font).ascent() + QFontMetricsF(m_font).descent())) / 2;
+    QFontMetricsF primaryMetrics(m_font);
+
+    ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &m_rowIterator);
+    int y = 0;
+    while (ghostty_render_state_row_iterator_next(m_rowIterator) && y < int(termRows)) {
+        bool rowDirty = false;
+        ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &rowDirty);
+        if (!full && !rowDirty) {
+            ++y;
+            continue;
+        }
+
+        QSGNode *rowNode = root->rowNodes[size_t(y)];
+        deleteChildren(rowNode);
+        auto &texts = root->cellText[size_t(y)];
+        texts.clear();
+        const qreal top = y * m_cellHeight;
+
+        ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &m_rowCells);
+
+        // Collect the row's cells first, then emit merged runs.
+        struct Cell { QString text; QColor bg; bool hasBg; CellStyle style; int width; };
+        std::vector<Cell> cells;
+        uint32_t cps[16];
+        while (ghostty_render_state_row_cells_next(m_rowCells)) {
+            Cell cell{QString(), defaultBg, false, CellStyle{defaultFg}, 1};
+            GhosttyCell raw = 0;
+            ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
+            GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+            if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) {
+                cell.width = 0;
+            } else if (wide == GHOSTTY_CELL_WIDE_WIDE) {
+                cell.width = 2;
+            }
+
+            uint32_t len = 0;
+            ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &len);
+            if (len > 0 && len <= 16) {
+                ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, cps);
+                cell.text = QString::fromUcs4(reinterpret_cast<const char32_t *>(cps), len);
+            }
+
+            GhosttyColorRgb rgb;
+            QColor fg = defaultFg;
+            if (ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &rgb) == GHOSTTY_SUCCESS)
+                fg = toQColor(rgb);
+            if (ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &rgb) == GHOSTTY_SUCCESS) {
+                cell.bg = toQColor(rgb);
+                cell.hasBg = true;
+            }
+
+            bool styled = false;
+            ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_HAS_STYLING, &styled);
+            if (styled) {
+                GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
+                ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
+                cell.style.bold = style.bold;
+                cell.style.italic = style.italic;
+                cell.style.underline = style.underline != 0;
+                cell.style.strike = style.strikethrough;
+                if (style.inverse) {
+                    const QColor bg = cell.bg;
+                    cell.bg = fg;
+                    cell.hasBg = true;
+                    fg = bg;
+                }
+                if (style.faint)
+                    fg.setAlphaF(0.55);
+                if (style.invisible)
+                    fg = cell.bg;
+            }
+            cell.style.fg = fg;
+            cells.push_back(std::move(cell));
+        }
+
+        // Backgrounds: merge neighbouring cells with the same explicit color.
+        int col = 0;
+        for (size_t i = 0; i < cells.size();) {
+            const Cell &c = cells[i];
+            if (!c.hasBg || c.bg == defaultBg) {
+                col += 1;
+                ++i;
+                continue;
+            }
+            const int start = col;
+            size_t j = i;
+            while (j < cells.size() && cells[j].hasBg && cells[j].bg == c.bg) {
+                ++col;
+                ++j;
+            }
+            auto *rect = window()->createRectangleNode();
+            rect->setRect(QRectF(start * m_cellWidth, top, (col - start) * m_cellWidth, m_cellHeight));
+            rect->setColor(c.bg);
+            rowNode->appendChildNode(rect);
+            i = j;
+        }
+
+        // Text: one layout per segment of same-style cells in the primary
+        // font. Wide cells and fallback glyphs get their own segment so the
+        // grid never drifts.
+        texts.resize(cells.size());
+        size_t i = 0;
+        while (i < cells.size()) {
+            texts[i] = cells[i].text;
+            if (cells[i].text.isEmpty() || cells[i].text == u" " || cells[i].width == 0) {
+                ++i;
+                continue;
+            }
+            const auto fitsGrid = [&](const Cell &c) {
+                return c.width == 1 && !c.text.isEmpty()
+                    && primaryMetrics.inFontUcs4(c.text.toUcs4().value(0));
+            };
+            const size_t start = i;
+            QString run = cells[i].text;
+            const CellStyle style = cells[i].style;
+            ++i;
+            if (fitsGrid(cells[start])) {
+                while (i < cells.size() && cells[i].width != 0 && fitsGrid(cells[i])
+                       && cells[i].style == style) {
+                    texts[i] = cells[i].text;
+                    run += cells[i].text;
+                    ++i;
+                }
+            }
+
+            QFont font = m_font;
+            font.setBold(style.bold);
+            font.setItalic(style.italic);
+            font.setUnderline(style.underline);
+            font.setStrikeOut(style.strike);
+            QTextLayout layout(run, font);
+            layout.setCacheEnabled(true);
+            layout.beginLayout();
+            QTextLine line = layout.createLine();
+            line.setPosition(QPointF(0, 0));
+            layout.endLayout();
+
+            auto *text = window()->createTextNode();
+            text->setRenderType(QSGTextNode::NativeRendering);
+            text->setColor(style.fg);
+            text->addTextLayout(QPointF(int(start) * m_cellWidth, top + textTop), &layout);
+            rowNode->appendChildNode(text);
+        }
+        ++y;
+    }
+    ghostty_render_state_clean(m_renderState);
+    m_rebuildAll = false;
+
+    // Cursor.
+    deleteChildren(root->cursor);
+    bool inViewport = false, visible = false;
+    ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE, &inViewport);
+    ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &visible);
+    if (inViewport && visible) {
+        uint16_t cx = 0, cy = 0;
+        ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &cx);
+        ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &cy);
+        GhosttyRenderStateCursorVisualStyle cstyle = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
+        ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
+        const QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
+        const QRectF cell(cx * m_cellWidth, cy * m_cellHeight, m_cellWidth, m_cellHeight);
+        m_cursorPos = cell.topLeft();
+
+        const bool focused = hasActiveFocus() && m_active;
+        auto addRect = [&](const QRectF &r) {
+            auto *node = window()->createRectangleNode();
+            node->setRect(r);
+            node->setColor(cursorColor);
+            root->cursor->appendChildNode(node);
+        };
+        if (!focused || cstyle == GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW) {
+            const qreal t = 1.0;
+            addRect({cell.left(), cell.top(), cell.width(), t});
+            addRect({cell.left(), cell.bottom() - t, cell.width(), t});
+            addRect({cell.left(), cell.top(), t, cell.height()});
+            addRect({cell.right() - t, cell.top(), t, cell.height()});
+        } else if (cstyle == GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR) {
+            addRect({cell.left(), cell.top(), 2, cell.height()});
+        } else if (cstyle == GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE) {
+            addRect({cell.left(), cell.bottom() - 2, cell.width(), 2});
+        } else {
+            addRect(cell);
+            // Redraw the glyph under a block cursor in the background color.
+            const auto &rowText = root->cellText.size() > cy ? root->cellText[cy] : std::vector<QString>{};
+            const QString glyph = cx < rowText.size() ? rowText[cx] : QString();
+            if (!glyph.isEmpty() && glyph != u" ") {
+                QTextLayout layout(glyph, m_font);
+                layout.beginLayout();
+                layout.createLine().setPosition(QPointF(0, 0));
+                layout.endLayout();
+                auto *text = window()->createTextNode();
+                text->setRenderType(QSGTextNode::NativeRendering);
+                text->setColor(defaultBg);
+                text->addTextLayout(QPointF(cell.left(), cell.top() + textTop), &layout);
+                root->cursor->appendChildNode(text);
+            }
+        }
+
+        if (!m_preedit.isEmpty()) {
+            QFont font = m_font;
+            font.setUnderline(true);
+            QTextLayout layout(m_preedit, font);
+            layout.beginLayout();
+            layout.createLine().setPosition(QPointF(0, 0));
+            layout.endLayout();
+            auto *bg = window()->createRectangleNode();
+            bg->setRect(QRectF(cell.left(), cell.top(), layout.boundingRect().width(), m_cellHeight));
+            bg->setColor(defaultBg);
+            root->cursor->appendChildNode(bg);
+            auto *text = window()->createTextNode();
+            text->setRenderType(QSGTextNode::NativeRendering);
+            text->setColor(defaultFg);
+            text->addTextLayout(QPointF(cell.left(), cell.top() + textTop), &layout);
+            root->cursor->appendChildNode(text);
+        }
+    }
+    return root;
+}
+
+static bool debugInput()
+{
+    static const bool on = qEnvironmentVariableIsSet("LITTLE_ARMS_DEBUG");
+    return on;
+}
+
+void TerminalItem::keyPressEvent(QKeyEvent *event)
+{
+    const quint32 evdev = event->nativeScanCode() > 8 ? event->nativeScanCode() - 8 : 0;
+    if (debugInput())
+        qInfo("key press scan=%u key=0x%x text=%s mods=0x%x repeat=%d", evdev, event->key(),
+              qPrintable(event->text()), uint(event->modifiers()), event->isAutoRepeat());
+    if (m_interceptKeys) {
+        emit interceptedKey(event->text(), event->key(), int(event->modifiers()));
+        event->accept();
+        return;
+    }
+
+    QString text = event->text();
+    if (!text.isEmpty() && (text.at(0).unicode() < 0x20 || text.at(0).unicode() == 0x7f))
+        text.clear();
+    const Qt::KeyboardModifiers mods = event->modifiers() & ~Qt::KeypadModifier;
+
+    uint32_t unshifted = usUnshifted(evdev);
+    if (!text.isEmpty() && !(mods & (Qt::ShiftModifier | Qt::AltModifier))) {
+        const uint first = text.toUcs4().value(0);
+        unshifted = QChar::toLower(char32_t(first));
+    }
+
+    // Trust the scancode only when it agrees with what the key typed: a
+    // virtual keyboard (wtype, remote input) can map any keycode to anything.
+    const char *name = physicalKeyName(evdev);
+    const bool physicalPrintable = usUnshifted(evdev) != 0;
+    const QString rawText = event->text();
+    const bool typesChar = !rawText.isEmpty() && rawText.at(0).unicode() >= 0x20 && rawText.at(0).unicode() != 0x7f;
+    // Once a printable character arrives on a non-printable scancode, the
+    // keymap is virtual (wtype, remote input) and scancodes mean nothing.
+    static bool scancodesUntrusted = false;
+    if (typesChar && !physicalPrintable) {
+        scancodesUntrusted = true;
+        name = keyForChar(rawText.toUcs4().value(0));
+    } else if (!typesChar) {
+        if (const char *logical = logicalKeyName(event->key()); logical && (physicalPrintable || std::strcmp(name, "unidentified") == 0))
+            name = logical;
+        else if (event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z) {
+            // Ctrl+letter types no text; check the scancode against the letter.
+            const char32_t letter = char32_t('a' + (event->key() - Qt::Key_A));
+            if (scancodesUntrusted || std::strcmp(name, "unidentified") == 0)
+                name = keyForChar(letter);
+            if (unshifted == 0)
+                unshifted = letter;
+        }
+    }
+    if (typesChar && unshifted == 0)
+        unshifted = QChar::toLower(char32_t(rawText.toUcs4().value(0)));
+
+    QJsonObject key;
+    key[u"key"] = QString::fromLatin1(name);
+    key[u"mods"] = modsString(mods);
+    key[u"consumed_mods"] = (!text.isEmpty() && (mods & Qt::ShiftModifier)) ? QStringLiteral("shift") : QString();
+    key[u"text"] = (mods & (Qt::ControlModifier | Qt::MetaModifier)) ? QString() : text;
+    key[u"unshifted_codepoint"] = qint64(unshifted);
+    key[u"composing"] = false;
+    key[u"action"] = event->isAutoRepeat() ? QStringLiteral("repeat") : QStringLiteral("press");
+
+    scrollToBottom();
+    emit keyInput(QString::fromUtf8(QJsonDocument(key).toJson(QJsonDocument::Compact)));
+    event->accept();
+}
+
+void TerminalItem::keyReleaseEvent(QKeyEvent *event)
+{
+    event->accept();
+}
+
+void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
+{
+    if (debugInput())
+        qInfo("im commit=%s preedit=%s", qPrintable(event->commitString()), qPrintable(event->preeditString()));
+    // With an input method (fcitx5), ordinary keys can arrive as commits, so
+    // a waiting leader has to see them here too.
+    if (m_interceptKeys && !event->commitString().isEmpty()) {
+        const QString text = event->commitString();
+        emit interceptedKey(text, int(text.at(0).toUpper().unicode()), 0);
+        m_preedit.clear();
+        event->accept();
+        return;
+    }
+    if (!event->commitString().isEmpty()) {
+        scrollToBottom();
+        emit textInput(event->commitString());
+    }
+    m_preedit = event->preeditString();
+    update();
+    event->accept();
+}
+
+QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
+{
+    switch (query) {
+    case Qt::ImEnabled:
+        return true;
+    case Qt::ImCursorRectangle:
+        return QRectF(m_cursorPos, QSizeF(m_cellWidth, m_cellHeight));
+    case Qt::ImFont:
+        return m_font;
+    case Qt::ImHints:
+        return int(Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase);
+    default:
+        return QQuickItem::inputMethodQuery(query);
+    }
+}
+
+void TerminalItem::wheelEvent(QWheelEvent *event)
+{
+    if (!m_core) return;
+    bool tracking = false;
+    {
+        std::lock_guard lock(m_core->mutex);
+        if (m_core->terminal)
+            ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+    }
+
+    // Lines to scroll: notched wheels report 120 per notch, touchpads pixels.
+    qreal lines = 0;
+    if (!event->pixelDelta().isNull())
+        lines = -event->pixelDelta().y() / m_cellHeight;
+    else
+        lines = -event->angleDelta().y() / 120.0 * 3;
+    m_wheelAccum += lines;
+    const int whole = int(m_wheelAccum);
+    if (whole == 0) {
+        event->accept();
+        return;
+    }
+    m_wheelAccum -= whole;
+
+    if (tracking) {
+        const QPointF p = event->position();
+        QJsonObject payload;
+        payload[u"delta_x"] = 0;
+        payload[u"delta_y"] = whole;
+        payload[u"delta_z"] = 0;
+        payload[u"delta_mode"] = QStringLiteral("line");
+        payload[u"x"] = int(p.x() / m_cellWidth);
+        payload[u"y"] = int(p.y() / m_cellHeight);
+        payload[u"mods"] = modsString(event->modifiers());
+        emit wheelInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
+    } else {
+        std::lock_guard lock(m_core->mutex);
+        if (m_core->terminal) {
+            GhosttyTerminalScrollViewport delta{};
+            delta.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA;
+            delta.value.delta = whole;
+            ghostty_terminal_scroll_viewport(m_core->terminal, delta);
+        }
+    }
+    update();
+    event->accept();
+}
+
+void TerminalItem::mousePressEvent(QMouseEvent *event)
+{
+    forceActiveFocus(Qt::MouseFocusReason);
+    event->accept();
+}
+
+void TerminalItem::focusInEvent(QFocusEvent *event)
+{
+    QQuickItem::focusInEvent(event);
+    update();
+}
+
+void TerminalItem::focusOutEvent(QFocusEvent *event)
+{
+    QQuickItem::focusOutEvent(event);
+    update();
+}

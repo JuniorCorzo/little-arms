@@ -1,0 +1,286 @@
+#include "terminal_core.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMetaObject>
+#include <QtGlobal>
+
+#include <cstring>
+
+namespace {
+
+std::mutex g_registryMutex;
+QHash<QString, std::shared_ptr<TerminalCore>> g_registry;
+
+const QByteArray kApcStart = QByteArrayLiteral("\x1b_rex1;");
+const QByteArray kSt = QByteArrayLiteral("\x1b\\");
+
+QString toQString(rust::Str s)
+{
+    return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size()));
+}
+
+bool parseHex(const QString &text, GhosttyColorRgb &out)
+{
+    QString hex = text.startsWith(u'#') ? text.mid(1) : text;
+    if (hex.size() != 6)
+        return false;
+    bool ok = false;
+    const uint value = hex.toUInt(&ok, 16);
+    if (!ok)
+        return false;
+    out = {uint8_t((value >> 16) & 0xff), uint8_t((value >> 8) & 0xff), uint8_t(value & 0xff)};
+    return true;
+}
+
+// How many bytes of `data`'s tail could be the start of `pattern`.
+qsizetype partialSuffix(const QByteArray &data, const QByteArray &pattern)
+{
+    const qsizetype max = std::min(data.size(), pattern.size() - 1);
+    for (qsizetype n = max; n > 0; --n) {
+        if (std::memcmp(data.constData() + data.size() - n, pattern.constData(), n) == 0)
+            return n;
+    }
+    return 0;
+}
+
+} // namespace
+
+std::shared_ptr<TerminalCore> TerminalCore::get(const QString &blockId)
+{
+    std::lock_guard lock(g_registryMutex);
+    auto &core = g_registry[blockId];
+    if (!core)
+        core = std::make_shared<TerminalCore>();
+    return core;
+}
+
+void TerminalCore::drop(const QString &blockId)
+{
+    std::lock_guard lock(g_registryMutex);
+    g_registry.remove(blockId);
+}
+
+TerminalCore::~TerminalCore()
+{
+    if (terminal)
+        ghostty_terminal_free(terminal);
+}
+
+void TerminalCore::begin(uint64_t nonce)
+{
+    std::lock_guard lock(mutex);
+    if (terminal) {
+        ghostty_terminal_free(terminal);
+        terminal = nullptr;
+    }
+    m_nonce = nonce;
+    m_nonceText = QByteArray::number(static_cast<qulonglong>(nonce));
+    m_snapshot.clear();
+    m_carry.clear();
+    childExited = false;
+}
+
+void TerminalCore::feed(const uint8_t *data, size_t len)
+{
+    {
+        std::lock_guard lock(mutex);
+        if (!terminal) {
+            m_snapshot.append(reinterpret_cast<const char *>(data), static_cast<qsizetype>(len));
+            tryDecodeSnapshot();
+        } else {
+            writeVt(reinterpret_cast<const char *>(data), len);
+        }
+    }
+    notify();
+}
+
+void TerminalCore::ended()
+{
+    {
+        std::lock_guard lock(mutex);
+        childExited = true;
+    }
+    notify();
+}
+
+// Walk the snapshot's record framing and only try a full decode once a
+// complete empty record (READY or FINISH) has arrived, so a large
+// scrollback isn't re-parsed for every 64 KiB chunk.
+void TerminalCore::tryDecodeSnapshot()
+{
+    const auto *bytes = reinterpret_cast<const uint8_t *>(m_snapshot.constData());
+    const size_t size = static_cast<size_t>(m_snapshot.size());
+    if (size < 10)
+        return;
+    if (std::memcmp(bytes, "GHOSTSNP", 8) != 0) {
+        // Not a snapshot: treat everything as VT output on a default screen.
+        ghostty_terminal_new(nullptr, &terminal, 80, 24);
+        QByteArray pending = std::move(m_snapshot);
+        writeVt(pending.constData(), static_cast<size_t>(pending.size()));
+        return;
+    }
+
+    size_t offset = 10;
+    bool sawEmptyRecord = false;
+    while (offset + 10 <= size) {
+        uint32_t payload = 0;
+        std::memcpy(&payload, bytes + offset + 2, 4);
+        if (offset + 10 + payload > size)
+            break;
+        if (payload == 0)
+            sawEmptyRecord = true;
+        offset += 10 + payload;
+    }
+    if (!sawEmptyRecord)
+        return;
+
+    GhosttySnapshotDecoder decoder = nullptr;
+    if (ghostty_snapshot_decoder_new_buf(nullptr, &decoder, bytes, size) != GHOSTTY_SUCCESS)
+        return;
+    GhosttyTerminal decoded = nullptr;
+    const GhosttyResult result = ghostty_snapshot_decoder_decode(decoder, &decoded);
+    size_t consumed = 0;
+    if (result == GHOSTTY_SUCCESS)
+        ghostty_snapshot_decoder_get(decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET, &consumed);
+    ghostty_snapshot_decoder_free(decoder);
+    if (result != GHOSTTY_SUCCESS)
+        return; // Probably not complete yet; wait for FINISH.
+
+    terminal = decoded;
+    QByteArray rest = m_snapshot.mid(static_cast<qsizetype>(consumed));
+    m_snapshot.clear();
+    if (!rest.isEmpty())
+        writeVt(rest.constData(), static_cast<size_t>(rest.size()));
+}
+
+// Split VT bytes around Rex messages so each one applies at its place in
+// the stream. A message whose nonce doesn't match was printed by a program,
+// so it goes to the terminal like any other output.
+void TerminalCore::writeVt(const char *data, size_t len)
+{
+    QByteArray buf = m_carry;
+    buf.append(data, static_cast<qsizetype>(len));
+    m_carry.clear();
+
+    qsizetype pos = 0;
+    while (pos < buf.size()) {
+        const qsizetype start = buf.indexOf(kApcStart, pos);
+        if (start < 0) {
+            const qsizetype keep = partialSuffix(buf.mid(pos), kApcStart);
+            const qsizetype end = buf.size() - keep;
+            if (end > pos)
+                ghostty_terminal_vt_write(terminal, reinterpret_cast<const uint8_t *>(buf.constData() + pos),
+                                          static_cast<size_t>(end - pos));
+            m_carry = buf.mid(end);
+            return;
+        }
+        if (start > pos)
+            ghostty_terminal_vt_write(terminal, reinterpret_cast<const uint8_t *>(buf.constData() + pos),
+                                      static_cast<size_t>(start - pos));
+
+        const qsizetype end = buf.indexOf(kSt, start + kApcStart.size());
+        if (end < 0) {
+            m_carry = buf.mid(start);
+            return;
+        }
+        const QByteArray body = buf.mid(start + kApcStart.size(), end - start - kApcStart.size());
+        const qsizetype semi = body.indexOf(';');
+        if (semi > 0 && body.left(semi) == m_nonceText) {
+            handleRexMessage(body.mid(semi + 1));
+        } else {
+            ghostty_terminal_vt_write(terminal, reinterpret_cast<const uint8_t *>(buf.constData() + start),
+                                      static_cast<size_t>(end + kSt.size() - start));
+        }
+        pos = end + kSt.size();
+    }
+}
+
+void TerminalCore::handleRexMessage(const QByteArray &json)
+{
+    static const bool debug = qEnvironmentVariableIsSet("LITTLE_ARMS_DEBUG");
+    if (debug)
+        qInfo("rex message: %s", json.constData());
+    const QJsonObject msg = QJsonDocument::fromJson(json).object();
+    const QString type = msg.value(u"type").toString();
+    if (type == u"resize") {
+        const int cols = msg.value(u"cols").toInt();
+        const int rows = msg.value(u"rows").toInt();
+        if (cols > 0 && rows > 0) {
+            ghostty_terminal_resize(terminal, static_cast<uint16_t>(cols), static_cast<uint16_t>(rows),
+                                    static_cast<uint32_t>(msg.value(u"cell_width_px").toInt()),
+                                    static_cast<uint32_t>(msg.value(u"cell_height_px").toInt()));
+        }
+    } else if (type == u"theme") {
+        GhosttyColorRgb rgb;
+        if (parseHex(msg.value(u"foreground").toString(), rgb))
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &rgb);
+        if (parseHex(msg.value(u"background").toString(), rgb))
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &rgb);
+        if (parseHex(msg.value(u"cursor").toString(), rgb))
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &rgb);
+        const QJsonArray palette = msg.value(u"palette").toArray();
+        if (!palette.isEmpty()) {
+            GhosttyColorRgb colors[256];
+            GhosttyRenderState state = nullptr;
+            // Start from the terminal's current palette and overlay the changes.
+            if (ghostty_render_state_new(nullptr, &state) == GHOSTTY_SUCCESS) {
+                ghostty_render_state_update(state, terminal);
+                GhosttyRenderStateColors current = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
+                ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLORS, &current);
+                std::memcpy(colors, current.palette, sizeof(colors));
+                ghostty_render_state_free(state);
+            }
+            for (const auto &entry : palette) {
+                const QStringList parts = entry.toString().split(u'=');
+                bool ok = false;
+                const int index = parts.value(0).toInt(&ok);
+                if (ok && index >= 0 && index < 256 && parts.size() == 2)
+                    parseHex(parts[1], colors[index]);
+            }
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, &colors);
+        }
+    } else if (type == u"child_exited") {
+        childExited = true;
+    }
+}
+
+void TerminalCore::attach(QObject *item)
+{
+    std::lock_guard lock(m_itemsMutex);
+    m_items.insert(item);
+}
+
+void TerminalCore::detach(QObject *item)
+{
+    std::lock_guard lock(m_itemsMutex);
+    m_items.erase(item);
+}
+
+// Coalesce: one queued repaint per batch of output, however many chunks.
+void TerminalCore::notify()
+{
+    if (m_notifyPending.exchange(true))
+        return;
+    std::lock_guard lock(m_itemsMutex);
+    for (QObject *item : m_items)
+        QMetaObject::invokeMethod(item, "onOutput", Qt::QueuedConnection);
+    if (m_items.empty())
+        m_notifyPending = false;
+}
+
+void la_terminal_begin(rust::Str blockId, uint64_t nonce)
+{
+    TerminalCore::get(toQString(blockId))->begin(nonce);
+}
+
+void la_terminal_feed(rust::Str blockId, rust::Slice<const uint8_t> bytes)
+{
+    TerminalCore::get(toQString(blockId))->feed(bytes.data(), bytes.size());
+}
+
+void la_terminal_ended(rust::Str blockId)
+{
+    TerminalCore::get(toQString(blockId))->ended();
+}
