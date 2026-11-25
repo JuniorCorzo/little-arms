@@ -1,11 +1,20 @@
 mod platform;
+mod terminal_ffi;
+mod theme;
+mod workspace;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 fn main() {
     // Hyprland draws no decorations, and we draw our own chrome everywhere else.
     // SAFETY: set before Qt or any other thread starts.
-    unsafe { std::env::set_var("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1") };
+    unsafe {
+        std::env::set_var("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1");
+        // QML errors belong on stderr, not only in the journal.
+        if std::env::var_os("QT_FORCE_STDERR_LOGGING").is_none() {
+            std::env::set_var("QT_FORCE_STDERR_LOGGING", "1");
+        }
+    }
 
     let mut app = QGuiApplication::new();
     if let Some(app) = app.as_mut() {
