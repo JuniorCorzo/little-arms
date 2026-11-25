@@ -1,0 +1,95 @@
+# Design: looking like Rex on Linux
+
+Little Arms should look and feel like Rex, not like a GTK or KDE app, and pick up its colors, corner radius and motion from Omarchy. This doc is the visual spec we build against.
+
+It's based on three videos of Rex for Mac 0.1.0-preview builds:
+
+- [Rex Demo: Remote Copy/Paste, Drag/Drop, and Port Forwarding](https://www.youtube.com/watch?v=pkH_WJApzH0) (Mitchell Hashimoto, horizontal tabs)
+- [Rex vs Herdr: Which One Should You Actually Use?](https://www.youtube.com/watch?v=TJg1J9X_-Ps) (Drucial, vertical sidebar, split panes)
+- [Why I'm betting on Rex](https://www.youtube.com/watch?v=zZYWQRE-0xs) (reemus_dev, vertical sidebar with many sessions)
+
+Frames and crops live in `~/Work/little-arms-research/videos/`, outside the repo. We rebuild the look; we don't ship Rex's icons, SF Symbols, mascot or any other asset.
+
+## The overall feel
+
+- Dark, quiet chrome. The chrome is a shade darker than the terminal, and the terminal is the brightest surface in the window.
+- Panes are rounded cards inset from the window edge, not edge-to-edge grids with 1px dividers.
+- One accent color does all the signalling: the focused pane border, the selected palette row, activity dots.
+- Very little text in the chrome. Icons are thin line glyphs, and labels are the system UI font at small sizes.
+- Monospace only inside terminals.
+
+## Window chrome
+
+There are two layouts, switchable with `client.tab_style.toggle`.
+
+### Horizontal (toolbar with tabs)
+
+One row, about 36px tall:
+
+1. Window controls (macOS traffic lights; on Linux we skip them, since Hyprland owns window management).
+2. A session chip: a small host glyph, the session label in semibold ("Rex Docs"), and the host label under it in a smaller, dimmer weight ("Studio").
+3. Tabs as pills: rounded capsule, faint fill, hairline border. Each one has a program icon (a stack when there are several programs) and a title that fades out instead of using an ellipsis ("fish ~/Developer/superlogical/").
+4. Right side: an eye (Activity), a ⌘ glyph (command palette), and + (new tab).
+
+### Vertical (sidebar)
+
+- The toolbar icons move to the top of the sidebar: sidebar toggle, eye, ⌘, +. The eye gets a small accent dot when there's unseen activity.
+- Sessions are grouped by host. Each host header has a laptop glyph and the host name ("This Mac", "Omakase Work").
+- Under each host there's a dim, smaller session label ("rex-vs-herdr", "solar-vale"), then one row per tab.
+- A tab row has a program icon (a terminal glyph in a dark rounded square, or the program's own icon, such as Claude's orange one), then the title. The selected row is a pill with a lighter fill.
+- Rows show an accent dot on the icon for unseen activity, and a "..." menu on hover.
+
+## Panes
+
+- Each pane is a rounded card with a few pixels of inset from its neighbours and from the window edge.
+- **Pane header:** program glyph and title on the left ("zsh ~/Dev/drucial-dots"). On the right are line icons for split right, split down, float, zoom and close. Settings control whether the header is always shown, shown on hover, or hidden.
+- **Focused pane:** a 2px accent border following the card's radius. On Mac the accent matched the cursor color.
+- **Inactive panes:** optionally faded.
+- **Floating panes:** a card above the layout with a soft shadow. Minimized ones sit in a small capsule taskbar in a corner.
+- **Zoomed pane:** a small floating control in the pane's top-right with an un-zoom button and close.
+
+## Command palette
+
+This is the hub, so it has to feel great.
+
+- A floating card near the top centre, about 560px wide, with a large radius and a dark translucent fill over the window.
+- A search field with a magnifier, the query in large text, and a round clear button.
+- Results grouped under dim section headers ("Commands", "Pane").
+- The selected row is a full-width pill in the accent color. The matching part of the title is bold.
+- Rows that open a sub-page ("Forward Port...") end in a chevron.
+- Shortcuts are right-aligned in a dim glyph style.
+- A footer with keycap hints, such as "Change Keybinding ⌘↩" and "Action ↩".
+- Pages reuse the same shell: themes, hosts, key modes, port forwards, Lua prompts (`rex.ui.input` / `rex.ui.pick`), SSH answers.
+
+## Motion
+
+- Short and decisive: Rex has Snappy, Natural and Off modes. Palette and popovers fade and scale in from about 96%.
+- New panes slide in from the side they split from, and closing collapses the space.
+- Cursor trails and other effects are shaders. The Mac app runs Ghostty-style GLSL cursor shaders, which is a big reason this needs a GPU UI stack.
+
+## Omarchy tokens
+
+Little Arms reads the same sources as Omarchy's own shell (`~/omarchy/shell/Commons/Style.qml`) and refreshes them on every theme change and Hyprland config reload.
+
+| Rex element | Omarchy source |
+| --- | --- |
+| Window / chrome background | `colors.toml` `background` (chrome uses `dark_background`) |
+| Pane card background | `colors.toml` `background` |
+| Text, dim text | `foreground`, `dark_foreground` |
+| Accent (focused pane, palette selection, dots) | `colors.toml` `accent`, or `shell.toml` `[hyprland] active-border` so it matches the active window border |
+| Pill fills, hover and selected states, border widths and alphas | `shell.toml` `[controls]` |
+| Terminal palette | `colors.toml` named colors, mapped the same way as `ghostty.conf.tpl` |
+| Corner radius (cards, palette, pills) | Hyprland `decoration:rounding`, with the curve from `rounding_power` |
+| Pane inset | Hyprland `general:gaps_in` |
+| Font scale | `shell.toml` `[font] base-size` |
+| Reduce motion | Hyprland animations off, same as the shell's `reduceMotion` |
+
+On themes with `rounding = 0`, Rex's soft cards become square, which is correct for that theme. Everywhere else, cards nest inside Hyprland's window corners with matching curves.
+
+Outside Omarchy, Little Arms falls back to its own built-in themes and a default radius close to Rex's.
+
+## Icons
+
+- Line icons at about 1.5px stroke: [Lucide](https://lucide.dev) (ISC license).
+- Program icons for common tools (Claude Code, Codex, nvim, node...) are drawn by us or taken from each project's own permissively licensed marks.
+- Pick icons by process name from `terminal.process_changed`.
