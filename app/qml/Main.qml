@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import LittleArms
 import "Actions.js" as Actions
+import "SettingsSchema.js" as Schema
 
 Window {
     id: root
@@ -12,7 +13,10 @@ Window {
     color: Style.t.chrome
 
     readonly property var view: Workspace.viewJson ? JSON.parse(Workspace.viewJson) : null
-    readonly property var blocks: Workspace.blocksJson ? JSON.parse(Workspace.blocksJson) : ({})
+    // titleRevision re-reads the blocks so every title follows Settings >
+    // Terminal > Titles as soon as it changes.
+    property int titleRevision: 0
+    readonly property var blocks: titleRevision >= 0 && Workspace.blocksJson ? JSON.parse(Workspace.blocksJson) : ({})
     readonly property var sessions: Workspace.sessionsJson ? JSON.parse(Workspace.sessionsJson) : []
     readonly property string sessionLabel: {
         for (const s of sessions)
@@ -31,12 +35,24 @@ Window {
     property bool leaderActive: false
 
     Component.onCompleted: {
+        Theme.setFollowOmarchy(Prefs.themeSource === "omarchy");
+        Actions.preferGenerated = Prefs.prefersGeneratedTitles;
         Workspace.start(Prefs.lastSessionId);
+        if (Prefs.clientLabel) Workspace.call("client.set_label", JSON.stringify({ label: Prefs.clientLabel }));
         Workspace.setTerminalTheme(JSON.stringify(Style.t.terminalTheme));
     }
     Connections {
         target: Theme
         function onTokensJsonChanged() { Workspace.setTerminalTheme(JSON.stringify(Style.t.terminalTheme)); }
+    }
+    Connections {
+        target: Prefs
+        function onThemeSourceChanged() { Theme.setFollowOmarchy(Prefs.themeSource === "omarchy"); }
+        function onPrefersGeneratedTitlesChanged() {
+            Actions.preferGenerated = Prefs.prefersGeneratedTitles;
+            root.titleRevision++;
+        }
+        function onClientLabelChanged() { Workspace.call("client.set_label", JSON.stringify({ label: Prefs.clientLabel })); }
     }
     Connections {
         target: Workspace
@@ -46,7 +62,7 @@ Window {
     // Actions the client performs itself; everything else goes to the server.
     function run(name, args) {
         switch (name) {
-        case "client.palette.toggle": commandPalette.toggle(); return;
+        case "client.palette.toggle": settingsWindow.hide(); commandPalette.toggle(); return;
         case "session.switch": openSessionPicker(); return;
         case "client.sidebar.toggle":
             if (vertical) Prefs.sidebarVisible = !Prefs.sidebarVisible;
@@ -56,11 +72,20 @@ Window {
             Prefs.toolbarLayout = vertical ? "above" : "left";
             Prefs.sidebarVisible = true;
             return;
-        case "client.setting.highlight_pane": Prefs.highlightFocusedPane = !Prefs.highlightFocusedPane; return;
+        case "client.settings": settingsWindow.toggle(args && args.page ? args.page : ""); return;
         case "client.font.increase": Prefs.fontDelta += 1; return;
         case "client.font.decrease": Prefs.fontDelta -= 1; return;
         case "client.font.reset": Prefs.fontDelta = 0; return;
         case "client.theme.reload": Theme.reload(); return;
+        }
+        // Settings commands: switches flip, an explicit value sets, and the
+        // rest open Settings at their page.
+        const setting = name.startsWith("client.setting.") ? Schema.rowForAction(name) : null;
+        if (setting) {
+            if (args && args.value !== undefined) Prefs[setting.key] = args.value;
+            else if (setting.control === "switch") Prefs[setting.key] = !Prefs[setting.key];
+            else settingsWindow.show(setting.page);
+            return;
         }
         Workspace.runAction(name, JSON.stringify(args || {}));
     }
@@ -103,7 +128,10 @@ Window {
         sessions: root.sessions
         blocks: root.blocks
         currentSessionId: Workspace.sessionId
-        onPaletteRequested: (page, sessionId) => commandPalette.show(page, sessionId)
+        onPaletteRequested: (page, sessionId) => {
+            if (page.startsWith("settings")) settingsWindow.show(page.split(":")[1] || "");
+            else commandPalette.show(page, sessionId);
+        }
         onNewSessionRequested: root.run("session.new")
     }
 
@@ -150,7 +178,7 @@ Window {
         anchors.horizontalCenter: panes.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 32
-        shown: root.leaderActive
+        shown: root.leaderActive && Prefs.showsKeySequenceHints
     }
 
     CommandPalette {
@@ -161,6 +189,13 @@ Window {
         blocks: root.blocks
         currentSessionId: Workspace.sessionId
         onRunAction: name => root.run(name)
+        onClosed: panes.focusActive()
+    }
+
+    SettingsWindow {
+        id: settingsWindow
+        anchors.fill: parent
+        z: 12
         onClosed: panes.focusActive()
     }
 
@@ -175,8 +210,9 @@ Window {
     // Ghostty-style splits, Alt and Ctrl+Alt from Omarchy's tmux config, and
     // Ctrl+Space as the leader. A binding in init.lua will replace these once
     // the client reads its keymap from the server.
-    Shortcut { sequence: "Ctrl+Space"; enabled: !commandPalette.open; onActivated: root.startLeader() }
+    Shortcut { sequence: "Ctrl+Space"; enabled: !commandPalette.open && !settingsWindow.open; onActivated: root.startLeader() }
     Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.run("client.palette.toggle") }
+    Shortcut { sequence: "Ctrl+,"; onActivated: root.run("client.settings") }
     Shortcut { sequence: "Ctrl+Shift+K"; onActivated: root.run("session.switch") }
     Shortcut { sequence: "Ctrl+Shift+N"; onActivated: root.run("session.new") }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: root.run("client.tab.new") }

@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -27,6 +28,10 @@ pub mod qobject {
 
         #[qinvokable]
         fn reload(self: Pin<&mut Theme>);
+        /// Settings > Themes: follow Omarchy's theme, or use the built-in one.
+        #[qinvokable]
+        #[cxx_name = "setFollowOmarchy"]
+        fn set_follow_omarchy(self: Pin<&mut Theme>, follow: bool);
     }
 
     impl cxx_qt::Threading for Theme {}
@@ -87,7 +92,15 @@ impl cxx_qt::Initialize for qobject::Theme {
     }
 }
 
+static FOLLOW_OMARCHY: AtomicBool = AtomicBool::new(true);
+
 impl qobject::Theme {
+    pub fn set_follow_omarchy(self: Pin<&mut Self>, follow: bool) {
+        if FOLLOW_OMARCHY.swap(follow, Ordering::Relaxed) != follow {
+            self.reload();
+        }
+    }
+
     pub fn reload(self: Pin<&mut Self>) {
         let tokens = read_tokens();
         let text = QString::from(&tokens.to_string());
@@ -152,9 +165,16 @@ fn read_tokens() -> Value {
     let obj = t.as_object_mut().unwrap();
 
     if let Some(dir) = omarchy_current() {
+        // Settings > Themes can swap Omarchy's colors for the built-in ones;
+        // fonts, sizes and corners still follow Omarchy.
+        let follow = FOLLOW_OMARCHY.load(Ordering::Relaxed);
+        if let Ok(name) = std::fs::read_to_string(dir.join("theme.name")) {
+            obj.insert("themeName".into(), name.trim().into());
+        }
         let theme = dir.join("theme");
         if let Some(colors) = std::fs::read_to_string(theme.join("colors.toml"))
             .ok()
+            .filter(|_| follow)
             .and_then(|s| s.parse::<toml::Table>().ok())
         {
             obj.insert("omarchy".into(), true.into());
@@ -194,6 +214,7 @@ fn read_tokens() -> Value {
                 .and_then(|h| h.get("active-border"))
                 .and_then(|v| v.as_str())
                 .and_then(first_hex)
+                .filter(|_| follow)
             {
                 obj.insert("accent".into(), border.into());
             }

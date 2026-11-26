@@ -17,4 +17,25 @@ Settings {
     property string lastSessionId: ""
     // JSON list of session ids collapsed in the sidebar.
     property string collapsedSessions: "[]"
+
+    // Settings window. Names follow Rex for Mac's keys; SettingsSchema.js
+    // says where each one shows and what it does.
+    property string clientLabel: ""                   // rex.client.label; empty for none
+    property string animationStyle: "snappy"          // snappy, natural, off
+    property string paneHeaderVisibility: "always"    // always, hover, hidden
+    property string fadeInactivePanes: "both"         // off, surface, content, both
+    property real inactivePaneFadeStrength: 0.35      // how far an unfocused pane fades, 0..1
+    property bool usesInactivePaneStylesInInactiveWindows: true
+    property bool focusFollowsMouse: false
+    property string floatingTaskbarCorner: "bottom-right" // top-left, top-right, bottom-left, bottom-right
+    property string themeSource: "omarchy"            // omarchy, rex
+    property bool showsKeySequenceHints: true
+    property bool prefersGeneratedTitles: true
+    property bool showsProgramStatusInTabs: true
+    property bool showsIdleProgramsInActivity: false
+    property string activityGrouping: "priority"      // priority, session
+    property bool showsProgramActivityNotifications: true
+    property bool allowsTerminalNotifications: true
+    property bool developerModeEnabled: false
+    property bool agentsNameSessions: false           // rex.agents.names-sessions
 }
