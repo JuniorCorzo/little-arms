@@ -74,6 +74,8 @@ public:
     Q_INVOKABLE void copyText(const QString &text) const;
 
 signals:
+    // Any press in the terminal, whether or not a program tracks the mouse.
+    void pressed();
     void blockIdChanged();
     void fontChanged();
     void colorsChanged();

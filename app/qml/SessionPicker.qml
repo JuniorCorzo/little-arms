@@ -225,15 +225,20 @@ C.Popup {
                 Text {
                     anchors.left: parent.left
                     anchors.leftMargin: 30
+                    // Stops short of the shortcut, so a long "Create …" elides.
+                    anchors.right: hint.left
+                    anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     text: arow.modelData.title
                     textFormat: Text.PlainText
+                    elide: Text.ElideRight
                     color: arow.fg
                     font.family: Style.uiFont
                     font.pixelSize: 13
                     renderType: Text.NativeRendering
                 }
                 Text {
+                    id: hint
                     anchors.right: parent.right
                     anchors.rightMargin: 9
                     anchors.verticalCenter: parent.verticalCenter

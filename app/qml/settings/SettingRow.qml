@@ -21,7 +21,10 @@ Item {
     function set(v) { if (spec && spec.key) Prefs[spec.key] = v; }
 
     width: parent ? parent.width : 400
-    implicitHeight: Math.max(46, texts.implicitHeight + 20)
+    // In a narrow Settings card the control goes under the text, so the
+    // description (and any problem) keeps the row's full width.
+    readonly property bool stacked: slot.width > 1 && width - slot.width - 50 < 220
+    implicitHeight: stacked ? texts.implicitHeight + slot.height + 28 : Math.max(46, texts.implicitHeight + 20)
 
     Rectangle {
         visible: !row.Positioner.isFirstItem
@@ -43,9 +46,11 @@ Item {
         id: texts
         anchors.left: parent.left
         anchors.leftMargin: 14
-        anchors.right: slot.left
-        anchors.rightMargin: 18
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: row.stacked ? parent.right : slot.left
+        anchors.rightMargin: row.stacked ? 14 : 18
+        anchors.verticalCenter: row.stacked ? undefined : parent.verticalCenter
+        anchors.top: row.stacked ? parent.top : undefined
+        anchors.topMargin: 10
         spacing: 2
         Text {
             width: parent.width
@@ -82,9 +87,13 @@ Item {
 
     Item {
         id: slot
-        anchors.right: parent.right
+        anchors.right: row.stacked ? undefined : parent.right
         anchors.rightMargin: 12
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: row.stacked ? parent.left : undefined
+        anchors.leftMargin: 14
+        anchors.verticalCenter: row.stacked ? undefined : parent.verticalCenter
+        anchors.top: row.stacked ? texts.bottom : undefined
+        anchors.topMargin: 8
         width: Math.max(childrenRect.width, 1)
         height: childrenRect.height
 

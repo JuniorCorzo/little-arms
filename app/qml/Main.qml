@@ -144,7 +144,8 @@ Window {
         let changed = false;
         const next = Object.assign({}, seenActivity);
         for (const e of unseenAttention) {
-            if (e.sessionId === Workspace.sessionId && e.windowId === view.active_window_id) {
+            // Its pane has to be showing: not zoomed past or minimized.
+            if (e.sessionId === Workspace.sessionId && e.windowId === view.active_window_id && panes.hasBlock(e.blockId)) {
                 next[activityKey(e)] = true;
                 changed = true;
             }

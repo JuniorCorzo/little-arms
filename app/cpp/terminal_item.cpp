@@ -1089,6 +1089,7 @@ void TerminalItem::sendMouse(const char *action, Qt::MouseButton button, Qt::Mou
 void TerminalItem::mousePressEvent(QMouseEvent *event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
+    emit pressed();
     // Like other terminals, Shift keeps the mouse for us (and the menu)
     // even while a program is tracking it.
     if (!(event->modifiers() & Qt::ShiftModifier) && mouseMode() != 0) {
