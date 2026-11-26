@@ -1,4 +1,5 @@
 .pragma library
+.import "Programs.js" as Programs
 
 // Client actions, named like Rex for Mac's so init.lua, `rex do` and agents
 // carry over. Keys are our Linux defaults, derived from Rex's (Ctrl+Shift
@@ -23,7 +24,14 @@ var list = [
     { name: "pane.split.left", title: "Split Left", category: "Pane", keys: "" },
     { name: "pane.split.up", title: "Split Up", category: "Pane", keys: "" },
     { name: "pane.zoom", title: "Zoom Pane", category: "Pane", keys: "Ctrl+Shift+Enter" },
-    { name: "pane.float", title: "Float Pane", category: "Pane", keys: "" },
+    { name: "pane.float", title: "Float Pane", category: "Pane", keys: "Ctrl+Alt+Enter" },
+    { name: "pane.new_floating", title: "New Floating Pane", category: "Pane", keys: "" },
+    { name: "pane.minimize_floating", title: "Minimize Floating Window", category: "Pane", keys: "Ctrl+Alt+M" },
+    { name: "pane.minimize_all_floating", title: "Minimize All Floating Windows", category: "Pane", keys: "Ctrl+Alt+Shift+Enter" },
+    { name: "pane.move.left", title: "Move Pane Left", category: "Pane", keys: "Ctrl+Alt+Shift+←" },
+    { name: "pane.move.right", title: "Move Pane Right", category: "Pane", keys: "Ctrl+Alt+Shift+→" },
+    { name: "pane.move.up", title: "Move Pane Up", category: "Pane", keys: "Ctrl+Alt+Shift+↑" },
+    { name: "pane.move.down", title: "Move Pane Down", category: "Pane", keys: "Ctrl+Alt+Shift+↓" },
     { name: "pane.close", title: "Close Pane", category: "Pane", keys: "Ctrl+Shift+W" },
     { name: "pane.reset", title: "Reset Terminal", category: "Pane", keys: "" },
     { name: "pane.focus_next", title: "Focus Next Pane", category: "Pane", keys: "" },
@@ -35,6 +43,9 @@ var list = [
     { name: "client.undo_close", title: "Undo Close", category: "Pane", keys: "Ctrl+Shift+Z" },
 
     { name: "client.sidebar.toggle", title: "Toggle Sidebar", category: "View", keys: "Ctrl+Shift+/" },
+    { name: "client.sidebar.activity.toggle", title: "Toggle Activity", category: "View", keys: "Ctrl+." },
+    { name: "client.sidebar.activity.by_session", title: "Show Activity by Session", category: "View", keys: "" },
+    { name: "client.sidebar.activity.by_priority", title: "Show Activity by Priority", category: "View", keys: "" },
     { name: "client.tab_style.toggle", title: "Switch Tab Layout", category: "View", keys: "Ctrl+Shift+S" },
     { name: "client.setting.toolbar_layout", title: "Toolbar Layout", category: "Settings", keys: "", page: "toolbar-layout", setting: "toolbarLayout" },
     { name: "client.setting.corner_style", title: "Corner Style", category: "Settings", keys: "", page: "corner-style", setting: "cornerStyle" },
@@ -185,7 +196,7 @@ function displayTitle(info) {
     if (title && !isGenericTitle(title, program))
         return title;
     var cwd = shortPath(info.cwd || info.pwd || "");
-    var generated = (program + " " + cwd).trim();
+    var generated = (Programs.displayName(program, title) + " " + cwd).trim();
     return generated || title;
 }
 

@@ -251,6 +251,15 @@ void TerminalItem::setFontSize(qreal size)
     emit fontChanged();
 }
 
+void TerminalItem::setThemeBackground(const QColor &c)
+{
+    if (c == m_themeBackground) return;
+    m_themeBackground = c;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
 void TerminalItem::setBackground(const QColor &c)
 {
     if (c == m_background) return;
@@ -391,7 +400,9 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
     GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
-    const QColor defaultBg = toQColor(colors.background);
+    QColor defaultBg = toQColor(colors.background);
+    if (m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb())
+        defaultBg = m_background;
     const QColor defaultFg = toQColor(colors.foreground);
     root->background->setColor(defaultBg);
 

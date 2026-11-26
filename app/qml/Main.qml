@@ -61,6 +61,12 @@ Window {
         case "client.font.decrease": Prefs.fontDelta -= 1; return;
         case "client.font.reset": Prefs.fontDelta = 0; return;
         case "client.theme.reload": Theme.reload(); return;
+        case "client.sidebar.activity.toggle":
+            if (sidebarShown) Prefs.sidebarShowsActivity = !Prefs.sidebarShowsActivity;
+            else topBar.toggleActivity();
+            return;
+        case "client.sidebar.activity.by_session": Prefs.activityGrouping = "session"; return;
+        case "client.sidebar.activity.by_priority": Prefs.activityGrouping = "priority"; return;
         }
         Workspace.runAction(name, JSON.stringify(args || {}));
     }
@@ -135,6 +141,25 @@ Window {
         fontSize: root.fontSize
         leaderActive: root.leaderActive
         onLeaderKey: (text, key, modifiers) => root.leaderKey(text, key, modifiers)
+
+        // Dragging a pane over the sidebar or tab strip targets that tab.
+        onPaneDragMoved: (blockId, p) => {
+            sidebar.dragPoint = sidebar.visible ? mapToItem(sidebar, p.x, p.y) : Qt.point(-1, -1);
+            topBar.dragPoint = topBar.visible ? mapToItem(topBar, p.x, p.y) : Qt.point(-1, -1);
+        }
+        onPaneDroppedOutside: (blockId, p) => {
+            const target = sidebar.dropTarget || topBar.dropTarget;
+            if (!target || target.session_id !== Workspace.sessionId || !target.focused_block_id) return;
+            Workspace.call("session.move_block", JSON.stringify({ session_id: Workspace.sessionId, block_id: blockId,
+                anchor_block_id: target.focused_block_id, direction: "horizontal", side: "after" }));
+            Workspace.focusWindow(Workspace.sessionId, target.window_id);
+        }
+        onPaneDragEnded: {
+            sidebar.dragPoint = Qt.point(-1, -1);
+            topBar.dragPoint = Qt.point(-1, -1);
+            sidebar.dropTarget = null;
+            topBar.dropTarget = null;
+        }
     }
 
     Text {
@@ -185,6 +210,14 @@ Window {
     Shortcut { sequence: "Ctrl+Shift+E"; onActivated: root.run("pane.split.down") }
     Shortcut { sequence: "Ctrl+Shift+Return"; onActivated: root.run("pane.zoom") }
     Shortcut { sequence: "Ctrl+Shift+Z"; onActivated: root.run("client.undo_close") }
+    Shortcut { sequence: "Ctrl+."; onActivated: root.run("client.sidebar.activity.toggle") }
+    Shortcut { sequence: "Ctrl+Alt+Return"; onActivated: root.run("pane.float") }
+    Shortcut { sequence: "Ctrl+Alt+M"; onActivated: root.run("pane.minimize_floating") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Return"; onActivated: root.run("pane.minimize_all_floating") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Left"; onActivated: root.run("pane.move.left") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Right"; onActivated: root.run("pane.move.right") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Up"; onActivated: root.run("pane.move.up") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Down"; onActivated: root.run("pane.move.down") }
     Shortcut { sequence: "Ctrl+Shift+S"; onActivated: root.run("client.tab_style.toggle") }
     Shortcut { sequences: ["Ctrl+?", "Ctrl+Shift+/"]; onActivated: root.run("client.sidebar.toggle") }
     Shortcut { sequence: "Alt+Return"; onActivated: root.run("pane.split.down") }

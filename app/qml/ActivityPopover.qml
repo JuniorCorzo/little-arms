@@ -1,0 +1,102 @@
+import QtQuick
+import QtQuick.Controls.Basic as C
+import QtQuick.Effects
+import LittleArms
+
+// The Activity popup that the eye opens when the toolbar is showing.
+C.Popup {
+    id: pop
+    property var sessions: []
+    property var blocks: ({})
+
+    width: 340
+    padding: 6
+    modal: false
+    focus: true
+    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
+
+    function openUnder(anchor) {
+        parent = anchor;
+        x = Math.min(0, anchor.width - width);
+        y = anchor.height + 6;
+        open();
+    }
+
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Style.ms(90) } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Style.ms(70) } }
+
+    background: Rectangle {
+        color: Style.t.container
+        radius: Style.r(14)
+        border.width: 1
+        border.color: Style.t.popoverBorder
+        RectangularShadow {
+            z: -1
+            anchors.fill: parent
+            radius: parent.radius
+            offset.y: 8
+            blur: 24
+            color: Qt.rgba(0, 0, 0, 0.4)
+        }
+    }
+
+    contentItem: Column {
+        spacing: 4
+        Item {
+            width: parent.width
+            height: 28
+            Text {
+                anchors.left: parent.left
+                anchors.leftMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Activity"
+                color: Style.t.text
+                font.family: Style.uiFont
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Repeater {
+                    model: [{ id: "priority", title: "Priority" }, { id: "session", title: "Session" }]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool on: (Prefs.activityGrouping || "priority") === modelData.id
+                        width: label.implicitWidth + 16
+                        height: 22
+                        radius: Style.capsule(22)
+                        color: on ? Style.t.containerActive : "transparent"
+                        border.width: on ? 1 : 0
+                        border.color: Qt.alpha(Style.t.text, 0.1)
+                        Text {
+                            id: label
+                            anchors.centerIn: parent
+                            text: parent.modelData.title
+                            color: parent.on ? Style.t.text : Style.t.textSecondary
+                            font.family: Style.uiFont
+                            font.pixelSize: 11
+                        }
+                        MouseArea { anchors.fill: parent; onClicked: Prefs.activityGrouping = parent.modelData.id }
+                    }
+                }
+            }
+        }
+        Flickable {
+            width: parent.width
+            height: Math.min(activity.implicitHeight, 420)
+            contentHeight: activity.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ActivityList {
+                id: activity
+                width: parent.width
+                sessions: pop.sessions
+                blocks: pop.blocks
+                onPicked: pop.close()
+            }
+        }
+    }
+}

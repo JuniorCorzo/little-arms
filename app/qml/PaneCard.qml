@@ -3,10 +3,12 @@ import QtQuick.Window
 import LittleArms
 import "Actions.js" as Actions
 
-// One pane, drawn like Rex's: a card a shade lighter than the window with a
-// hairline edge, a header inside it (program icon, title, five pane buttons)
-// and the terminal under it.
-Rectangle {
+// One pane, drawn like Rex's. The focused pane is a card a shade lighter than
+// the window with a hairline edge; other panes fade into the window (surface,
+// content, both or neither, per the Fade Inactive Panes setting). The header
+// holds the program glyph, title and pane buttons, and dragging it moves the
+// pane: around the layout for tiled panes, freely for floating ones.
+Item {
     id: card
     property string paneBlockId
     property var info: ({})
@@ -17,22 +19,65 @@ Rectangle {
     readonly property string blockId: paneBlockId
     signal leaderKey(string text, int key, int modifiers)
 
-    radius: Style.radius
-    color: Style.t.card
-    border.width: Prefs.highlightFocusedPane && focused ? 2 : 1
-    border.color: Prefs.highlightFocusedPane && focused ? Style.t.accent : Style.t.cardBorder
+    // Header drags and floating resizes, in the parent's coordinates.
+    signal headerPressed(point p)
+    signal headerDragged(point p)
+    signal headerReleased(point p)
+    signal resizeDragged(int edges, real dx, real dy)
+    signal resizeReleased()
+
+    readonly property string fadeMode: Prefs.fadeInactivePanes || "surface"
+    readonly property bool fadeSurface: !focused && !floatingPane && (fadeMode === "surface" || fadeMode === "both")
+    readonly property bool fadeContent: !focused && (fadeMode === "content" || fadeMode === "both")
+    readonly property string headerMode: Prefs.paneHeaderVisibility || "always"
+    readonly property bool headerShown: headerMode === "always" || floatingPane
+                                        || (headerMode === "hover" && hover.hovered)
+    readonly property color surface: fadeSurface ? Style.t.chrome : Style.t.card
 
     function takeFocus() { term.forceActiveFocus(); }
     function act(name) { Workspace.runAction(name, JSON.stringify({ block_id: card.blockId })); }
 
     HoverHandler { id: hover }
 
+    Rectangle {
+        id: body
+        anchors.fill: parent
+        radius: Style.radius
+        color: card.surface
+        border.width: Prefs.highlightFocusedPane && card.focused ? 2 : 1
+        border.color: Prefs.highlightFocusedPane && card.focused ? Style.t.accent
+                    : card.floatingPane ? Style.t.popoverBorder
+                    : card.fadeSurface ? Qt.tint(Style.t.chrome, Qt.alpha(Style.t.cardBorder, 0.35))
+                    : Style.t.cardBorder
+        Behavior on color { ColorAnimation { duration: Style.ms(140) } }
+        Behavior on border.color { ColorAnimation { duration: Style.ms(140) } }
+    }
+
     Item {
         id: header
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 36
+        height: card.headerShown ? 36 : 0
+        opacity: card.headerShown ? 1 : 0
+        clip: true
+        Behavior on opacity { NumberAnimation { duration: Style.ms(120) } }
+
+        // Press to focus, drag to move, double-click to zoom.
+        MouseArea {
+            id: drag
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            preventStealing: true
+            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
+            onPressed: mouse => {
+                if (!card.focused) Workspace.focusBlock(card.blockId);
+                card.headerPressed(mapToItem(card.parent, mouse.x, mouse.y));
+            }
+            onPositionChanged: mouse => card.headerDragged(mapToItem(card.parent, mouse.x, mouse.y))
+            onReleased: mouse => card.headerReleased(mapToItem(card.parent, mouse.x, mouse.y))
+            onDoubleClicked: card.act(card.floatingPane ? "pane.float" : "pane.zoom")
+        }
 
         ProgramIcon {
             id: headerIcon
@@ -40,8 +85,10 @@ Rectangle {
             anchors.leftMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             program: card.info.program || ""
-            title: titleText.text
-            size: 16
+            title: card.info.title || ""
+            tiled: false
+            size: 15
+            glyphColor: titleText.color
         }
         Text {
             id: titleText
@@ -52,11 +99,12 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: Actions.displayTitle(card.info) || "shell"
             elide: Text.ElideRight
-            color: Style.t.text
+            color: card.focused || card.floatingPane ? Style.t.text : Style.t.textSecondary
             font.family: Style.uiFont
             font.pixelSize: 13
             font.weight: Font.Medium
             renderType: Text.NativeRendering
+            Behavior on color { ColorAnimation { duration: Style.ms(140) } }
         }
         Row {
             id: buttons
@@ -64,15 +112,21 @@ Rectangle {
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             spacing: 0
-            opacity: hover.hovered ? 1 : 0.75
+            opacity: hover.hovered ? 1 : card.focused ? 0.75 : 0.4
             Behavior on opacity { NumberAnimation { duration: Style.ms(120) } }
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "columns-2"; restOpacity: 0.45
+                visible: !card.floatingPane
                 onClicked: card.act("pane.split.right") }
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "rows-2"; restOpacity: 0.45
+                visible: !card.floatingPane
                 onClicked: card.act("pane.split.down") }
+            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "minus"; restOpacity: 0.45
+                visible: card.floatingPane
+                onClicked: card.act("pane.minimize_floating") }
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "copy"; restOpacity: 0.45
                 onClicked: card.act("pane.float") }
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "maximize-2"; restOpacity: 0.45
+                visible: !card.floatingPane
                 onClicked: card.act("pane.zoom") }
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "x"; restOpacity: 0.45
                 onClicked: card.act("pane.close") }
@@ -87,16 +141,19 @@ Rectangle {
         anchors.bottom: parent.bottom
         anchors.leftMargin: 10
         anchors.rightMargin: 8
-        anchors.topMargin: 8
+        anchors.topMargin: card.headerShown ? 4 : 10
         anchors.bottomMargin: 8
         blockId: card.blockId
         fontFamily: Style.monoFont
         fontSize: card.fontSize
-        background: Style.t.card
+        background: card.surface
+        themeBackground: Style.t.background
         foreground: Style.t.text
         cursorColor: Style.t.brightForeground
         active: card.focused
         interceptKeys: card.leaderActive
+        opacity: card.fadeContent ? 0.6 : 1
+        Behavior on opacity { NumberAnimation { duration: Style.ms(140) } }
 
         onKeyInput: json => Workspace.sendKey(card.blockId, json)
         onTextInput: text => Workspace.writeText(card.blockId, text)
@@ -114,8 +171,12 @@ Rectangle {
                 { title: "Split Left", icon: "columns-2", run: () => card.act("pane.split.left") },
                 { title: "Split Down", icon: "rows-2", shortcut: "Ctrl+Shift+E", run: () => card.act("pane.split.down") },
                 { title: "Split Up", icon: "rows-2", run: () => card.act("pane.split.up") },
-                { title: "Float Pane", icon: "copy", run: () => card.act("pane.float") },
-                { title: "Zoom Pane", icon: "maximize-2", shortcut: "Ctrl+Shift+Enter", run: () => card.act("pane.zoom") },
+                card.floatingPane
+                    ? { title: "Dock Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", run: () => card.act("pane.float") }
+                    : { title: "Float Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", run: () => card.act("pane.float") },
+                card.floatingPane
+                    ? { title: "Minimize", icon: "minus", shortcut: "Ctrl+Alt+M", run: () => card.act("pane.minimize_floating") }
+                    : { title: "Zoom Pane", icon: "maximize-2", shortcut: "Ctrl+Shift+Enter", run: () => card.act("pane.zoom") },
                 { separator: true },
                 { title: "Close Pane", icon: "x", shortcut: "Ctrl+Shift+W", run: () => card.act("pane.close") },
                 { title: "Reset Terminal", icon: "rotate-ccw", run: () => card.act("pane.reset") },
@@ -133,6 +194,39 @@ Rectangle {
                                       Math.round(term.cellWidth * dpr), Math.round(term.cellHeight * dpr));
             }
         }
+    }
+
+    // Floating panes resize from any edge or corner. Edge bits: 1 left,
+    // 2 top, 4 right, 8 bottom.
+    component Grip: MouseArea {
+        property int edges
+        property point last
+        hoverEnabled: true
+        preventStealing: true
+        cursorShape: (edges === 1 || edges === 4) ? Qt.SizeHorCursor
+                   : (edges === 2 || edges === 8) ? Qt.SizeVerCursor
+                   : (edges === 3 || edges === 12) ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
+        onPressed: mouse => last = mapToItem(card.parent, mouse.x, mouse.y)
+        onPositionChanged: mouse => {
+            if (!pressed) return;
+            const p = mapToItem(card.parent, mouse.x, mouse.y);
+            card.resizeDragged(edges, p.x - last.x, p.y - last.y);
+            last = p;
+        }
+        onReleased: card.resizeReleased()
+    }
+    Item {
+        anchors.fill: parent
+        visible: card.floatingPane
+        enabled: card.floatingPane
+        Grip { edges: 1; x: -4; y: 12; width: 8; height: parent.height - 24 }
+        Grip { edges: 4; x: parent.width - 4; y: 12; width: 8; height: parent.height - 24 }
+        Grip { edges: 2; x: 12; y: -4; width: parent.width - 24; height: 8 }
+        Grip { edges: 8; x: 12; y: parent.height - 4; width: parent.width - 24; height: 8 }
+        Grip { edges: 3; x: -5; y: -5; width: 17; height: 17 }
+        Grip { edges: 6; x: parent.width - 12; y: -5; width: 17; height: 17 }
+        Grip { edges: 9; x: -5; y: parent.height - 12; width: 17; height: 17 }
+        Grip { edges: 12; x: parent.width - 12; y: parent.height - 12; width: 17; height: 17 }
     }
 
     ContextMenu { id: paneMenu }

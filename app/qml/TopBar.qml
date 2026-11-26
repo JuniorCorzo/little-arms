@@ -1,6 +1,8 @@
 import QtQuick
 import LittleArms
 import "Actions.js" as Actions
+import "Programs.js" as Programs
+import "Activity.js" as Activity
 
 // Rex's horizontal toolbar (layouts Above and Below): the session button,
 // one capsule of equal-width tabs, and the window's buttons.
@@ -15,6 +17,9 @@ Item {
     signal sessionPickerRequested(Item anchor)
     signal showSidebarRequested()
     property alias sessionAnchor: sessionButton
+    property point dragPoint: Qt.point(-1, -1)
+    property var dropTarget: null
+    readonly property var attention: Activity.entries(sessions, blocks, false).filter(e => e.state === "blocked" || e.state === "error")
 
     implicitHeight: 44
 
@@ -97,25 +102,45 @@ Item {
                     readonly property bool active: modelData.window_id === bar.view.active_window_id
                     readonly property bool nextActive: index + 1 < strip.windows.length
                                                        && strip.windows[index + 1].window_id === bar.view.active_window_id
+                    readonly property var status: Activity.tabStatus(modelData, bar.blocks)
+                    readonly property bool dropHover: {
+                        const p = mapFromItem(bar, bar.dragPoint.x, bar.dragPoint.y);
+                        return bar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height;
+                    }
+                    onDropHoverChanged: {
+                        if (dropHover)
+                            bar.dropTarget = { session_id: bar.currentSessionId, window_id: modelData.window_id,
+                                               focused_block_id: modelData.focused_block_id };
+                        else if (bar.dropTarget && bar.dropTarget.window_id === modelData.window_id)
+                            bar.dropTarget = null;
+                    }
                     width: strip.tabWidth
                     height: strip.height
 
                     Rectangle {
                         anchors.fill: parent
                         radius: Style.capsule(height)
-                        color: tab.active ? Style.t.containerActive
+                        color: tab.dropHover ? Qt.alpha(Style.t.accent, 0.25)
+                             : tab.active ? Style.t.containerActive
                              : tabMouse.containsMouse ? Qt.alpha(Style.t.text, 0.04) : "transparent"
-                        border.width: tab.active ? 1 : 0
-                        border.color: Qt.alpha(Style.t.text, 0.1)
+                        border.width: tab.active || tab.dropHover ? 1 : 0
+                        border.color: tab.dropHover ? Style.t.accent : Qt.alpha(Style.t.text, 0.1)
                     }
                     ProgramIcon {
                         id: tabIcon
                         anchors.left: parent.left
                         anchors.leftMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
-                        program: tab.info.program || ""
-                        title: tabText.text
-                        size: 18
+                        glyphs: Programs.tabGlyphs(tab.modelData, bar.blocks)
+                        size: 17
+                    }
+                    StatusDot {
+                        visible: Prefs.showsProgramStatusInTabs && !!tab.status && tab.status.record.state !== "idle"
+                        x: tabIcon.x + tabIcon.width - 5
+                        y: tabIcon.y + tabIcon.height - 6
+                        z: 2
+                        status: tab.status ? tab.status.record.state : ""
+                        progress: tab.status && tab.status.record.progress !== undefined ? tab.status.record.progress : null
                     }
                     Text {
                         id: tabText
@@ -163,8 +188,32 @@ Item {
         anchors.rightMargin: 10
         anchors.verticalCenter: parent.verticalCenter
         spacing: 4
-        IconButton { icon: "eye"; onClicked: bar.paletteRequested("") }
+        IconButton {
+            id: eye
+            icon: "eye"
+            active: activityPopover.opened
+            onClicked: activityPopover.opened ? activityPopover.close() : activityPopover.openUnder(eye)
+            Rectangle {
+                visible: bar.attention.length > 0
+                width: 7; height: 7; radius: 3.5
+                x: parent.width - 9; y: 4
+                color: Style.t.accent
+                border.width: 1
+                border.color: Style.t.chrome
+            }
+        }
         IconButton { icon: "command"; onClicked: bar.paletteRequested("") }
         IconButton { icon: "plus"; iconSize: 17; onClicked: Workspace.runAction("client.tab.new", "{}") }
+    }
+
+    function toggleActivity() {
+        if (activityPopover.opened) activityPopover.close();
+        else activityPopover.openUnder(eye);
+    }
+
+    ActivityPopover {
+        id: activityPopover
+        sessions: bar.sessions
+        blocks: bar.blocks
     }
 }

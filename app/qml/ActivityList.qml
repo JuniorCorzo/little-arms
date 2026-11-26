@@ -1,0 +1,136 @@
+import QtQuick
+import LittleArms
+import "Activity.js" as Activity
+
+// Rex's Activity view: every tab whose program reported a status, grouped by
+// priority (waiting, failed, done, working) or by session. Clicking a row
+// opens that tab and focuses the pane that reported.
+Column {
+    id: list
+    property var sessions: []
+    property var blocks: ({})
+    property string grouping: Prefs.activityGrouping || "priority"
+    property bool includeIdle: !!Prefs.showsIdleProgramsInActivity
+    property real rowWidth: width
+    signal picked()
+
+    readonly property var entries: Activity.entries(sessions, blocks, includeIdle)
+    readonly property var sections: {
+        const out = [];
+        const index = {};
+        for (const e of entries) {
+            const key = grouping === "session" ? e.sessionId : e.state;
+            if (index[key] === undefined) {
+                index[key] = out.length;
+                out.push({ title: grouping === "session" ? e.sessionLabel : Activity.groups[e.state] || e.state, rows: [] });
+            }
+            out[index[key]].rows.push(e);
+        }
+        return out;
+    }
+
+    spacing: 2
+
+    Text {
+        visible: list.entries.length === 0
+        width: list.rowWidth
+        topPadding: 18
+        bottomPadding: 18
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        text: "Nothing to see yet. Programs that report their status, like Claude Code, show up here while they work."
+        color: Style.t.textTertiary
+        font.family: Style.uiFont
+        font.pixelSize: 12
+        lineHeight: 1.2
+    }
+
+    Repeater {
+        model: list.sections
+        delegate: Column {
+            id: section
+            required property var modelData
+            width: list.rowWidth
+            spacing: 2
+
+            Text {
+                text: section.modelData.title
+                leftPadding: 12
+                topPadding: 8
+                bottomPadding: 4
+                color: Style.t.textSecondary
+                font.family: Style.uiFont
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+            }
+
+            Repeater {
+                model: section.modelData.rows
+                delegate: Rectangle {
+                    id: row
+                    required property var modelData
+                    width: list.rowWidth
+                    height: 46
+                    radius: Style.r(12)
+                    color: rowMouse.containsMouse ? Qt.alpha(Style.t.text, 0.06) : "transparent"
+
+                    ProgramIcon {
+                        id: icon
+                        x: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        glyphs: row.modelData.glyphs
+                        size: 20
+                    }
+                    StatusDot {
+                        x: icon.x + icon.width - 5
+                        y: icon.y + icon.height - 5
+                        z: 2
+                        status: row.modelData.state
+                        progress: row.modelData.progress
+                        size: 8
+                    }
+                    Column {
+                        anchors.left: icon.right
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+                        Text {
+                            width: parent.width
+                            text: row.modelData.title
+                            elide: Text.ElideRight
+                            color: Style.t.text
+                            font.family: Style.uiFont
+                            font.pixelSize: 13
+                            renderType: Text.NativeRendering
+                        }
+                        Text {
+                            width: parent.width
+                            text: Activity.stateLabel(row.modelData)
+                                  + (row.modelData.message ? " · " + row.modelData.message : "")
+                                  + (list.grouping === "session" ? "" : "  ·  " + row.modelData.sessionLabel)
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            color: row.modelData.state === "blocked" ? Style.t.accent
+                                 : row.modelData.state === "error" ? Style.t.palette[1] : Style.t.textSecondary
+                            font.family: Style.uiFont
+                            font.pixelSize: 11
+                            renderType: Text.NativeRendering
+                        }
+                    }
+                    MouseArea {
+                        id: rowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: {
+                            Workspace.focusWindow(row.modelData.sessionId, row.modelData.windowId);
+                            Workspace.focusBlock(row.modelData.blockId);
+                            list.picked();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

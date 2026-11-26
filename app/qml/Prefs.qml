@@ -17,4 +17,18 @@ Settings {
     property string lastSessionId: ""
     // JSON list of session ids collapsed in the sidebar.
     property string collapsedSessions: "[]"
+
+    // Panes. Fade: "off", "surface", "content" or "both".
+    property string fadeInactivePanes: "surface"
+    // "always", "hover" or "hidden".
+    property string paneHeaderVisibility: "always"
+    // Where minimized floating panes wait: "bottom-right", "bottom-left", "top-right", "top-left".
+    property string floatingTaskbarCorner: "bottom-right"
+
+    // Activity (the eye).
+    property bool sidebarShowsActivity: false
+    // "priority" or "session".
+    property string activityGrouping: "priority"
+    property bool showsIdleProgramsInActivity: false
+    property bool showsProgramStatusInTabs: true
 }

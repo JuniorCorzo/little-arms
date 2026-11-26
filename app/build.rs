@@ -13,25 +13,36 @@ const QML: &[&str] = &[
     "qml/Icon.qml",
     "qml/IconButton.qml",
     "qml/ProgramIcon.qml",
+    "qml/StatusDot.qml",
+    "qml/ActivityList.qml",
+    "qml/ActivityPopover.qml",
 ];
 
 // Shared design tokens and settings, as QML singletons.
 const SINGLETONS: &[&str] = &["qml/Style.qml", "qml/Prefs.qml"];
 
 // Plain JS libraries ride along as resources at the module's path.
-const JS: &[&str] = &["qml/Actions.js", "qml/Icons.js"];
+const JS: &[&str] = &["qml/Actions.js", "qml/Icons.js", "qml/Programs.js", "qml/Glyphs.js", "qml/Activity.js"];
 
 fn main() {
     println!("cargo::rustc-link-lib=ghostty-vt");
     for f in QML.iter().chain(SINGLETONS).chain(JS) {
         println!("cargo::rerun-if-changed={f}");
     }
+    // Rex's program glyphs that keep their own colors (scripts/import-rex-glyphs.py).
+    println!("cargo::rerun-if-changed=resources/glyphs");
+    let mut glyphs: Vec<String> = std::fs::read_dir("resources/glyphs")
+        .map(|dir| dir.filter_map(|e| e.ok()).map(|e| format!("resources/glyphs/{}", e.file_name().to_string_lossy())).collect())
+        .unwrap_or_default();
+    glyphs.retain(|f| f.ends_with(".svg"));
+    glyphs.sort();
     let module = QmlModule::new("LittleArms")
         .qml_files(QML.iter().copied())
         .qml_files(SINGLETONS.iter().map(|f| QmlFile::from(*f).singleton(true)));
     CxxQtBuilder::new_qml_module(module)
         .qt_module("Quick")
         .qrc_resources(JS.iter().copied())
+        .qrc_resources(glyphs.iter().map(String::as_str))
         .files(["src/platform.rs", "src/terminal_ffi.rs", "src/theme.rs", "src/workspace.rs"])
         .cpp_files(["cpp/platform.cpp", "cpp/terminal_core.cpp", "cpp/terminal_item.cpp"])
         .cpp_file(CppFile::from("cpp/terminal_item.h").moc_arguments(MocArguments::default().uri("LittleArms")))

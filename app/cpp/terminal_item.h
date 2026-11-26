@@ -25,6 +25,10 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY fontChanged)
     Q_PROPERTY(qreal fontSize READ fontSize WRITE setFontSize NOTIFY fontChanged)
     Q_PROPERTY(QColor background READ background WRITE setBackground NOTIFY colorsChanged)
+    // The terminal's default background as the theme sets it. While the
+    // program leaves it alone, `background` is drawn in its place, so the
+    // pane can fade with the card around it.
+    Q_PROPERTY(QColor themeBackground READ themeBackground WRITE setThemeBackground NOTIFY colorsChanged)
     Q_PROPERTY(QColor foreground READ foreground WRITE setForeground NOTIFY colorsChanged)
     Q_PROPERTY(QColor cursorColor READ cursorColor WRITE setCursorColor NOTIFY colorsChanged)
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
@@ -46,6 +50,8 @@ public:
     void setFontSize(qreal size);
     QColor background() const { return m_background; }
     void setBackground(const QColor &c);
+    QColor themeBackground() const { return m_themeBackground; }
+    void setThemeBackground(const QColor &c);
     QColor foreground() const { return m_foreground; }
     void setForeground(const QColor &c);
     QColor cursorColor() const { return m_cursorColor; }
@@ -107,6 +113,7 @@ private:
 
     QFont m_font;
     QColor m_background{0x1a, 0x1b, 0x26};
+    QColor m_themeBackground;
     QColor m_foreground{0xa9, 0xb1, 0xd6};
     QColor m_cursorColor{0xc0, 0xca, 0xf5};
     bool m_active = false;

@@ -1,6 +1,8 @@
 import QtQuick
 import LittleArms
 import "Actions.js" as Actions
+import "Programs.js" as Programs
+import "Activity.js" as Activity
 
 // Rex's vertical layout: every session as a group of tab rows, with the
 // window's toolbar buttons on top and session buttons at the bottom.
@@ -16,6 +18,13 @@ Item {
     property string filter: ""
     property bool filtering: false
     property var collapsed: JSON.parse(Prefs.collapsedSessions || "[]")
+    readonly property bool showingActivity: Prefs.sidebarShowsActivity
+    readonly property var attention: Activity.entries(sessions, blocks, false).filter(e => e.state === "blocked" || e.state === "error")
+
+    // A pane being dragged over the sidebar, in sidebar coordinates, and the
+    // tab under it.
+    property point dragPoint: Qt.point(-1, -1)
+    property var dropTarget: null
 
     function isCollapsed(id) { return collapsed.indexOf(id) >= 0; }
     function toggleCollapsed(id) {
@@ -45,7 +54,20 @@ Item {
             x: sidebar.onRight ? 10 : parent.width - width - 10
             spacing: 2
             layoutDirection: sidebar.onRight ? Qt.RightToLeft : Qt.LeftToRight
-            IconButton { icon: "eye"; onClicked: sidebar.paletteRequested("", "") }
+            IconButton {
+                icon: "eye"
+                active: sidebar.showingActivity
+                onClicked: Prefs.sidebarShowsActivity = !Prefs.sidebarShowsActivity
+                // Something is waiting for you.
+                Rectangle {
+                    visible: sidebar.attention.length > 0 && !sidebar.showingActivity
+                    width: 7; height: 7; radius: 3.5
+                    x: parent.width - 9; y: 4
+                    color: Style.t.accent
+                    border.width: 1
+                    border.color: Style.t.chrome
+                }
+            }
             IconButton { icon: "command"; onClicked: sidebar.paletteRequested("", "") }
             IconButton { icon: "plus"; iconSize: 17; onClicked: Workspace.runAction("client.tab.new", "{}") }
         }
@@ -89,7 +111,7 @@ Item {
         anchors.top: filterBox.bottom
         anchors.topMargin: sidebar.filtering ? 6 : 0
         anchors.bottom: bottom.top
-        contentHeight: groups.implicitHeight + 8
+        contentHeight: (sidebar.showingActivity ? activity.implicitHeight : groups.implicitHeight) + 8
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
@@ -114,8 +136,18 @@ Item {
             }
         }
 
+        ActivityList {
+            id: activity
+            visible: sidebar.showingActivity
+            x: 8
+            width: list.width - 16
+            sessions: sidebar.sessions
+            blocks: sidebar.blocks
+        }
+
         Column {
             id: groups
+            visible: !sidebar.showingActivity
             width: list.width
             spacing: 6
 
@@ -203,10 +235,23 @@ Item {
                             width: group.width - 20
                             height: visible ? 30 : 0
                             radius: Style.capsule(30)
-                            color: selected ? Style.t.containerActive
+                            readonly property var status: Activity.tabStatus(modelData, sidebar.blocks)
+                            readonly property bool dropHover: {
+                                const p = mapFromItem(sidebar, sidebar.dragPoint.x, sidebar.dragPoint.y);
+                                return sidebar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height;
+                            }
+                            onDropHoverChanged: {
+                                if (dropHover)
+                                    sidebar.dropTarget = { session_id: group.sid, window_id: modelData.window_id,
+                                                           focused_block_id: modelData.focused_block_id };
+                                else if (sidebar.dropTarget && sidebar.dropTarget.window_id === modelData.window_id)
+                                    sidebar.dropTarget = null;
+                            }
+                            color: dropHover ? Qt.alpha(Style.t.accent, 0.25)
+                                 : selected ? Style.t.containerActive
                                  : rowHover.hovered ? Qt.alpha(Style.t.text, 0.05) : "transparent"
-                            border.width: selected ? 1 : 0
-                            border.color: Qt.alpha(Style.t.text, 0.1)
+                            border.width: selected || dropHover ? 1 : 0
+                            border.color: dropHover ? Style.t.accent : Qt.alpha(Style.t.text, 0.1)
                             HoverHandler { id: rowHover }
 
                             ProgramIcon {
@@ -214,9 +259,16 @@ Item {
                                 anchors.left: parent.left
                                 anchors.leftMargin: 11
                                 anchors.verticalCenter: parent.verticalCenter
-                                program: row.info.program || ""
-                                title: row.title
-                                size: 16
+                                glyphs: Programs.tabGlyphs(row.modelData, sidebar.blocks)
+                                size: 19
+                            }
+                            StatusDot {
+                                visible: Prefs.showsProgramStatusInTabs && !!row.status && row.status.record.state !== "idle"
+                                x: rowIcon.x + rowIcon.width - 5
+                                y: rowIcon.y + rowIcon.height - 6
+                                z: 2
+                                status: row.status ? row.status.record.state : ""
+                                progress: row.status && row.status.record.progress !== undefined ? row.status.record.progress : null
                             }
                             Text {
                                 anchors.left: rowIcon.right

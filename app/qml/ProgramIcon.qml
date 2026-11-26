@@ -1,40 +1,102 @@
 import QtQuick
+import QtQuick.Window
 import LittleArms
+import "Programs.js" as Programs
 
-// The small rounded square that stands for the program in a tab or pane.
-Rectangle {
+// The program glyph for a tab or pane, drawn with Rex's own glyphs. In tabs
+// it sits on a small rounded tile, and a tab running several programs stacks
+// the other tiles behind it, peeking out above. Pane headers use the bare
+// glyph.
+Item {
     id: root
+    // Glyph names, front first. Leave empty to derive one from program/title.
+    property var glyphs: []
     property string program: ""
     property string title: ""
-    property real size: 16
-    readonly property string kind: {
-        const p = (program + " " + title).toLowerCase();
-        if (p.indexOf("claude") >= 0 || title.indexOf("✳") >= 0) return "claude";
-        if (p.indexOf("codex") >= 0) return "codex";
-        if (p.indexOf("opencode") >= 0) return "opencode";
-        if (p.indexOf("nvim") >= 0 || p.indexOf("vim") === 0) return "vim";
-        return "shell";
-    }
+    property bool tiled: true
+    property real size: 18
+    property int maxStack: 3
+    property color glyphColor: Style.t.text
 
+    readonly property var list: (glyphs && glyphs.length ? glyphs : [Programs.glyphFor(program, title)]).slice(0, tiled ? maxStack : 1)
+
+    implicitWidth: size
+    implicitHeight: size
     width: size
     height: size
-    radius: Style.hyprCorners ? Math.min(Style.t.hyprRadius, size * 0.25) : size * 0.25
-    color: kind === "claude" ? "#d97757"
-         : kind === "codex" ? "#f2f2f2"
-         : kind === "opencode" ? "#2b2b2b"
-         : kind === "vim" ? "#3f8f3a"
-         : Qt.alpha(Style.t.text, 0.1)
-    border.width: kind === "shell" || kind === "opencode" ? 1 : 0
-    border.color: Qt.alpha(Style.t.text, 0.14)
 
-    Icon {
-        anchors.centerIn: parent
-        size: root.size * 0.7
-        stroke: 2.3
-        name: root.kind === "claude" ? "asterisk"
-            : root.kind === "codex" ? "command"
-            : root.kind === "opencode" ? "square-plus"
-            : "terminal"
-        color: root.kind === "codex" ? "#111111" : root.kind === "shell" ? Style.t.text : "#ffffff"
+    component Glyph: Image {
+        id: glyph
+        property string name
+        property color tint
+        fillMode: Image.PreserveAspectFit
+        smooth: true
+        mipmap: true
+        sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
+        sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
+        source: Programs.isMono(name)
+                ? Programs.monoUrl(name, Qt.rgba(tint.r, tint.g, tint.b, 1).toString())
+                : Qt.resolvedUrl("../resources/glyphs/" + name + ".svg")
+    }
+
+    // Untiled: just the glyph, in the text color.
+    Glyph {
+        visible: !root.tiled
+        anchors.fill: parent
+        name: root.list[0]
+        tint: root.glyphColor
+    }
+
+    Repeater {
+        model: root.tiled ? root.list.length : 0
+        delegate: Rectangle {
+            id: tile
+            required property int index
+            readonly property string name: root.list[index]
+            readonly property var brand: Programs.brands[name] || null
+            // Neutral tiles come from the theme so Omarchy colors carry through.
+            readonly property color base: Qt.tint(Style.t.card, Qt.alpha(Style.t.text, 0.16))
+
+            z: -index
+            width: root.size
+            height: root.size
+            y: -root.size * 0.2 * index
+            scale: 1 - 0.14 * index
+            transformOrigin: Item.Top
+            radius: Style.hyprCorners ? Math.min(Style.t.hyprRadius, root.size * 0.28) : root.size * 0.28
+            gradient: Gradient {
+                GradientStop { position: 0; color: tile.brand ? Qt.lighter(tile.brand.tile, 1.06) : Qt.lighter(tile.base, 1.12) }
+                GradientStop { position: 1; color: tile.brand ? Qt.darker(tile.brand.tile, 1.06) : Qt.darker(tile.base, 1.08) }
+            }
+            border.width: 1
+            border.color: Qt.rgba(0, 0, 0, 0.45)
+
+            // A faint top highlight, like the Mac's beveled tiles.
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: parent.radius - 1
+                color: "transparent"
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, tile.brand ? 0.12 : 0.06)
+            }
+
+            Glyph {
+                anchors.centerIn: parent
+                width: root.size * 0.62
+                height: width
+                name: tile.name
+                tint: tile.brand ? tile.brand.glyph : tile.name === "terminal" ? Style.t.palette[2] : Style.t.text
+                visible: tile.index === 0
+            }
+
+            // Tiles further back sit in shadow.
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                visible: tile.index > 0
+                color: Qt.rgba(0, 0, 0, 0.28)
+            }
+        }
     }
 }

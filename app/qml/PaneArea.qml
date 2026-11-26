@@ -1,10 +1,17 @@
 import QtQuick
 import QtQuick.Effects
 import LittleArms
+import "Actions.js" as Actions
+import "Programs.js" as Programs
 
 // Lays out the active window's panes from the server's view. Rects in the
 // view are fractions of the window, so every pane is placed directly; the
 // model is keyed by block id so terminals survive view updates.
+//
+// Dragging a pane's header moves it. A tiled pane drops onto another pane:
+// near an edge it splits there, in the middle the two swap. A floating pane
+// moves freely and resizes from its edges. Minimized floating panes wait as
+// capsules in a corner of the tab.
 Item {
     id: area
     property var view: null
@@ -12,6 +19,11 @@ Item {
     property bool leaderActive: false
     property real fontSize: 13
     signal leaderKey(string text, int key, int modifiers)
+    // A tiled pane dropped outside the pane area, in area coordinates.
+    signal paneDroppedOutside(string blockId, point p)
+    // Where a dragged pane is over the rest of the window, for tab targets.
+    signal paneDragMoved(string blockId, point p)
+    signal paneDragEnded()
 
     readonly property real gap: Style.gap
     readonly property var activeWindow: {
@@ -21,18 +33,29 @@ Item {
         return null;
     }
     readonly property string focusedBlockId: activeWindow && activeWindow.focused_block_id ? activeWindow.focused_block_id : ""
+    readonly property var minimized: {
+        const out = [];
+        const win = activeWindow;
+        if (!win) return out;
+        for (const layer of win.layers || [])
+            if (layer.kind !== "tiled" && layer.state === "minimized")
+                out.push({ layerId: layer.layer_id, blockId: layer.blocks && layer.blocks.length ? layer.blocks[0].block_id : "" });
+        return out;
+    }
 
     onViewChanged: sync()
     onActiveWindowChanged: sync()
 
-    function collect(node, layerIndex, floating, out) {
+    function collect(node, layer, layerIndex, floating, out) {
         if (!node) return;
         if (node.block_id) {
             out.push({ blockId: node.block_id, rx: node.rect[0], ry: node.rect[1], rw: node.rect[2], rh: node.rect[3],
-                       floating: floating, layerIndex: layerIndex });
+                       floating: floating, layerIndex: layerIndex, layerId: layer.layer_id || "",
+                       lx: layer.bounds ? layer.bounds[0] : 0, ly: layer.bounds ? layer.bounds[1] : 0,
+                       lw: layer.bounds ? layer.bounds[2] : 1, lh: layer.bounds ? layer.bounds[3] : 1 });
         } else if (node.split) {
-            collect(node.split.before, layerIndex, floating, out);
-            collect(node.split.after, layerIndex, floating, out);
+            collect(node.split.before, layer, layerIndex, floating, out);
+            collect(node.split.after, layer, layerIndex, floating, out);
         }
     }
 
@@ -42,12 +65,13 @@ Item {
         if (win) {
             const zoomed = win.zoomed_block_id || win.tiled_zoomed_block_id;
             if (zoomed) {
-                items.push({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: 0 });
+                items.push({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: 0, layerId: "",
+                             lx: 0, ly: 0, lw: 1, lh: 1 });
             } else {
                 for (let i = 0; i < win.layers.length; i++) {
                     const layer = win.layers[i];
                     if (layer.state === "minimized") continue;
-                    collect(layer.layout, i, layer.kind !== "tiled", items);
+                    collect(layer.layout, layer, i, layer.kind !== "tiled", items);
                 }
             }
         }
@@ -75,12 +99,103 @@ Item {
     }
     onFocusedBlockIdChanged: Qt.callLater(focusActive)
 
+    // Window fractions <-> area pixels. Neighbouring cards sit one gap apart
+    // and outer edges are flush with the area, which carries the margin.
+    function px(f, extent) { return f * (extent + gap); }
+    function frac(p, extent) { return p / (extent + gap); }
+
+    // --- Dragging a tiled pane onto another --------------------------------
+
+    property string dragBlockId: ""
+    property bool dragging: false
+    property point dragStart
+    property point dragPoint
+    property var drop: null   // { blockId, zone: left|right|up|down|swap, rect }
+
+    function cardAt(p, except) {
+        let best = null;
+        for (let i = 0; i < repeater.count; i++) {
+            const c = repeater.itemAt(i);
+            if (!c || c.blockId === except || c.floatingPane) continue;
+            if (p.x >= c.x && p.x <= c.x + c.width && p.y >= c.y && p.y <= c.y + c.height) best = c;
+        }
+        return best;
+    }
+
+    function dropFor(p) {
+        const c = cardAt(p, dragBlockId);
+        if (!c) return null;
+        const u = (p.x - c.x) / c.width, v = (p.y - c.y) / c.height;
+        if (u > 0.3 && u < 0.7 && v > 0.3 && v < 0.7)
+            return { blockId: c.blockId, zone: "swap", rect: Qt.rect(c.x, c.y, c.width, c.height) };
+        const d = { left: u, right: 1 - u, up: v, down: 1 - v };
+        let zone = "left";
+        for (const k in d) if (d[k] < d[zone]) zone = k;
+        const r = zone === "left" ? Qt.rect(c.x, c.y, c.width / 2, c.height)
+                : zone === "right" ? Qt.rect(c.x + c.width / 2, c.y, c.width / 2, c.height)
+                : zone === "up" ? Qt.rect(c.x, c.y, c.width, c.height / 2)
+                : Qt.rect(c.x, c.y + c.height / 2, c.width, c.height / 2);
+        return { blockId: c.blockId, zone: zone, rect: r };
+    }
+
+    function beginDrag(card, p) {
+        dragBlockId = card.blockId;
+        dragStart = p;
+        dragPoint = p;
+        dragging = false;
+        drop = null;
+    }
+
+    function moveDrag(card, p) {
+        if (dragBlockId !== card.blockId) return;
+        dragPoint = p;
+        if (!dragging && Math.hypot(p.x - dragStart.x, p.y - dragStart.y) > 6) dragging = true;
+        if (!dragging) return;
+        if (card.floatingPane) {
+            card.dx = card.dx0 + p.x - dragStart.x;
+            card.dy = card.dy0 + p.y - dragStart.y;
+            return;
+        }
+        drop = dropFor(p);
+        area.paneDragMoved(dragBlockId, p);
+    }
+
+    function endDrag(card, p) {
+        if (dragBlockId !== card.blockId) return;
+        const wasDragging = dragging;
+        dragging = false;
+        dragBlockId = "";
+        if (!wasDragging) return;
+        if (card.floatingPane) {
+            card.commitBounds();
+            return;
+        }
+        const target = drop;
+        drop = null;
+        if (!target) {
+            if (p.x < 0 || p.y < 0 || p.x > width || p.y > height) area.paneDroppedOutside(card.blockId, p);
+            area.paneDragEnded();
+            return;
+        }
+        area.paneDragEnded();
+        if (target.zone === "swap") {
+            Workspace.call("session.swap_blocks", JSON.stringify({ session_id: Workspace.sessionId,
+                block_id: card.blockId, other_block_id: target.blockId }));
+        } else {
+            Workspace.call("session.move_block", JSON.stringify({ session_id: Workspace.sessionId,
+                block_id: card.blockId, anchor_block_id: target.blockId,
+                direction: target.zone === "left" || target.zone === "right" ? "horizontal" : "vertical",
+                side: target.zone === "left" || target.zone === "up" ? "before" : "after" }));
+        }
+    }
+
     ListModel { id: panes }
 
     Repeater {
         id: repeater
         model: panes
         delegate: PaneCard {
+            id: pane
             required property string blockId
             required property real rx
             required property real ry
@@ -88,30 +203,234 @@ Item {
             required property real rh
             required property bool floating
             required property int layerIndex
+            required property string layerId
+            required property real lx
+            required property real ly
+            required property real lw
+            required property real lh
+
+            // Live offsets while a floating pane is moved or resized, kept
+            // until the server's new bounds arrive.
+            property real dx: 0
+            property real dy: 0
+            property real dw: 0
+            property real dh: 0
+            property real dx0: 0
+            property real dy0: 0
+            property bool pending: false
+            readonly property bool interacting: (area.dragging && area.dragBlockId === blockId) || pending || resizing
+            property bool resizing: false
+
+            onRxChanged: settle()
+            onRyChanged: settle()
+            onRwChanged: settle()
+            onRhChanged: settle()
+            function settle() { dx = 0; dy = 0; dw = 0; dh = 0; pending = false; }
+
+            function commitBounds() {
+                const W = area.width, H = area.height;
+                let x = area.px(lx, W) + dx, y = area.px(ly, H) + dy;
+                let w = area.px(lw, W) + dw, h = area.px(lh, H) + dh;
+                // Keep it inside the window, as the server requires.
+                w = Math.min(Math.max(w, 160), W + area.gap);
+                h = Math.min(Math.max(h, 100), H + area.gap);
+                x = Math.min(Math.max(x, 0), W + area.gap - w);
+                y = Math.min(Math.max(y, 0), H + area.gap - h);
+                const b = [area.frac(x, W), area.frac(y, H), area.frac(w, W), area.frac(h, H)]
+                    .map(v => Math.min(1, Math.max(0, v)));
+                if (b[0] + b[2] > 1) b[2] = 1 - b[0];
+                if (b[1] + b[3] > 1) b[3] = 1 - b[1];
+                pending = true;
+                settleTimer.restart();
+                Workspace.call("session.resize_layer", JSON.stringify({ session_id: Workspace.sessionId,
+                    layer_id: layerId, bounds: b }));
+            }
+            Timer { id: settleTimer; interval: 1500; onTriggered: pane.settle() }
 
             paneBlockId: blockId
             info: area.blocks[blockId] || ({})
             focused: blockId === area.focusedBlockId
             floatingPane: floating
-            z: layerIndex
+            z: layerIndex * 10 + (floating && focused ? 5 : 0)
             fontSize: area.fontSize
             leaderActive: area.leaderActive
             onLeaderKey: (text, key, modifiers) => area.leaderKey(text, key, modifiers)
 
-            // Neighbouring cards sit one gap apart; outer edges are flush
-            // with the area, which carries the window margin.
-            x: rx * (area.width + area.gap)
-            y: ry * (area.height + area.gap)
-            width: rw * (area.width + area.gap) - area.gap
-            height: rh * (area.height + area.gap) - area.gap
+            x: area.px(rx, area.width) + dx
+            y: area.px(ry, area.height) + dy
+            width: area.px(rw, area.width) - area.gap + dw
+            height: area.px(rh, area.height) - area.gap + dh
+            opacity: area.dragging && area.dragBlockId === blockId && !floating ? 0.45 : 1
 
-            layer.enabled: floating
-            layer.effect: MultiEffect { shadowEnabled: true; shadowOpacity: 0.55; shadowBlur: 0.8; shadowVerticalOffset: 8 }
+            onHeaderPressed: p => { dx0 = dx; dy0 = dy; area.beginDrag(pane, p); }
+            onHeaderDragged: p => area.moveDrag(pane, p)
+            onHeaderReleased: p => area.endDrag(pane, p)
+            onResizeDragged: (edges, ddx, ddy) => {
+                resizing = true;
+                if (edges & 1) { dx += ddx; dw -= ddx; }
+                if (edges & 4) dw += ddx;
+                if (edges & 2) { dy += ddy; dh -= ddy; }
+                if (edges & 8) dh += ddy;
+            }
+            onResizeReleased: { resizing = false; commitBounds(); }
 
-            Behavior on x { enabled: !Style.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on y { enabled: !Style.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on width { enabled: !Style.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on height { enabled: !Style.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on x { enabled: !Style.reduceMotion && !pane.interacting; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: !Style.reduceMotion && !pane.interacting; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: !Style.reduceMotion && !pane.interacting; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on height { enabled: !Style.reduceMotion && !pane.interacting; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
+
+            // Floating panes get a soft shadow drawn behind the card only, so
+            // the terminal itself is never rendered through an effect.
+            RectangularShadow {
+                visible: pane.floatingPane
+                z: -1
+                anchors.fill: parent
+                radius: Style.radius
+                offset.y: 10
+                blur: 30
+                spread: -4
+                color: Qt.rgba(0, 0, 0, Style.t.mode === "light" ? 0.18 : 0.42)
+            }
+        }
+    }
+
+    // Where a dragged pane will land.
+    Rectangle {
+        id: dropHint
+        visible: area.dragging && area.drop !== null
+        z: 900
+        x: area.drop ? area.drop.rect.x + 4 : 0
+        y: area.drop ? area.drop.rect.y + 4 : 0
+        width: area.drop ? area.drop.rect.width - 8 : 0
+        height: area.drop ? area.drop.rect.height - 8 : 0
+        radius: Math.max(0, Style.radius - 4)
+        color: Qt.alpha(Style.t.accent, 0.18)
+        border.width: 2
+        border.color: Qt.alpha(Style.t.accent, 0.8)
+        Behavior on x { NumberAnimation { duration: Style.ms(90); easing.type: Easing.OutCubic } }
+        Behavior on y { NumberAnimation { duration: Style.ms(90); easing.type: Easing.OutCubic } }
+        Behavior on width { NumberAnimation { duration: Style.ms(90); easing.type: Easing.OutCubic } }
+        Behavior on height { NumberAnimation { duration: Style.ms(90); easing.type: Easing.OutCubic } }
+        Text {
+            anchors.centerIn: parent
+            visible: area.drop && area.drop.zone === "swap"
+            text: "Swap"
+            color: Style.t.text
+            font.family: Style.uiFont
+            font.pixelSize: 13
+            font.weight: Font.Medium
+        }
+    }
+
+    // A small capsule that follows the pointer while a tiled pane is dragged.
+    Rectangle {
+        id: ghost
+        readonly property var info: area.blocks[area.dragBlockId] || ({})
+        visible: area.dragging && !!area.dragBlockId && !(repeater.count && ghost.isFloating)
+        readonly property bool isFloating: {
+            for (let i = 0; i < repeater.count; i++) {
+                const c = repeater.itemAt(i);
+                if (c && c.blockId === area.dragBlockId) return c.floatingPane;
+            }
+            return false;
+        }
+        z: 1000
+        x: area.dragPoint.x + 12
+        y: area.dragPoint.y + 10
+        height: 30
+        width: Math.min(240, ghostRow.implicitWidth + 24)
+        radius: Style.capsule(30)
+        color: Style.t.container
+        border.width: 1
+        border.color: Style.t.popoverBorder
+        Row {
+            id: ghostRow
+            anchors.verticalCenter: parent.verticalCenter
+            x: 10
+            spacing: 7
+            ProgramIcon { anchors.verticalCenter: parent.verticalCenter; size: 17
+                program: ghost.info.program || ""; title: ghost.info.title || "" }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, 190)
+                elide: Text.ElideRight
+                text: Actions.displayTitle(ghost.info) || "shell"
+                color: Style.t.text
+                font.family: Style.uiFont
+                font.pixelSize: 13
+                renderType: Text.NativeRendering
+            }
+        }
+    }
+
+    // Minimized floating panes, as capsules in a corner of the tab.
+    Row {
+        id: taskbar
+        readonly property string corner: Prefs.floatingTaskbarCorner || "bottom-right"
+        z: 800
+        spacing: 6
+        layoutDirection: corner.indexOf("right") >= 0 ? Qt.RightToLeft : Qt.LeftToRight
+        anchors.margins: 10
+        anchors.right: corner.indexOf("right") >= 0 ? parent.right : undefined
+        anchors.left: corner.indexOf("left") >= 0 ? parent.left : undefined
+        anchors.bottom: corner.indexOf("bottom") >= 0 ? parent.bottom : undefined
+        anchors.top: corner.indexOf("top") >= 0 ? parent.top : undefined
+
+        Repeater {
+            model: area.minimized
+            delegate: Rectangle {
+                id: chip
+                required property var modelData
+                readonly property var info: area.blocks[modelData.blockId] || ({})
+                height: 32
+                width: Math.min(220, chipRow.implicitWidth + 22)
+                radius: Style.capsule(32)
+                color: chipMouse.containsMouse ? Style.t.containerActive : Style.t.container
+                border.width: 1
+                border.color: Style.t.popoverBorder
+                RectangularShadow {
+                    z: -1
+                    anchors.fill: parent
+                    radius: parent.radius
+                    offset.y: 4
+                    blur: 14
+                    color: Qt.rgba(0, 0, 0, 0.35)
+                }
+                Row {
+                    id: chipRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 8
+                    spacing: 7
+                    ProgramIcon { anchors.verticalCenter: parent.verticalCenter; size: 19
+                        program: chip.info.program || ""; title: chip.info.title || "" }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, 170)
+                        elide: Text.ElideRight
+                        text: Actions.displayTitle(chip.info) || "shell"
+                        color: Style.t.text
+                        font.family: Style.uiFont
+                        font.pixelSize: 13
+                        renderType: Text.NativeRendering
+                    }
+                }
+                MouseArea {
+                    id: chipMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                    onClicked: mouse => {
+                        if (mouse.button === Qt.MiddleButton) {
+                            Workspace.call("block.close", JSON.stringify({ session_id: Workspace.sessionId,
+                                block_id: chip.modelData.blockId, undoable: true }));
+                            return;
+                        }
+                        Workspace.call("session.set_layer_state", JSON.stringify({ session_id: Workspace.sessionId,
+                            layer_id: chip.modelData.layerId, state: "normal", focus: true }));
+                    }
+                }
+            }
         }
     }
 }
