@@ -1180,16 +1180,18 @@ impl State {
             }
             // A request naming a pane starts from that pane: focus it first,
             // in the same ordered batch, then move.
+            // Waits for that focus, so a pane Rex refuses can't let the move
+            // go ahead from wherever focus was.
             "pane.focus.left" | "pane.focus.right" | "pane.focus.up" | "pane.focus.down" => {
                 if let Some(block) = args["block_id"].as_str() {
-                    send("session.focus_block", json!({"session_id": s, "block_id": block}));
+                    c.call("session.focus_block", json!({"session_id": s, "block_id": block})).await?;
                 }
                 let dir = name.rsplit('.').next().unwrap_or("right");
                 send("session.focus_direction", json!({"session_id": s, "direction": dir, "wrap": false}));
             }
             "pane.focus_next" | "pane.focus_previous" => {
                 if let Some(block) = args["block_id"].as_str() {
-                    send("session.focus_block", json!({"session_id": s, "block_id": block}));
+                    c.call("session.focus_block", json!({"session_id": s, "block_id": block})).await?;
                 }
                 let method = if name == "pane.focus_next" { "session.focus_next_pane" } else { "session.focus_previous_pane" };
                 send(method, json!({"session_id": s, "wrap": true}));
@@ -1203,7 +1205,15 @@ impl State {
             "client.tab.previous" => send("session.focus_previous_window", json!({"session_id": s, "wrap": true})),
             "client.tab.goto" => {
                 let windows = self.views.get(&s).and_then(|v| v["windows"].as_array().cloned()).unwrap_or_default();
-                let index = args["index"].as_i64().unwrap_or(1);
+                // An index given must be a whole number from 1 (or negative for
+                // the last tab); one left out means the first.
+                let index = match args.get("index") {
+                    None | Some(Value::Null) => 1,
+                    Some(v) => match v.as_i64() {
+                        Some(i) if i != 0 => i,
+                        _ => return Err(rex_client::Error::Protocol(format!("tab index {v} isn't a tab number"))),
+                    },
+                };
                 // Like Rex: the ninth binding (or a negative index) goes to the last tab.
                 let pick = if index < 0 || index == 9 {
                     windows.last()
@@ -1275,10 +1285,19 @@ impl State {
         drop(send);
         // Every request already went out, so wait for all of them before
         // answering, and report the first that failed.
+        // Awaited together, so their timeouts run side by side rather than
+        // adding up; the first in request order that failed is reported.
         let mut failed = None;
-        for op in ops {
-            if let Err(e) = op.await {
-                failed.get_or_insert(e);
+        let waiting: Vec<_> = ops.into_iter().map(tokio::spawn).collect();
+        for task in waiting {
+            match task.await {
+                Ok(Err(e)) => {
+                    failed.get_or_insert(e);
+                }
+                Err(_) => {
+                    failed.get_or_insert(rex_client::Error::Closed);
+                }
+                Ok(Ok(_)) => {}
             }
         }
         if let Some(e) = failed {

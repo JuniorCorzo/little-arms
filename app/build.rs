@@ -47,7 +47,22 @@ fn main() {
     // a prefix with include/ghostty/vt.h and lib/libghostty-vt.so instead,
     // for a system whose ghostty package doesn't ship it.
     println!("cargo::rerun-if-env-changed=LIBGHOSTTY_VT_DIR");
-    let vt_dir = std::env::var_os("LIBGHOSTTY_VT_DIR").map(std::path::PathBuf::from);
+    // A relative prefix is taken from the workspace root, where cargo is run.
+    let vt_dir = std::env::var_os("LIBGHOSTTY_VT_DIR").map(|dir| {
+        let dir = std::path::PathBuf::from(dir);
+        let dir = if dir.is_relative() {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(dir)
+        } else {
+            dir
+        };
+        let dir = dir.canonicalize().unwrap_or(dir);
+        assert!(
+            dir.join("include/ghostty/vt.h").is_file(),
+            "LIBGHOSTTY_VT_DIR={} has no include/ghostty/vt.h",
+            dir.display()
+        );
+        dir
+    });
     if let Some(dir) = &vt_dir {
         let lib = dir.join("lib");
         println!("cargo::rustc-link-search=native={}", lib.display());
