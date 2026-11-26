@@ -15,6 +15,8 @@ Item {
     property bool focused: false
     property bool floatingPane: false
     property bool leaderActive: false
+    // Focus follows the mouse only while nothing else owns the keyboard.
+    property bool hoverFocus: true
     property real fontSize: 13
     readonly property string blockId: paneBlockId
     signal leaderKey(string text, int key, int modifiers)
@@ -42,7 +44,7 @@ Item {
 
     HoverHandler {
         id: hover
-        onHoveredChanged: if (hovered && Prefs.focusFollowsMouse && !card.focused) Workspace.focusBlock(card.blockId)
+        onHoveredChanged: if (hovered && Prefs.focusFollowsMouse && card.hoverFocus && !card.focused) Workspace.focusBlock(card.blockId)
     }
 
     Rectangle {
@@ -85,6 +87,26 @@ Item {
             onDoubleClicked: card.act(card.floatingPane ? "pane.float" : "pane.zoom")
         }
 
+        // The glyph and title are the pane's handle. Hovering them shows a
+        // capsule with a move glyph, as Rex does, to say they can be dragged.
+        Item {
+            x: handle.x
+            width: handle.width
+            height: parent.height
+            HoverHandler { id: handleHover }
+        }
+        Rectangle {
+            id: handle
+            readonly property bool shown: handleHover.hovered || drag.pressed
+            x: 6
+            anchors.verticalCenter: parent.verticalCenter
+            width: titleText.x + titleText.width + 9 - x
+            height: 26
+            radius: Style.capsule(26)
+            color: Qt.alpha(Style.t.text, drag.pressed ? 0.12 : 0.07)
+            opacity: shown ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
+        }
         ProgramIcon {
             id: headerIcon
             anchors.left: parent.left
@@ -95,13 +117,21 @@ Item {
             tiled: false
             size: 15
             glyphColor: titleText.color
+            opacity: handle.shown ? 0 : 1
+        }
+        Icon {
+            anchors.centerIn: headerIcon
+            name: "move"
+            size: 15
+            stroke: 2
+            color: Style.t.text
+            opacity: handle.shown ? 1 : 0
         }
         Text {
             id: titleText
             anchors.left: headerIcon.right
             anchors.leftMargin: 7
-            anchors.right: buttons.left
-            anchors.rightMargin: 8
+            width: Math.max(0, Math.min(implicitWidth, buttons.x - 8 - x))
             anchors.verticalCenter: parent.verticalCenter
             text: Actions.displayTitle(card.info) || "shell"
             elide: Text.ElideRight

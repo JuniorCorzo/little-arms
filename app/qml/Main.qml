@@ -3,6 +3,7 @@ import QtQuick.Window
 import LittleArms
 import "Actions.js" as Actions
 import "SettingsSchema.js" as Schema
+import "Activity.js" as Activity
 
 Window {
     id: root
@@ -32,6 +33,14 @@ Window {
     readonly property bool barAtBottom: layoutMode === "below"
 
     readonly property real fontSize: Math.max(7, Style.t.monoSize + Prefs.fontDelta)
+    // While an overlay owns the keyboard, panes don't take focus from the
+    // pointer and the workspace shortcuts stay quiet.
+    readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.opened
+    function refocus() {
+        if (hostSheet.open) return;
+        if (settingsWindow.open) settingsWindow.refocus();
+        else if (!root.modalOpen) panes.focusActive();
+    }
     property bool leaderActive: false
 
     Component.onCompleted: {
@@ -61,6 +70,61 @@ Window {
     Connections {
         target: Remote
         function onHostSheetRequested(host) { hostSheet.show(host); }
+    }
+
+    // Desktop notifications: program status (OSC 7501) while Little Arms is
+    // in the background, and OSC 9 / OSC 777 from terminals. Clicking one
+    // opens its tab.
+    function tabOf(blockId) {
+        for (const s of sessions)
+            for (const w of s.windows || [])
+                if ((w.block_ids || []).indexOf(blockId) >= 0 || w.focused_block_id === blockId)
+                    return { session: s, window: w };
+        return null;
+    }
+    function notifyFor(blockId, title, body) {
+        const tab = tabOf(blockId);
+        Notifier.send(title, body, tab ? tab.session.session_id : "", tab ? tab.window.window_id : "");
+    }
+    property var seenStates: null   // "block/status id" -> state, once loaded
+    onBlocksChanged: {
+        const next = {};
+        const changed = [];
+        for (const id in blocks) {
+            const statuses = blocks[id] && blocks[id].statuses ? blocks[id].statuses : {};
+            for (const sid in statuses) {
+                const r = statuses[sid];
+                if (!r || !r.state) continue;
+                const key = id + "/" + sid;
+                next[key] = r.state;
+                if (seenStates && seenStates[key] !== r.state && ["blocked", "error", "done"].indexOf(r.state) >= 0)
+                    changed.push({ blockId: id, record: r });
+            }
+        }
+        seenStates = next;
+        if (!Prefs.showsProgramActivityNotifications || root.active) return;
+        for (const c of changed) {
+            const tab = tabOf(c.blockId);
+            const title = tab ? Actions.tabTitle(tab.window, blocks) : Actions.displayTitle(blocks[c.blockId] || {});
+            const e = { state: c.record.state, kind: c.record.kind || "",
+                        progress: c.record.progress === undefined ? null : c.record.progress };
+            const msg = c.record.msg || c.record.title || "";
+            notifyFor(c.blockId, title || "Little Arms", Activity.stateLabel(e) + (msg ? ": " + msg : ""));
+        }
+    }
+    Connections {
+        target: Notifier
+        function onTerminalNotified(blockId, title, body) {
+            if (!Prefs.allowsTerminalNotifications) return;
+            // Not while you're looking at it.
+            if (root.active && panes.hasBlock(blockId)) return;
+            notifyFor(blockId, title || Actions.displayTitle(root.blocks[blockId] || {}) || "Little Arms", body);
+        }
+        function onActivated(sessionId, windowId) {
+            if (sessionId && windowId) Workspace.focusWindow(sessionId, windowId);
+            root.raise();
+            root.requestActivate();
+        }
     }
 
     // Actions the client performs itself; everything else goes to the server.
@@ -110,6 +174,22 @@ Window {
         Workspace.runAction(name, JSON.stringify(args || {}));
     }
 
+    // A pane dragged out of the pane area can move into another tab of the
+    // same session that has a tiled pane to sit next to. It joins the tiled
+    // layout, beside that tab's focused pane when it's tiled.
+    function tiledAnchor(windowId) {
+        const win = view && view.windows ? view.windows.find(w => w.window_id === windowId) : null;
+        if (!win) return "";
+        const tiled = (win.layers || []).find(l => l.kind === "tiled");
+        const ids = tiled ? (tiled.blocks || []).map(b => b.block_id) : [];
+        if (ids.indexOf(win.focused_block_id) >= 0) return win.focused_block_id;
+        return ids.length ? ids[0] : "";
+    }
+    function acceptsDrop(sessionId, windowId) {
+        return sessionId === Workspace.sessionId && !!view
+               && windowId !== view.active_window_id && tiledAnchor(windowId) !== "";
+    }
+
     function openSessionPicker() {
         if (barShown) sessionPicker.openUnder(topBar.sessionAnchor);
         else commandPalette.show("sessions", "");
@@ -154,6 +234,7 @@ Window {
         }
         onNewSessionRequested: root.run("session.new")
         onSettingsRequested: page => root.run("client.settings", { page: page })
+        acceptsDrop: root.acceptsDrop
     }
 
     TopBar {
@@ -170,6 +251,7 @@ Window {
         onPaletteRequested: page => commandPalette.show(page, "")
         onSessionPickerRequested: anchor => sessionPicker.openUnder(anchor)
         onShowSidebarRequested: Prefs.sidebarVisible = true
+        acceptsDrop: root.acceptsDrop
     }
 
     PaneArea {
@@ -183,6 +265,7 @@ Window {
         blocks: root.blocks
         fontSize: root.fontSize
         leaderActive: root.leaderActive
+        inputBlocked: root.modalOpen
         onLeaderKey: (text, key, modifiers) => root.leaderKey(text, key, modifiers)
 
         // Dragging a pane over the sidebar or tab strip targets that tab.
@@ -191,10 +274,14 @@ Window {
             topBar.dragPoint = topBar.visible ? mapToItem(topBar, p.x, p.y) : Qt.point(-1, -1);
         }
         onPaneDroppedOutside: (blockId, p) => {
+            // Hit-test again at the release point, so the tab under the
+            // pointer now is the one it lands in.
+            sidebar.dragPoint = sidebar.visible ? mapToItem(sidebar, p.x, p.y) : Qt.point(-1, -1);
+            topBar.dragPoint = topBar.visible ? mapToItem(topBar, p.x, p.y) : Qt.point(-1, -1);
             const target = sidebar.dropTarget || topBar.dropTarget;
-            if (!target || target.session_id !== Workspace.sessionId || !target.focused_block_id) return;
+            if (!target || !root.acceptsDrop(target.session_id, target.window_id)) return;
             Workspace.call("session.move_block", JSON.stringify({ session_id: Workspace.sessionId, block_id: blockId,
-                anchor_block_id: target.focused_block_id, direction: "horizontal", side: "after" }));
+                anchor_block_id: root.tiledAnchor(target.window_id), direction: "horizontal", side: "after" }));
             Workspace.focusWindow(Workspace.sessionId, target.window_id);
         }
         onPaneDragEnded: {
@@ -269,70 +356,72 @@ Window {
         blocks: root.blocks
         currentSessionId: Workspace.sessionId
         onRunAction: name => root.run(name)
-        onClosed: panes.focusActive()
+        onClosed: root.refocus()
     }
 
     SettingsWindow {
         id: settingsWindow
         anchors.fill: parent
         z: 12
-        onClosed: panes.focusActive()
+        onClosed: root.refocus()
     }
 
     SessionPicker {
         id: sessionPicker
         sessions: root.sessions
         currentSessionId: Workspace.sessionId
-        onClosed: panes.focusActive()
+        onClosed: root.refocus()
     }
 
     HostSheet {
         id: hostSheet
         anchors.fill: parent
-        z: 11
-        onClosed: panes.focusActive()
+        // Above Settings, which opens it from the Remote Hosts page.
+        z: 13
+        onClosed: root.refocus()
     }
 
     // App shortcuts: Rex's defaults with Ctrl+Shift where Rex uses Cmd, the
     // Ghostty-style splits, Alt and Ctrl+Alt from Omarchy's tmux config, and
     // Ctrl+Space as the leader. A binding in init.lua will replace these once
     // the client reads its keymap from the server.
-    Shortcut { sequence: "Ctrl+Space"; enabled: !commandPalette.open && !settingsWindow.open; onActivated: root.startLeader() }
+    Shortcut { sequence: "Ctrl+Space"; enabled: !root.modalOpen; onActivated: root.startLeader() }
     Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.run("client.palette.toggle") }
     Shortcut { sequence: "Ctrl+,"; onActivated: root.run("client.settings") }
-    Shortcut { sequence: "Ctrl+Shift+K"; onActivated: root.run("session.switch") }
-    Shortcut { sequence: "Ctrl+Shift+N"; onActivated: root.run("session.new") }
-    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: root.run("client.tab.new") }
-    Shortcut { sequence: "Ctrl+Shift+W"; onActivated: root.run("pane.close") }
-    Shortcut { sequences: ["Ctrl+Shift+D", "Ctrl+Shift+O"]; onActivated: root.run("pane.split.right") }
-    Shortcut { sequence: "Ctrl+Shift+E"; onActivated: root.run("pane.split.down") }
-    Shortcut { sequence: "Ctrl+Shift+Return"; onActivated: root.run("pane.zoom") }
-    Shortcut { sequence: "Ctrl+Shift+Z"; onActivated: root.run("client.undo_close") }
-    Shortcut { sequence: "Ctrl+."; onActivated: root.run("client.sidebar.activity.toggle") }
-    Shortcut { sequence: "Ctrl+Alt+Return"; onActivated: root.run("pane.float") }
-    Shortcut { sequence: "Ctrl+Alt+M"; onActivated: root.run("pane.minimize_floating") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Return"; onActivated: root.run("pane.minimize_all_floating") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Left"; onActivated: root.run("pane.move.left") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Right"; onActivated: root.run("pane.move.right") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Up"; onActivated: root.run("pane.move.up") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Down"; onActivated: root.run("pane.move.down") }
-    Shortcut { sequence: "Ctrl+Shift+S"; onActivated: root.run("client.tab_style.toggle") }
-    Shortcut { sequences: ["Ctrl+?", "Ctrl+Shift+/"]; onActivated: root.run("client.sidebar.toggle") }
-    Shortcut { sequence: "Alt+Return"; onActivated: root.run("pane.split.down") }
-    Shortcut { sequence: "Alt+Shift+Return"; onActivated: root.run("pane.split.right") }
-    Shortcut { sequence: "Ctrl+Tab"; onActivated: root.run("client.tab.next") }
-    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]; onActivated: root.run("client.tab.previous") }
-    Shortcut { sequence: "Alt+Left"; onActivated: root.run("client.tab.previous") }
-    Shortcut { sequence: "Alt+Right"; onActivated: root.run("client.tab.next") }
-    Shortcut { sequence: "Ctrl+Alt+Left"; onActivated: root.run("pane.focus.left") }
-    Shortcut { sequence: "Ctrl+Alt+Right"; onActivated: root.run("pane.focus.right") }
-    Shortcut { sequence: "Ctrl+Alt+Up"; onActivated: root.run("pane.focus.up") }
-    Shortcut { sequence: "Ctrl+Alt+Down"; onActivated: root.run("pane.focus.down") }
-    Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: root.run("client.font.increase") }
-    Shortcut { sequence: "Ctrl+-"; onActivated: root.run("client.font.decrease") }
-    Shortcut { sequence: "Ctrl+0"; onActivated: root.run("client.font.reset") }
+    Shortcut { sequence: "Ctrl+Shift+K"; enabled: !root.modalOpen; onActivated: root.run("session.switch") }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: !root.modalOpen; onActivated: root.run("session.new") }
+    Shortcut { sequence: "Ctrl+Shift+T"; enabled: !root.modalOpen; onActivated: root.run("client.tab.new") }
+    Shortcut { sequence: "Ctrl+Shift+W"; enabled: !root.modalOpen; onActivated: root.run("pane.close") }
+    Shortcut { sequences: ["Ctrl+Shift+D", "Ctrl+Shift+O"]; enabled: !root.modalOpen; onActivated: root.run("pane.split.right") }
+    Shortcut { sequence: "Ctrl+Shift+E"; enabled: !root.modalOpen; onActivated: root.run("pane.split.down") }
+    Shortcut { sequence: "Ctrl+Shift+Return"; enabled: !root.modalOpen; onActivated: root.run("pane.zoom") }
+    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: !root.modalOpen; onActivated: root.run("client.undo_close") }
+    Shortcut { sequence: "Ctrl+."; enabled: !root.modalOpen; onActivated: root.run("client.sidebar.activity.toggle") }
+    Shortcut { sequence: "Ctrl+Alt+Return"; enabled: !root.modalOpen; onActivated: root.run("pane.float") }
+    Shortcut { sequence: "Ctrl+Alt+M"; enabled: !root.modalOpen; onActivated: root.run("pane.minimize_floating") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Return"; enabled: !root.modalOpen; onActivated: root.run("pane.minimize_all_floating") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Left"; enabled: !root.modalOpen; onActivated: root.run("pane.move.left") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Right"; enabled: !root.modalOpen; onActivated: root.run("pane.move.right") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Up"; enabled: !root.modalOpen; onActivated: root.run("pane.move.up") }
+    Shortcut { sequence: "Ctrl+Alt+Shift+Down"; enabled: !root.modalOpen; onActivated: root.run("pane.move.down") }
+    Shortcut { sequence: "Ctrl+Shift+S"; enabled: !root.modalOpen; onActivated: root.run("client.tab_style.toggle") }
+    Shortcut { sequences: ["Ctrl+?", "Ctrl+Shift+/"]; enabled: !root.modalOpen; onActivated: root.run("client.sidebar.toggle") }
+    Shortcut { sequence: "Alt+Return"; enabled: !root.modalOpen; onActivated: root.run("pane.split.down") }
+    Shortcut { sequence: "Alt+Shift+Return"; enabled: !root.modalOpen; onActivated: root.run("pane.split.right") }
+    Shortcut { sequence: "Ctrl+Tab"; enabled: !root.modalOpen; onActivated: root.run("client.tab.next") }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]; enabled: !root.modalOpen; onActivated: root.run("client.tab.previous") }
+    Shortcut { sequence: "Alt+Left"; enabled: !root.modalOpen; onActivated: root.run("client.tab.previous") }
+    Shortcut { sequence: "Alt+Right"; enabled: !root.modalOpen; onActivated: root.run("client.tab.next") }
+    Shortcut { sequence: "Ctrl+Alt+Left"; enabled: !root.modalOpen; onActivated: root.run("pane.focus.left") }
+    Shortcut { sequence: "Ctrl+Alt+Right"; enabled: !root.modalOpen; onActivated: root.run("pane.focus.right") }
+    Shortcut { sequence: "Ctrl+Alt+Up"; enabled: !root.modalOpen; onActivated: root.run("pane.focus.up") }
+    Shortcut { sequence: "Ctrl+Alt+Down"; enabled: !root.modalOpen; onActivated: root.run("pane.focus.down") }
+    Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; enabled: !root.modalOpen; onActivated: root.run("client.font.increase") }
+    Shortcut { sequence: "Ctrl+-"; enabled: !root.modalOpen; onActivated: root.run("client.font.decrease") }
+    Shortcut { sequence: "Ctrl+0"; enabled: !root.modalOpen; onActivated: root.run("client.font.reset") }
     Shortcut {
         sequences: ["Ctrl+Shift+V", "Shift+Insert"]
+        enabled: !root.modalOpen
         onActivated: {
             const block = panes.focusedBlockId;
             const text = clipboardProbe.clipboardText();
@@ -343,9 +432,10 @@ Window {
         model: 9
         delegate: Item {
             required property int index
-            Shortcut { sequence: "Alt+" + (index + 1); onActivated: root.run("client.tab.goto", { index: index + 1 }) }
+            Shortcut { sequence: "Alt+" + (index + 1); enabled: !root.modalOpen; onActivated: root.run("client.tab.goto", { index: index + 1 }) }
             Shortcut {
                 sequence: "Alt+Shift+" + (index + 1)
+                enabled: !root.modalOpen
                 onActivated: if (index < root.sessions.length) Workspace.switchSession(root.sessions[index].session_id)
             }
         }

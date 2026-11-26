@@ -17,6 +17,8 @@ Item {
     property var view: null
     property var blocks: ({})
     property bool leaderActive: false
+    // An overlay owns the keyboard: leave focus where it is.
+    property bool inputBlocked: false
     property real fontSize: 13
     signal leaderKey(string text, int key, int modifiers)
     // A tiled pane dropped outside the pane area, in area coordinates.
@@ -63,16 +65,28 @@ Item {
         const items = [];
         const win = activeWindow;
         if (win) {
+            // A zoomed tiled pane fills the tiled layer and floating panes stay
+            // over it; a zoomed floating pane takes the whole area alone.
             const zoomed = win.zoomed_block_id || win.tiled_zoomed_block_id;
-            if (zoomed) {
-                items.push({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: 0, layerId: "",
-                             lx: 0, ly: 0, lw: 1, lh: 1 });
+            const zoomLayer = zoomed ? (win.layers || []).findIndex(l => (l.blocks || []).some(b => b.block_id === zoomed)) : -1;
+            const zoomFloating = zoomLayer >= 0 && win.layers[zoomLayer].kind !== "tiled";
+            if (zoomed && zoomFloating) {
+                items.push({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: zoomLayer,
+                             layerId: "", lx: 0, ly: 0, lw: 1, lh: 1 });
             } else {
                 for (let i = 0; i < win.layers.length; i++) {
                     const layer = win.layers[i];
                     if (layer.state === "minimized") continue;
+                    if (zoomed && layer.kind === "tiled") {
+                        items.push({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: i,
+                                     layerId: layer.layer_id || "", lx: 0, ly: 0, lw: 1, lh: 1 });
+                        continue;
+                    }
                     collect(layer.layout, layer, i, layer.kind !== "tiled", items);
                 }
+                if (zoomed && !items.some(it => it.blockId === zoomed))
+                    items.unshift({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: 0,
+                                    layerId: "", lx: 0, ly: 0, lw: 1, lh: 1 });
             }
         }
         const wanted = {};
@@ -88,7 +102,14 @@ Item {
         }
     }
 
+    function hasBlock(blockId) {
+        for (let i = 0; i < panes.count; i++)
+            if (panes.get(i).blockId === blockId) return true;
+        return false;
+    }
+
     function focusActive() {
+        if (inputBlocked) return;
         for (let i = 0; i < repeater.count; i++) {
             const card = repeater.itemAt(i);
             if (card && card.blockId === focusedBlockId) {
@@ -254,6 +275,7 @@ Item {
             z: layerIndex * 10 + (floating && focused ? 5 : 0)
             fontSize: area.fontSize
             leaderActive: area.leaderActive
+            hoverFocus: !area.inputBlocked && !area.dragging
             onLeaderKey: (text, key, modifiers) => area.leaderKey(text, key, modifiers)
 
             x: area.px(rx, area.width) + dx

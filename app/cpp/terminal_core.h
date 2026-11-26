@@ -51,6 +51,10 @@ private:
     void writeVt(const char *data, size_t len);
     void handleRexMessage(const QByteArray &json);
     void notify();
+    void installCallbacks();
+    static void onDesktopNotification(GhosttyTerminal, void *userdata, const GhosttyTerminalDesktopNotification *n);
+
+    QString m_blockId;
 
     uint64_t m_nonce = 0;
     QByteArray m_nonceText;

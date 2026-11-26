@@ -5,8 +5,8 @@ import "Programs.js" as Programs
 
 // The program glyph for a tab or pane, drawn with Rex's own glyphs. In tabs
 // it sits on a small rounded tile, and a tab running several programs stacks
-// the other tiles behind it, peeking out above. Pane headers use the bare
-// glyph.
+// the other tiles behind it: peeking out above in the sidebar, fanned out to
+// the right in horizontal tabs. Pane headers use the bare glyph.
 Item {
     id: root
     // Glyph names, front first. Leave empty to derive one from program/title.
@@ -17,12 +17,16 @@ Item {
     property real size: 18
     property int maxStack: 3
     property color glyphColor: Style.t.text
+    // Where tiles behind the front one peek out: "up" or "right".
+    property string fan: "up"
+    readonly property real peek: size * 0.3
 
     readonly property var list: (glyphs && glyphs.length ? glyphs : [Programs.glyphFor(program, title)]).slice(0, tiled ? maxStack : 1)
 
-    implicitWidth: size
+    // Fanned tiles take room beside the front one, so the title moves over.
+    implicitWidth: fan === "right" && tiled ? size + peek * (list.length - 1) : size
     implicitHeight: size
-    width: size
+    width: implicitWidth
     height: size
 
     component Glyph: Image {
@@ -60,9 +64,10 @@ Item {
             z: -index
             width: root.size
             height: root.size
-            y: -root.size * 0.2 * index
+            x: root.fan === "right" ? root.peek * index : 0
+            y: root.fan === "right" ? 0 : -root.size * 0.2 * index
             scale: 1 - 0.14 * index
-            transformOrigin: Item.Top
+            transformOrigin: root.fan === "right" ? Item.Right : Item.Top
             radius: Style.hyprCorners ? Math.min(Style.t.hyprRadius, root.size * 0.28) : root.size * 0.28
             gradient: Gradient {
                 GradientStop { position: 0; color: tile.brand ? Qt.lighter(tile.brand.tile, 1.06) : Qt.lighter(tile.base, 1.12) }

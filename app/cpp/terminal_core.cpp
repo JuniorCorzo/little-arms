@@ -1,4 +1,5 @@
 #include "terminal_core.h"
+#include "notifier.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -51,8 +52,10 @@ std::shared_ptr<TerminalCore> TerminalCore::get(const QString &blockId)
 {
     std::lock_guard lock(g_registryMutex);
     auto &core = g_registry[blockId];
-    if (!core)
+    if (!core) {
         core = std::make_shared<TerminalCore>();
+        core->m_blockId = blockId;
+    }
     return core;
 }
 
@@ -121,6 +124,7 @@ void TerminalCore::tryDecodeSnapshot()
         m_awaitingSnapshot = false;
         QByteArray pending = std::move(m_snapshot);
         writeVt(pending.constData(), static_cast<size_t>(pending.size()));
+        installCallbacks();
         return;
     }
 
@@ -154,10 +158,32 @@ void TerminalCore::tryDecodeSnapshot()
         ghostty_terminal_free(terminal);
     terminal = decoded;
     m_awaitingSnapshot = false;
+    installCallbacks();
     QByteArray rest = m_snapshot.mid(static_cast<qsizetype>(consumed));
     m_snapshot.clear();
     if (!rest.isEmpty())
         writeVt(rest.constData(), static_cast<size_t>(rest.size()));
+}
+
+// Effects the terminal reports while output plays. They're installed once
+// the replayed screen is in place, so an old notification in the history
+// doesn't fire again on every reconnect.
+void TerminalCore::installCallbacks()
+{
+    ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, this);
+    ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+                         reinterpret_cast<const void *>(&TerminalCore::onDesktopNotification));
+}
+
+void TerminalCore::onDesktopNotification(GhosttyTerminal, void *userdata, const GhosttyTerminalDesktopNotification *n)
+{
+    auto *core = static_cast<TerminalCore *>(userdata);
+    if (!core || !n || n->size < sizeof(GhosttyTerminalDesktopNotification))
+        return;
+    auto str = [](const GhosttyString &s) {
+        return QString::fromUtf8(reinterpret_cast<const char *>(s.ptr), static_cast<qsizetype>(s.len));
+    };
+    Notifier::terminalNotification(core->m_blockId, str(n->title), str(n->body));
 }
 
 // Split VT bytes around Rex messages so each one applies at its place in

@@ -26,6 +26,8 @@ Item {
     // tab under it.
     property point dragPoint: Qt.point(-1, -1)
     property var dropTarget: null
+    // Whether a dragged pane can move into a tab: (sessionId, windowId) => bool.
+    property var acceptsDrop: (sessionId, windowId) => false
 
     function isCollapsed(id) { return collapsed.indexOf(id) >= 0; }
 
@@ -357,7 +359,8 @@ Item {
                             readonly property var status: Activity.tabStatus(modelData, sidebar.blocks)
                             readonly property bool dropHover: {
                                 const p = mapFromItem(sidebar, sidebar.dragPoint.x, sidebar.dragPoint.y);
-                                return sidebar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height;
+                                return sidebar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height
+                                       && sidebar.acceptsDrop(group.sid, modelData.window_id);
                             }
                             onDropHoverChanged: {
                                 if (dropHover)

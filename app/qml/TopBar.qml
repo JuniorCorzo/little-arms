@@ -19,6 +19,8 @@ Item {
     property alias sessionAnchor: sessionButton
     property point dragPoint: Qt.point(-1, -1)
     property var dropTarget: null
+    // Whether a dragged pane can move into a tab: (sessionId, windowId) => bool.
+    property var acceptsDrop: (sessionId, windowId) => false
     readonly property var attention: Activity.entries(sessions, blocks, false).filter(e => e.state === "blocked" || e.state === "error")
 
     implicitHeight: 44
@@ -105,7 +107,8 @@ Item {
                     readonly property var status: Activity.tabStatus(modelData, bar.blocks)
                     readonly property bool dropHover: {
                         const p = mapFromItem(bar, bar.dragPoint.x, bar.dragPoint.y);
-                        return bar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height;
+                        return bar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height
+                               && bar.acceptsDrop(bar.currentSessionId, modelData.window_id);
                     }
                     onDropHoverChanged: {
                         if (dropHover)
@@ -133,16 +136,17 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         glyphs: Programs.tabGlyphs(tab.modelData, bar.blocks)
                         size: 17
+                        fan: "right"
                     }
                     StatusDot {
                         visible: Prefs.showsProgramStatusInTabs && !!tab.status && tab.status.record.state !== "idle"
-                        x: tabIcon.x + tabIcon.width - 5
+                        x: tabIcon.x + tabIcon.size - 5
                         y: tabIcon.y + tabIcon.height - 6
                         z: 2
                         status: tab.status ? tab.status.record.state : ""
                         progress: tab.status && tab.status.record.progress !== undefined ? tab.status.record.progress : null
                     }
-                    Text {
+                    FadeText {
                         id: tabText
                         anchors.left: tabIcon.right
                         anchors.leftMargin: 9
@@ -150,11 +154,9 @@ Item {
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
                         text: Actions.tabTitle(tab.modelData, bar.blocks)
-                        elide: Text.ElideRight
                         color: tab.active ? Style.t.text : Qt.alpha(Style.t.text, 0.85)
                         font.family: Style.uiFont
                         font.pixelSize: 13
-                        renderType: Text.NativeRendering
                     }
                     // Dividers sit between tabs that aren't the active one.
                     Rectangle {
