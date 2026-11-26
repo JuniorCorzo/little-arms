@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import LittleArms
 
 // Lays out the active window's panes from the server's view. Rects in the
@@ -12,8 +13,7 @@ Item {
     property real fontSize: 13
     signal leaderKey(string text, int key, int modifiers)
 
-    readonly property var t: JSON.parse(Theme.tokensJson)
-    readonly property real gap: Math.max(4, t.gaps)
+    readonly property real gap: Style.gap
     readonly property var activeWindow: {
         if (!view || !view.windows) return null;
         for (let i = 0; i < view.windows.length; i++)
@@ -77,41 +77,41 @@ Item {
 
     ListModel { id: panes }
 
-    Item {
-        id: canvas
-        anchors.fill: parent
-        anchors.margins: area.gap / 2
+    Repeater {
+        id: repeater
+        model: panes
+        delegate: PaneCard {
+            required property string blockId
+            required property real rx
+            required property real ry
+            required property real rw
+            required property real rh
+            required property bool floating
+            required property int layerIndex
 
-        Repeater {
-            id: repeater
-            model: panes
-            delegate: PaneCard {
-                required property string blockId
-                required property real rx
-                required property real ry
-                required property real rw
-                required property real rh
-                required property bool floating
-                required property int layerIndex
+            paneBlockId: blockId
+            info: area.blocks[blockId] || ({})
+            focused: blockId === area.focusedBlockId
+            floatingPane: floating
+            z: layerIndex
+            fontSize: area.fontSize
+            leaderActive: area.leaderActive
+            onLeaderKey: (text, key, modifiers) => area.leaderKey(text, key, modifiers)
 
-                paneBlockId: blockId
-                info: area.blocks[blockId] || ({})
-                focused: blockId === area.focusedBlockId
-                floatingPane: floating
-                z: layerIndex
-                fontSize: area.fontSize
-                leaderActive: area.leaderActive
-                onLeaderKey: (text, key, modifiers) => area.leaderKey(text, key, modifiers)
+            // Neighbouring cards sit one gap apart; outer edges are flush
+            // with the area, which carries the window margin.
+            x: rx * (area.width + area.gap)
+            y: ry * (area.height + area.gap)
+            width: rw * (area.width + area.gap) - area.gap
+            height: rh * (area.height + area.gap) - area.gap
 
-                x: rx * canvas.width + area.gap / 2
-                y: ry * canvas.height + area.gap / 2
-                width: rw * canvas.width - area.gap
-                height: rh * canvas.height - area.gap
-                Behavior on x { enabled: !area.t.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                Behavior on y { enabled: !area.t.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                Behavior on width { enabled: !area.t.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                Behavior on height { enabled: !area.t.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            }
+            layer.enabled: floating
+            layer.effect: MultiEffect { shadowEnabled: true; shadowOpacity: 0.55; shadowBlur: 0.8; shadowVerticalOffset: 8 }
+
+            Behavior on x { enabled: !Style.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: !Style.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: !Style.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on height { enabled: !Style.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         }
     }
 }

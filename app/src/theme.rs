@@ -130,20 +130,21 @@ fn first_hex(text: &str) -> Option<String> {
     None
 }
 
-/// Tokens as one JSON object for QML. Defaults are a dark palette close to
-/// Rex's own look, used when not running on Omarchy.
+/// Tokens as one JSON object for QML. The defaults are our own dark theme,
+/// tuned to sit where Rex's does: a near-black window with slightly lighter
+/// pane cards. Omarchy's colors replace them when present.
 fn read_tokens() -> Value {
     let mut t = json!({
         "omarchy": false,
         "mode": "dark",
-        "background": "#16161e", "darkBackground": "#101014", "darkerBackground": "#0b0b0e",
-        "lighterBackground": "#1f2029",
-        "foreground": "#c8cdd8", "darkForeground": "#6b7085", "lightForeground": "#d8dce6",
-        "brightForeground": "#eef0f5",
-        "accent": "#4f8cff", "muted": "#3b3f51", "selection": "#2a2f45",
-        "palette": ["#16161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c8cdd8",
-                    "#3b3f51", "#ff7a93", "#b9f27c", "#ff9e64", "#7da6ff", "#bb9af7", "#0db9d7", "#eef0f5"],
-        "radius": 10, "roundingPower": 2.0, "gaps": 6, "borderSize": 2,
+        "background": "#0e1116", "darkBackground": "#0a0d12", "darkerBackground": "#07090d",
+        "lighterBackground": "#1e2023",
+        "foreground": "#e7edf3", "darkForeground": "#8b9096", "lightForeground": "#d4dae0",
+        "brightForeground": "#f4f7fa",
+        "accent": "#3262c0", "muted": "#4a4e55", "selection": "#2b3a55",
+        "palette": ["#1b1e23", "#ef6b73", "#8fcf7a", "#e8c46c", "#6ea2f7", "#c08cf0", "#62c7d9", "#d4dae0",
+                    "#4a4e55", "#ff8b92", "#a7e08f", "#f3d58a", "#8db8ff", "#d4a8f7", "#86dbe9", "#f4f7fa"],
+        "radius": 10, "hyprRadius": 0, "roundingPower": 2.0, "gaps": 8, "borderSize": 1,
         "reduceMotion": false,
         "uiFont": "Adwaita Sans", "monoFont": "monospace", "monoSize": 13, "baseSize": 12,
         "controlFill": 0.05, "controlBorder": 0.12,
@@ -233,15 +234,10 @@ fn read_tokens() -> Value {
 
     // Hyprland, Omarchy or not.
     if let Some(v) = hypr_option("decoration:rounding").and_then(|v| v["int"].as_i64()) {
-        obj.insert("radius".into(), v.into());
+        obj.insert("hyprRadius".into(), v.into());
     }
     if let Some(v) = hypr_option("decoration:rounding_power").and_then(|v| v["float"].as_f64()) {
         obj.insert("roundingPower".into(), v.into());
-    }
-    if let Some(v) = hypr_option("general:gaps_in").and_then(|v| {
-        v["css"].as_str().and_then(|s| s.split_whitespace().next()?.parse::<i64>().ok()).or(v["int"].as_i64())
-    }) {
-        obj.insert("gaps".into(), v.into());
     }
     if let Some(v) = hypr_option("general:border_size").and_then(|v| v["int"].as_i64()) {
         obj.insert("borderSize".into(), v.into());
@@ -255,9 +251,62 @@ fn read_tokens() -> Value {
         obj.insert("radius".into(), v.into());
     }
 
+    derive_surfaces(obj);
     let theme_args = terminal_theme_args(obj);
     obj.insert("terminalTheme".into(), theme_args);
     t
+}
+
+fn parse_rgb(hex: &str) -> Option<(f64, f64, f64)> {
+    let h = hex.trim_start_matches('#');
+    if h.len() < 6 {
+        return None;
+    }
+    let n = u32::from_str_radix(&h[..6], 16).ok()?;
+    Some((((n >> 16) & 0xff) as f64, ((n >> 8) & 0xff) as f64, (n & 0xff) as f64))
+}
+
+fn mix(a: &str, b: &str, t: f64) -> String {
+    match (parse_rgb(a), parse_rgb(b)) {
+        (Some(a), Some(b)) => {
+            let f = |x: f64, y: f64| (x + (y - x) * t).round().clamp(0.0, 255.0) as u8;
+            format!("#{:02x}{:02x}{:02x}", f(a.0, b.0), f(a.1, b.1), f(a.2, b.2))
+        }
+        _ => a.to_string(),
+    }
+}
+
+fn luminance(hex: &str) -> f64 {
+    parse_rgb(hex).map(|(r, g, b)| (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0).unwrap_or(0.0)
+}
+
+/// Every surface Rex draws, as a mix of the pane color toward the text color.
+/// The ratios come from measuring Rex for Mac's dark theme, so a theme with
+/// Rex's colors comes out with Rex's surfaces, and any other theme (light
+/// ones too) gets the same relationships.
+fn derive_surfaces(obj: &mut Map<String, Value>) {
+    let card = obj["background"].as_str().unwrap_or("#0e1116").to_string();
+    let chrome = obj["darkBackground"].as_str().unwrap_or("#0a0d12").to_string();
+    let fg = obj["foreground"].as_str().unwrap_or("#e7edf3").to_string();
+    let accent = obj["accent"].as_str().unwrap_or("#3262c0").to_string();
+    let surfaces = [
+        ("chrome", chrome.clone()),
+        ("card", card.clone()),
+        ("cardBorder", mix(&card, &fg, 0.11)),
+        ("container", mix(&card, &fg, 0.075)),
+        ("containerActive", mix(&card, &fg, 0.14)),
+        ("field", mix(&card, &fg, 0.175)),
+        ("popoverBorder", mix(&card, &fg, 0.26)),
+        ("divider", mix(&card, &fg, 0.24)),
+        ("windowBorder", mix(&chrome, &fg, 0.22)),
+        ("text", fg.clone()),
+        ("textSecondary", mix(&fg, &card, 0.42)),
+        ("textTertiary", mix(&fg, &card, 0.6)),
+        ("onAccent", if luminance(&accent) > 0.6 { chrome.clone() } else { "#ffffff".to_string() }),
+    ];
+    for (k, v) in surfaces {
+        obj.insert(k.into(), v.into());
+    }
 }
 
 /// The `com.superlogical.terminal.set_theme` arguments for these tokens.

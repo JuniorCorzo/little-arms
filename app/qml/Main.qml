@@ -9,9 +9,8 @@ Window {
     height: 800
     visible: true
     title: sessionLabel ? sessionLabel + " · Little Arms" : "Little Arms"
-    color: t.darkBackground
+    color: Style.t.chrome
 
-    readonly property var t: JSON.parse(Theme.tokensJson)
     readonly property var view: Workspace.viewJson ? JSON.parse(Workspace.viewJson) : null
     readonly property var blocks: Workspace.blocksJson ? JSON.parse(Workspace.blocksJson) : ({})
     readonly property var sessions: Workspace.sessionsJson ? JSON.parse(Workspace.sessionsJson) : []
@@ -20,33 +19,55 @@ Window {
             if (s.session_id === Workspace.sessionId) return s.label || "untitled";
         return view && view.label ? view.label : "";
     }
-    readonly property var activeWindow: {
-        if (!view || !view.windows) return null;
-        for (const w of view.windows) if (w.window_id === view.active_window_id) return w;
-        return null;
-    }
-    property real fontDelta: 0
-    readonly property real fontSize: Math.max(7, t.monoSize + fontDelta)
+
+    // Rex's toolbar layouts.
+    readonly property string layoutMode: Prefs.toolbarLayout
+    readonly property bool vertical: layoutMode === "left" || layoutMode === "right"
+    readonly property bool sidebarShown: vertical && Prefs.sidebarVisible
+    readonly property bool barShown: !sidebarShown
+    readonly property bool barAtBottom: layoutMode === "below"
+
+    readonly property real fontSize: Math.max(7, Style.t.monoSize + Prefs.fontDelta)
     property bool leaderActive: false
 
     Component.onCompleted: {
-        Workspace.start();
-        Workspace.setTerminalTheme(JSON.stringify(t.terminalTheme));
+        Workspace.start(Prefs.lastSessionId);
+        Workspace.setTerminalTheme(JSON.stringify(Style.t.terminalTheme));
     }
     Connections {
         target: Theme
-        function onTokensJsonChanged() { Workspace.setTerminalTheme(JSON.stringify(root.t.terminalTheme)); }
+        function onTokensJsonChanged() { Workspace.setTerminalTheme(JSON.stringify(Style.t.terminalTheme)); }
+    }
+    Connections {
+        target: Workspace
+        function onSessionIdChanged() { if (Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId; }
     }
 
+    // Actions the client performs itself; everything else goes to the server.
     function run(name, args) {
         switch (name) {
-        case "client.commandPalette.toggle": commandPalette.toggle(); return;
-        case "client.font.increase": fontDelta += 1; return;
-        case "client.font.decrease": fontDelta -= 1; return;
-        case "client.font.reset": fontDelta = 0; return;
+        case "client.palette.toggle": commandPalette.toggle(); return;
+        case "session.switch": openSessionPicker(); return;
+        case "client.sidebar.toggle":
+            if (vertical) Prefs.sidebarVisible = !Prefs.sidebarVisible;
+            else { Prefs.toolbarLayout = "left"; Prefs.sidebarVisible = true; }
+            return;
+        case "client.tab_style.toggle":
+            Prefs.toolbarLayout = vertical ? "above" : "left";
+            Prefs.sidebarVisible = true;
+            return;
+        case "client.setting.highlight_pane": Prefs.highlightFocusedPane = !Prefs.highlightFocusedPane; return;
+        case "client.font.increase": Prefs.fontDelta += 1; return;
+        case "client.font.decrease": Prefs.fontDelta -= 1; return;
+        case "client.font.reset": Prefs.fontDelta = 0; return;
         case "client.theme.reload": Theme.reload(); return;
         }
         Workspace.runAction(name, JSON.stringify(args || {}));
+    }
+
+    function openSessionPicker() {
+        if (barShown) sessionPicker.openUnder(topBar.sessionAnchor);
+        else commandPalette.show("sessions", "");
     }
 
     function startLeader() {
@@ -67,34 +88,48 @@ Window {
         }
         const action = Actions.leaderAction(text);
         if (!action) return;
-        if (action.page) commandPalette.show(action.page);
+        if (action.page) commandPalette.show(action.page, "");
         else run(action.name, action.args);
     }
     Timer { id: leaderTimeout; interval: 4000; onTriggered: root.leaderActive = false }
 
-    Toolbar {
-        id: toolbar
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
+    Sidebar {
+        id: sidebar
+        visible: root.sidebarShown
+        width: Prefs.sidebarWidth
+        height: parent.height
+        x: root.layoutMode === "right" ? root.width - width : 0
+        onRight: root.layoutMode === "right"
+        sessions: root.sessions
+        blocks: root.blocks
+        currentSessionId: Workspace.sessionId
+        onPaletteRequested: (page, sessionId) => commandPalette.show(page, sessionId)
+        onNewSessionRequested: root.run("session.new")
+    }
+
+    TopBar {
+        id: topBar
+        visible: root.barShown
+        width: parent.width
+        height: implicitHeight
+        y: root.barAtBottom ? root.height - height : 0
+        sessions: root.sessions
         view: root.view
         blocks: root.blocks
+        currentSessionId: Workspace.sessionId
         sessionLabel: root.sessionLabel
-        hostLabel: Workspace.hostLabel
-        onSessionClicked: commandPalette.show("sessions")
-        onPaletteClicked: commandPalette.toggle()
-        onActivityClicked: commandPalette.toggle()
+        onPaletteRequested: page => commandPalette.show(page, "")
+        onSessionPickerRequested: anchor => sessionPicker.openUnder(anchor)
+        onShowSidebarRequested: Prefs.sidebarVisible = true
     }
 
     PaneArea {
         id: panes
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: toolbar.bottom
-        anchors.bottom: parent.bottom
-        anchors.leftMargin: root.t.gaps / 2
-        anchors.rightMargin: root.t.gaps / 2
-        anchors.bottomMargin: root.t.gaps / 2
+        readonly property real sideInset: root.sidebarShown ? sidebar.width : Style.gap
+        x: root.sidebarShown && root.layoutMode === "left" ? sidebar.width : Style.gap
+        y: root.barShown && !root.barAtBottom ? topBar.height : Style.gap
+        width: root.width - sideInset - Style.gap
+        height: root.height - (root.barShown ? topBar.height : Style.gap) - Style.gap
         view: root.view
         blocks: root.blocks
         fontSize: root.fontSize
@@ -106,15 +141,15 @@ Window {
         anchors.centerIn: panes
         visible: !root.view
         text: Workspace.status === "connecting" || !Workspace.status ? "Reaching for the server…" : Workspace.status
-        color: Qt.alpha(root.t.foreground, 0.6)
-        font.family: root.t.uiFont
+        color: Style.t.textSecondary
+        font.family: Style.uiFont
         font.pixelSize: 15
     }
 
     LeaderHint {
-        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenter: panes.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 28
+        anchors.bottomMargin: 32
         shown: root.leaderActive
     }
 
@@ -123,36 +158,46 @@ Window {
         anchors.fill: parent
         z: 10
         sessions: root.sessions
+        blocks: root.blocks
         currentSessionId: Workspace.sessionId
-        currentSessionLabel: root.sessionLabel
-        currentTabLabel: Actions.windowLabel(root.activeWindow)
         onRunAction: name => root.run(name)
         onClosed: panes.focusActive()
     }
 
-    // App shortcuts. Ctrl+Shift for app actions (Ghostty's Linux defaults,
-    // and what Omarchy's Super+C/V sends to terminals), Alt and Ctrl+Alt for
-    // panes and tabs as in Omarchy's tmux config, Ctrl+Space as the leader.
+    SessionPicker {
+        id: sessionPicker
+        sessions: root.sessions
+        currentSessionId: Workspace.sessionId
+        onClosed: panes.focusActive()
+    }
+
+    // App shortcuts: Rex's defaults with Ctrl+Shift where Rex uses Cmd, the
+    // Ghostty-style splits, Alt and Ctrl+Alt from Omarchy's tmux config, and
+    // Ctrl+Space as the leader. A binding in init.lua will replace these once
+    // the client reads its keymap from the server.
     Shortcut { sequence: "Ctrl+Space"; enabled: !commandPalette.open; onActivated: root.startLeader() }
-    Shortcut { sequence: "Ctrl+Shift+P"; onActivated: commandPalette.toggle() }
+    Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.run("client.palette.toggle") }
+    Shortcut { sequence: "Ctrl+Shift+K"; onActivated: root.run("session.switch") }
+    Shortcut { sequence: "Ctrl+Shift+N"; onActivated: root.run("session.new") }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: root.run("client.tab.new") }
     Shortcut { sequence: "Ctrl+Shift+W"; onActivated: root.run("pane.close") }
-    Shortcut { sequence: "Ctrl+Shift+O"; onActivated: root.run("pane.split.right") }
+    Shortcut { sequences: ["Ctrl+Shift+D", "Ctrl+Shift+O"]; onActivated: root.run("pane.split.right") }
     Shortcut { sequence: "Ctrl+Shift+E"; onActivated: root.run("pane.split.down") }
     Shortcut { sequence: "Ctrl+Shift+Return"; onActivated: root.run("pane.zoom") }
+    Shortcut { sequence: "Ctrl+Shift+Z"; onActivated: root.run("client.undo_close") }
+    Shortcut { sequence: "Ctrl+Shift+S"; onActivated: root.run("client.tab_style.toggle") }
+    Shortcut { sequences: ["Ctrl+?", "Ctrl+Shift+/"]; onActivated: root.run("client.sidebar.toggle") }
     Shortcut { sequence: "Alt+Return"; onActivated: root.run("pane.split.down") }
     Shortcut { sequence: "Alt+Shift+Return"; onActivated: root.run("pane.split.right") }
     Shortcut { sequence: "Ctrl+Tab"; onActivated: root.run("client.tab.next") }
-    Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: root.run("client.tab.previous") }
-    Shortcut { sequence: "Ctrl+Shift+Backtab"; onActivated: root.run("client.tab.previous") }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]; onActivated: root.run("client.tab.previous") }
     Shortcut { sequence: "Alt+Left"; onActivated: root.run("client.tab.previous") }
     Shortcut { sequence: "Alt+Right"; onActivated: root.run("client.tab.next") }
     Shortcut { sequence: "Ctrl+Alt+Left"; onActivated: root.run("pane.focus.left") }
     Shortcut { sequence: "Ctrl+Alt+Right"; onActivated: root.run("pane.focus.right") }
     Shortcut { sequence: "Ctrl+Alt+Up"; onActivated: root.run("pane.focus.up") }
     Shortcut { sequence: "Ctrl+Alt+Down"; onActivated: root.run("pane.focus.down") }
-    Shortcut { sequence: "Ctrl+="; onActivated: root.run("client.font.increase") }
-    Shortcut { sequence: "Ctrl++"; onActivated: root.run("client.font.increase") }
+    Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: root.run("client.font.increase") }
     Shortcut { sequence: "Ctrl+-"; onActivated: root.run("client.font.decrease") }
     Shortcut { sequence: "Ctrl+0"; onActivated: root.run("client.font.reset") }
     Shortcut {
@@ -168,6 +213,10 @@ Window {
         delegate: Item {
             required property int index
             Shortcut { sequence: "Alt+" + (index + 1); onActivated: root.run("client.tab.goto", { index: index + 1 }) }
+            Shortcut {
+                sequence: "Alt+Shift+" + (index + 1)
+                onActivated: if (index < root.sessions.length) Workspace.switchSession(root.sessions[index].session_id)
+            }
         }
     }
 

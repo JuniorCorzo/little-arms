@@ -43,8 +43,8 @@ One row, about 36px tall:
 
 - Each pane is a rounded card with a few pixels of inset from its neighbours and from the window edge.
 - **Pane header:** program glyph and title on the left ("zsh ~/Dev/drucial-dots"). On the right are line icons for split right, split down, float, zoom and close. Settings control whether the header is always shown, shown on hover, or hidden.
-- **Focused pane:** a 2px accent border following the card's radius. On Mac the accent matched the cursor color.
-- **Inactive panes:** optionally faded.
+- **Focused pane:** no outline by default. The focused pane has the solid cursor and the others a hollow one. An accent border is a setting ("Highlight Focused Pane").
+- **Inactive panes:** not faded by default.
 - **Floating panes:** a card above the layout with a soft shadow. Minimized ones sit in a small capsule taskbar in a corner.
 - **Zoomed pane:** a small floating control in the pane's top-right with an un-zoom button and close.
 
@@ -67,6 +67,23 @@ This is the hub, so it has to feel great.
 - New panes slide in from the side they split from, and closing collapses the space.
 - Cursor trails and other effects are shaders. The Mac app runs Ghostty-style GLSL cursor shaders, which is a big reason this needs a GPU UI stack.
 
+## Measurements
+
+Taken from full-resolution screenshots of Rex for Mac 0.1.0-preview.34 with its default dark theme (2026-11-25). Sizes are in points.
+
+| Element | Measurement |
+| --- | --- |
+| Window background, sidebar, toolbar | `#0a0d12` |
+| Pane card | `#0e1116`, 1pt edge `#26292d`, inset 8pt from the window, 8–9pt between cards |
+| Sidebar | 239pt wide; session header 12pt semibold `#797d83`; rows 30pt capsules on a 32pt pitch, 9pt from the sidebar edge |
+| Selected row and active tab | `#2d3035` with a 1pt lighter rim (`#4b4d4f` top, `#43464b` bottom) |
+| Tab strip | one 32pt capsule `#1e2023`, tabs up to about 238pt wide, 1pt `#47484b` dividers between inactive tabs |
+| Pane header | about 36pt tall, program icon and 13pt title, five icons on a 24pt pitch |
+| Palette, menus, session popover | `#1e2023`, 1pt `#4b4d4f` edge, palette 328pt wide and 80pt below the window top; search field `#353739` |
+| Selection and accent | `#3262c0` with white text |
+
+Little Arms reproduces these as mixes of the pane color toward the text color (see `derive_surfaces` in `app/src/theme.rs`), so any theme gets the same relationships.
+
 ## Omarchy tokens
 
 Little Arms reads the same sources as Omarchy's own shell (`~/omarchy/shell/Commons/Style.qml`) and refreshes them on every theme change and Hyprland config reload.
@@ -79,12 +96,10 @@ Little Arms reads the same sources as Omarchy's own shell (`~/omarchy/shell/Comm
 | Accent (focused pane, palette selection, dots) | `colors.toml` `accent`, or `shell.toml` `[hyprland] active-border` so it matches the active window border |
 | Pill fills, hover and selected states, border widths and alphas | `shell.toml` `[controls]` |
 | Terminal palette | `colors.toml` named colors, mapped the same way as `ghostty.conf.tpl` |
-| Corner radius (cards, palette, pills) | Hyprland `decoration:rounding`, with the curve from `rounding_power` |
+| Corner radius (cards, palette, pills) | Rex's own by default; "Corner Style: Match Hyprland" uses `decoration:rounding` |
 | Pane inset | Hyprland `general:gaps_in` |
 | Font scale | `shell.toml` `[font] base-size` |
 | Reduce motion | Hyprland animations off, same as the shell's `reduceMotion` |
-
-On themes with `rounding = 0`, Rex's soft cards become square, which is correct for that theme. Everywhere else, cards nest inside Hyprland's window corners with matching curves.
 
 Outside Omarchy, Little Arms falls back to its own built-in themes and a default radius close to Rex's.
 

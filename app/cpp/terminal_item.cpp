@@ -796,6 +796,8 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
 void TerminalItem::mousePressEvent(QMouseEvent *event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
+    if (event->button() == Qt::RightButton)
+        emit contextMenuRequested(event->position().x(), event->position().y());
     event->accept();
 }
 

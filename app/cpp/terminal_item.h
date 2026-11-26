@@ -76,6 +76,8 @@ signals:
     void interceptedKey(const QString &text, int key, int modifiers);
     // A wheel event for `block.event` while a program is tracking the mouse.
     void wheelInput(const QString &payloadJson);
+    // A right click, for the pane's context menu (item coordinates).
+    void contextMenuRequested(qreal x, qreal y);
 
 public slots:
     void onOutput();

@@ -1,0 +1,129 @@
+import QtQuick
+import QtQuick.Controls.Basic as C
+import QtQuick.Effects
+import LittleArms
+
+// A menu in Rex's style: a dark rounded panel with icon + title + shortcut
+// rows, the hovered row filled with the accent. Items are plain objects:
+//   { title, icon, shortcut, enabled, run: function() {} } or { separator: true }
+C.Popup {
+    id: menu
+    property var items: []
+    property int hovered: -1
+    property real menuWidth: 244
+
+    padding: 5
+    margins: 8
+    modal: false
+    focus: true
+    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
+    implicitWidth: menuWidth
+
+    function openAt(item, x, y) {
+        parent = item;
+        menu.x = x;
+        menu.y = y;
+        hovered = -1;
+        open();
+    }
+
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Style.ms(90) } }
+    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Style.ms(70) } }
+
+    background: Rectangle {
+        color: Style.t.container
+        radius: Style.r(10)
+        border.width: 1
+        border.color: Style.t.popoverBorder
+        layer.enabled: true
+        layer.effect: MultiEffect {
+            shadowEnabled: true
+            shadowOpacity: 0.5
+            shadowBlur: 0.7
+            shadowVerticalOffset: 6
+        }
+    }
+
+    contentItem: Column {
+        id: column
+        width: menu.availableWidth
+        spacing: 0
+
+        Repeater {
+            model: menu.items
+            delegate: Item {
+                id: row
+                required property var modelData
+                required property int index
+                readonly property bool sep: !!modelData.separator
+                readonly property bool enabledItem: !sep && modelData.enabled !== false
+                readonly property bool lit: menu.hovered === index && enabledItem
+                width: column.width
+                height: sep ? 9 : 26
+
+                Rectangle {
+                    visible: row.sep
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 8
+                    width: parent.width - 16
+                    height: 1
+                    color: Style.t.divider
+                    opacity: 0.6
+                }
+                Rectangle {
+                    visible: !row.sep
+                    anchors.fill: parent
+                    radius: Style.r(6)
+                    color: row.lit ? Style.t.accent : "transparent"
+                }
+                Row {
+                    visible: !row.sep
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 8
+                    opacity: row.enabledItem ? 1 : 0.4
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: row.modelData.icon || ""
+                        size: 15
+                        visible: !!row.modelData.icon
+                        color: row.lit ? Style.t.onAccent : Style.t.textSecondary
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: row.modelData.title || ""
+                        color: row.lit ? Style.t.onAccent : Style.t.text
+                        font.family: Style.uiFont
+                        font.pixelSize: 13
+                        renderType: Text.NativeRendering
+                    }
+                }
+                Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !row.sep && !!row.modelData.shortcut
+                    opacity: row.enabledItem ? 1 : 0.4
+                    text: row.modelData.shortcut || ""
+                    color: row.lit ? Qt.alpha(Style.t.onAccent, 0.8) : Style.t.textTertiary
+                    font.family: Style.uiFont
+                    font.pixelSize: 12
+                    renderType: Text.NativeRendering
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: !row.sep
+                    onEntered: menu.hovered = row.index
+                    onExited: if (menu.hovered === row.index) menu.hovered = -1
+                    onClicked: {
+                        if (!row.enabledItem) return;
+                        menu.close();
+                        if (row.modelData.run) row.modelData.run();
+                    }
+                }
+            }
+        }
+    }
+}

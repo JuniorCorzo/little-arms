@@ -1,0 +1,176 @@
+import QtQuick
+import QtQuick.Controls.Basic as C
+import QtQuick.Effects
+import LittleArms
+import "Actions.js" as Actions
+
+// The session popover under the session button: filter or create, the
+// sessions with a check on the current one, then New Session and Add Remote Host.
+C.Popup {
+    id: picker
+    property var sessions: []
+    property string currentSessionId: ""
+    property int current: 0
+
+    padding: 6
+    width: 220
+    focus: true
+    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
+
+    readonly property var shown: {
+        const q = field.text.toLowerCase();
+        return sessions.filter(s => !q || (s.label || "").toLowerCase().indexOf(q) >= 0);
+    }
+    readonly property int rowCount: shown.length + 2
+
+    function openUnder(anchor) {
+        parent = anchor;
+        x = 0;
+        y = anchor.height + 6;
+        field.text = "";
+        current = Math.max(0, sessions.findIndex(s => s.session_id === currentSessionId));
+        open();
+        field.forceActiveFocus();
+    }
+
+    function activate(i) {
+        if (i < shown.length) {
+            Workspace.switchSession(shown[i].session_id);
+        } else if (i === shown.length) {
+            Workspace.runAction("session.new", field.text ? JSON.stringify({ label: field.text }) : "{}");
+        }
+        close();
+    }
+
+    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Style.ms(90) } }
+
+    background: Rectangle {
+        color: Style.t.container
+        radius: Style.r(12)
+        border.width: 1
+        border.color: Style.t.popoverBorder
+        layer.enabled: true
+        layer.effect: MultiEffect { shadowEnabled: true; shadowOpacity: 0.5; shadowBlur: 0.7; shadowVerticalOffset: 6 }
+    }
+
+    contentItem: Column {
+        spacing: 4
+
+        Rectangle {
+            width: parent.width
+            height: 28
+            radius: Style.r(7)
+            color: Style.t.field
+            Icon { id: mag; name: "search"; size: 14; color: Style.t.textSecondary
+                   anchors.left: parent.left; anchors.leftMargin: 9; anchors.verticalCenter: parent.verticalCenter }
+            TextInput {
+                id: field
+                anchors.left: mag.right
+                anchors.leftMargin: 7
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                color: Style.t.text
+                font.family: Style.uiFont
+                font.pixelSize: 13
+                clip: true
+                onTextChanged: picker.current = 0
+                Text { visible: !field.text; text: "Filter or create…"; color: Style.t.textTertiary; font: field.font }
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
+                    else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }
+                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        picker.activate(picker.shown.length === 0 && field.text ? picker.shown.length : picker.current);
+                        event.accepted = true;
+                    }
+                }
+            }
+        }
+
+        Repeater {
+            model: picker.shown
+            delegate: Rectangle {
+                id: srow
+                required property var modelData
+                required property int index
+                width: parent.width
+                height: 26
+                radius: Style.r(6)
+                color: picker.current === index ? Style.t.accent : "transparent"
+                readonly property color fg: picker.current === index ? Style.t.onAccent : Style.t.text
+                Icon { visible: srow.modelData.session_id === picker.currentSessionId; name: "check"; size: 14; stroke: 2.4
+                       color: srow.fg; anchors.left: parent.left; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 30
+                    anchors.right: num.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: srow.modelData.label || "untitled"
+                    elide: Text.ElideRight
+                    color: srow.fg
+                    font.family: Style.uiFont
+                    font.pixelSize: 13
+                    renderType: Text.NativeRendering
+                }
+                Text {
+                    id: num
+                    visible: srow.index < 9
+                    anchors.right: parent.right
+                    anchors.rightMargin: 9
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Alt+Shift+" + (srow.index + 1)
+                    color: picker.current === srow.index ? Qt.alpha(Style.t.onAccent, 0.8) : Style.t.textTertiary
+                    font.family: Style.uiFont
+                    font.pixelSize: 11
+                }
+                MouseArea { anchors.fill: parent; hoverEnabled: true
+                            onEntered: picker.current = srow.index; onClicked: picker.activate(srow.index) }
+            }
+        }
+
+        Rectangle { width: parent.width; height: 1; color: Style.t.divider; opacity: 0.6 }
+
+        Repeater {
+            model: [
+                { title: picker.shown.length === 0 && field.text ? "Create “" + field.text + "”" : "New Session",
+                  icon: "gallery-vertical-end", keys: "Ctrl+Shift+N", enabled: true },
+                { title: "Add Remote Host…", icon: "globe", keys: "", enabled: false },
+            ]
+            delegate: Rectangle {
+                id: arow
+                required property var modelData
+                required property int index
+                readonly property int at: picker.shown.length + index
+                width: parent.width
+                height: 26
+                radius: Style.r(6)
+                opacity: modelData.enabled ? 1 : 0.4
+                color: picker.current === at && modelData.enabled ? Style.t.accent : "transparent"
+                readonly property color fg: picker.current === at && modelData.enabled ? Style.t.onAccent : Style.t.text
+                Icon { name: arow.modelData.icon; size: 14; color: arow.fg
+                       anchors.left: parent.left; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 30
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: arow.modelData.title
+                    color: arow.fg
+                    font.family: Style.uiFont
+                    font.pixelSize: 13
+                    renderType: Text.NativeRendering
+                }
+                Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 9
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: arow.modelData.keys
+                    color: Style.t.textTertiary
+                    font.family: Style.uiFont
+                    font.pixelSize: 11
+                }
+                MouseArea { anchors.fill: parent; hoverEnabled: true; enabled: arow.modelData.enabled
+                            onEntered: picker.current = arow.at; onClicked: picker.activate(arow.at) }
+            }
+        }
+    }
+}

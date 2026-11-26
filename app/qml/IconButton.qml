@@ -1,27 +1,29 @@
 import QtQuick
 import LittleArms
 
+// A toolbar or header glyph: no chrome until hovered.
 Rectangle {
     id: button
     property alias icon: glyph.name
     property real iconSize: 16
-    property color tint: JSON.parse(Theme.tokensJson).foreground
+    property color tint: Style.t.text
+    property real restOpacity: 0.62
     property bool showDot: false
-    property color dotColor: JSON.parse(Theme.tokensJson).accent
+    property bool active: false
     signal clicked()
 
-    readonly property var t: JSON.parse(Theme.tokensJson)
     implicitWidth: 28
     implicitHeight: 28
-    radius: Math.min(t.radius, height / 2)
-    color: mouse.containsMouse ? Qt.alpha(t.foreground, mouse.pressed ? 0.14 : 0.08) : "transparent"
-    Behavior on color { ColorAnimation { duration: t.reduceMotion ? 0 : 90 } }
+    radius: Style.r(7)
+    color: mouse.pressed ? Qt.alpha(Style.t.text, 0.14)
+         : (mouse.containsMouse || active) ? Qt.alpha(Style.t.text, 0.08) : "transparent"
+    Behavior on color { ColorAnimation { duration: Style.ms(90) } }
 
     Icon {
         id: glyph
         anchors.centerIn: parent
         size: button.iconSize
-        color: Qt.alpha(button.tint, mouse.containsMouse ? 0.95 : 0.7)
+        color: Qt.alpha(button.tint, mouse.containsMouse || button.active ? 0.95 : button.restOpacity)
     }
 
     Rectangle {
@@ -29,7 +31,7 @@ Rectangle {
         width: 6
         height: 6
         radius: 3
-        color: button.dotColor
+        color: Style.t.accent
         x: glyph.x + glyph.width - 3
         y: glyph.y - 1
     }

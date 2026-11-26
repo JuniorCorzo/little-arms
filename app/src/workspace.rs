@@ -1,6 +1,10 @@
 //! The session model QML binds to. A tokio runtime on its own thread owns
 //! the control connection and the data streams; QML talks to it through
 //! commands, and it publishes state back as JSON properties on the Qt thread.
+//!
+//! Like Rex.app, the client attaches to every session on the server so the
+//! sidebar can list each session's tabs, and opens terminal streams only for
+//! the session being shown.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -34,7 +38,7 @@ pub mod qobject {
         type Workspace = super::WorkspaceRust;
 
         #[qinvokable]
-        fn start(self: Pin<&mut Workspace>);
+        fn start(self: Pin<&mut Workspace>, preferred_session: &QString);
         #[qinvokable]
         #[cxx_name = "runAction"]
         fn run_action(self: Pin<&mut Workspace>, name: &QString, args_json: &QString);
@@ -43,7 +47,7 @@ pub mod qobject {
         fn focus_block(self: Pin<&mut Workspace>, block_id: &QString);
         #[qinvokable]
         #[cxx_name = "focusWindow"]
-        fn focus_window(self: Pin<&mut Workspace>, window_id: &QString);
+        fn focus_window(self: Pin<&mut Workspace>, session_id: &QString, window_id: &QString);
         #[qinvokable]
         #[cxx_name = "switchSession"]
         fn switch_session(self: Pin<&mut Workspace>, session_id: &QString);
@@ -83,7 +87,7 @@ pub struct WorkspaceRust {
 enum Command {
     Action(String, Value),
     FocusBlock(String),
-    FocusWindow(String),
+    FocusWindow(String, String),
     SwitchSession(String),
     Key(String, Value),
     Write(String, String),
@@ -94,7 +98,7 @@ enum Command {
 }
 
 impl qobject::Workspace {
-    pub fn start(mut self: Pin<&mut Self>) {
+    pub fn start(mut self: Pin<&mut Self>, preferred_session: &QString) {
         if self.rust().commands.is_some() {
             return;
         }
@@ -102,6 +106,7 @@ impl qobject::Workspace {
         self.as_mut().rust_mut().commands = Some(tx);
         self.as_mut().set_status(QString::from("connecting"));
         let qt = self.qt_thread();
+        let preferred = preferred_session.to_string();
         std::thread::Builder::new()
             .name("rex".into())
             .spawn(move || {
@@ -111,7 +116,7 @@ impl qobject::Workspace {
                     .build()
                     .expect("tokio runtime");
                 runtime.block_on(async move {
-                    if let Err(e) = run(rx, qt.clone()).await {
+                    if let Err(e) = run(rx, qt.clone(), preferred).await {
                         let msg = QString::from(&format!("error: {e}"));
                         let _ = qt.queue(move |ws| ws.set_status(msg));
                     }
@@ -133,8 +138,8 @@ impl qobject::Workspace {
     pub fn focus_block(self: Pin<&mut Self>, block_id: &QString) {
         self.command(Command::FocusBlock(block_id.to_string()));
     }
-    pub fn focus_window(self: Pin<&mut Self>, window_id: &QString) {
-        self.command(Command::FocusWindow(window_id.to_string()));
+    pub fn focus_window(self: Pin<&mut Self>, session_id: &QString, window_id: &QString) {
+        self.command(Command::FocusWindow(session_id.to_string(), window_id.to_string()));
     }
     pub fn switch_session(self: Pin<&mut Self>, session_id: &QString) {
         self.command(Command::SwitchSession(session_id.to_string()));
@@ -167,14 +172,16 @@ impl qobject::Workspace {
 const SHELL: &str = "com.superlogical.terminal.shell";
 const TERMINAL: &str = "com.superlogical.terminal";
 
-/// Everything the worker knows about the session it's showing.
 struct State {
     control: Control,
     socket: PathBuf,
     qt: CxxQtThread<qobject::Workspace>,
-    session: String,
-    view: Value,
-    sessions: Vec<Value>,
+    /// The session being shown.
+    current: String,
+    /// Every session, in server order.
+    order: Vec<(String, String)>,
+    /// The latest view of each attached session.
+    views: HashMap<String, Value>,
     blocks: HashMap<String, Value>,
     streams: HashSet<String>,
     owned: HashSet<String>,
@@ -182,7 +189,11 @@ struct State {
     theme: Option<Value>,
 }
 
-async fn run(mut commands: mpsc::UnboundedReceiver<Command>, qt: CxxQtThread<qobject::Workspace>) -> rex_client::Result<()> {
+async fn run(
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    qt: CxxQtThread<qobject::Workspace>,
+    preferred: String,
+) -> rex_client::Result<()> {
     let socket = rex_client::ensure_local_server().await?;
     let info = ClientInfo {
         kind: "app".into(),
@@ -193,17 +204,6 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, qt: CxxQtThread<qob
     };
     let (control, _welcome, mut events) = Control::connect_unix(&socket, info).await?;
 
-    let boot = control
-        .call(
-            "session.bootstrap",
-            json!({
-                "event_scope": "session",
-                "data_tickets": [{"creator_name": TERMINAL, "data_ref_id": "terminal",
-                                  "subprotocol": "rex.data.terminal.v1"}],
-            }),
-        )
-        .await?;
-
     let host = std::fs::read_to_string("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_default();
     let host = QString::from(&host);
     let _ = qt.queue(move |ws| ws.set_host_label(host));
@@ -212,9 +212,9 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, qt: CxxQtThread<qob
         control: control.clone(),
         socket,
         qt,
-        session: String::new(),
-        view: Value::Null,
-        sessions: boot["attach_all"]["sessions"].as_array().cloned().unwrap_or_default(),
+        current: String::new(),
+        order: Vec::new(),
+        views: HashMap::new(),
         blocks: HashMap::new(),
         streams: HashSet::new(),
         owned: HashSet::new(),
@@ -222,28 +222,41 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, qt: CxxQtThread<qob
         theme: None,
     };
 
-    if let Some(selected) = boot.get("selected_session").filter(|s| !s.is_null()) {
-        state.session = selected["session"]["session_id"].as_str().unwrap_or_default().to_string();
-        state.view = selected["view"].clone();
-        for ticket in boot["data_tickets"].as_array().into_iter().flatten() {
-            if let (Some(block), Some(t)) = (ticket["block_id"].as_str(), ticket["ticket"].as_str()) {
-                state.open_stream(block.to_string(), Some(t.to_string()));
-            }
+    // Attach to every session in one go, the way Rex.app's sidebar needs.
+    let listed = control.call("session.list", json!({})).await?;
+    let ids: Vec<String> = listed["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["session_id"].as_str().map(str::to_string))
+        .collect();
+    let boot = control
+        .call("session.bootstrap", json!({"event_scope": "session", "attach_session_ids": ids}))
+        .await?;
+    for attached in boot["attached_sessions"].as_array().into_iter().flatten() {
+        if let Some(id) = attached["session"]["session_id"].as_str() {
+            state.views.insert(id.to_string(), attached["view"].clone());
         }
-    } else {
+    }
+    state.order = order_from(&boot["attach_all"]["sessions"]);
+
+    if state.order.is_empty() {
         // A fresh server: make a first session with one shell.
         let created = control
-            .call(
-                "session.create",
-                json!({"label": "main", "initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}),
-            )
+            .call("session.create", json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}))
             .await?;
-        let id = created["session_id"].as_str().unwrap_or_default().to_string();
-        state.attach(id).await?;
-        state.refresh_sessions().await;
+        if let Some(id) = created["session_id"].as_str() {
+            state.attach(id).await?;
+        }
+        state.refresh_order().await;
     }
-    state.after_view_change().await;
-    state.publish_sessions();
+
+    state.current = if state.views.contains_key(&preferred) {
+        preferred
+    } else {
+        state.order.first().map(|(id, _)| id.clone()).unwrap_or_default()
+    };
+    state.show_current().await;
     state.publish_status("connected");
 
     loop {
@@ -266,10 +279,25 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, qt: CxxQtThread<qob
     Ok(())
 }
 
+fn order_from(list: &Value) -> Vec<(String, String)> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            Some((s["session_id"].as_str()?.to_string(), s["label"].as_str().unwrap_or_default().to_string()))
+        })
+        .collect()
+}
+
 impl State {
+    fn view(&self) -> &Value {
+        self.views.get(&self.current).unwrap_or(&Value::Null)
+    }
+
     fn focused_block(&self) -> Option<String> {
-        let active = self.view["active_window_id"].as_str()?;
-        self.view["windows"]
+        let view = self.view();
+        let active = view["active_window_id"].as_str()?;
+        view["windows"]
             .as_array()?
             .iter()
             .find(|w| w["window_id"] == active)?["focused_block_id"]
@@ -277,99 +305,110 @@ impl State {
             .map(str::to_string)
     }
 
-    fn visible_blocks(&self) -> Vec<String> {
+    fn terminal_blocks(view: &Value) -> Vec<String> {
         let mut out = Vec::new();
-        for window in self.view["windows"].as_array().into_iter().flatten() {
+        for window in view["windows"].as_array().into_iter().flatten() {
             for layer in window["layers"].as_array().into_iter().flatten() {
                 for block in layer["blocks"].as_array().into_iter().flatten() {
                     if block["creator_name"] == TERMINAL
-                        && let Some(id) = block["block_id"].as_str() {
-                            out.push(id.to_string());
-                        }
+                        && let Some(id) = block["block_id"].as_str()
+                    {
+                        out.push(id.to_string());
+                    }
                 }
             }
         }
         out
     }
 
-    async fn attach(&mut self, session: String) -> rex_client::Result<()> {
+    async fn attach(&mut self, session: &str) -> rex_client::Result<()> {
         let attached = self.control.call("session.attach", json!({"session_id": session})).await?;
-        self.session = session;
-        self.view = attached.get("view").cloned().unwrap_or(attached);
+        let view = attached.get("view").cloned().unwrap_or(attached);
+        self.views.insert(session.to_string(), view);
         Ok(())
     }
 
-    async fn refresh_view(&mut self) {
-        if let Ok(view) = self.control.call("session.view", json!({"session_id": self.session})).await {
-            let newer = view["revision"].as_u64() >= self.view["revision"].as_u64();
-            if newer || self.view["session_id"] != view["session_id"] {
-                self.view = view;
+    async fn refresh_view(&mut self, session: &str) {
+        if let Ok(view) = self.control.call("session.view", json!({"session_id": session})).await {
+            let old = self.views.get(session).and_then(|v| v["revision"].as_u64());
+            if old.is_none_or(|old| view["revision"].as_u64().unwrap_or(0) >= old) {
+                self.views.insert(session.to_string(), view);
             }
         }
-        self.after_view_change().await;
-    }
-
-    async fn refresh_sessions(&mut self) {
-        if let Ok(list) = self.control.call("session.list", json!({})).await {
-            self.sessions = list["sessions"].as_array().cloned().unwrap_or_default();
+        if session == self.current {
+            self.show_current().await;
+        } else {
+            self.lookup_titles(session).await;
             self.publish_sessions();
         }
     }
 
-    /// Open streams for new blocks, look up titles, and publish.
-    async fn after_view_change(&mut self) {
-        for block in self.visible_blocks() {
+    async fn refresh_order(&mut self) {
+        if let Ok(list) = self.control.call("session.list", json!({})).await {
+            self.order = order_from(&list["sessions"]);
+        }
+        self.publish_sessions();
+    }
+
+    /// Fetch titles for a session's blocks we haven't seen yet, so the
+    /// sidebar can name every tab.
+    async fn lookup_titles(&mut self, session: &str) {
+        let blocks = self.views.get(session).map(Self::terminal_blocks).unwrap_or_default();
+        for block in blocks {
+            if self.blocks.contains_key(&block) {
+                continue;
+            }
+            let mut info = json!({"title": "", "program": ""});
+            let args = json!({"session_id": session, "block_id": block, "args": {}});
+            if let Ok(t) = self.control.call("com.superlogical.terminal.title", args.clone()).await {
+                info["title"] = t["title"].clone();
+            }
+            if let Ok(p) = self.control.call("com.superlogical.terminal.process", args).await {
+                info["program"] = p["foreground"]["name"].clone();
+                info["cwd"] = p["foreground"]["cwd"].clone();
+            }
+            self.blocks.insert(block, info);
+        }
+    }
+
+    /// Open streams for the shown session's terminals and publish everything.
+    async fn show_current(&mut self) {
+        let current = self.current.clone();
+        for block in Self::terminal_blocks(self.view()) {
             if !self.streams.contains(&block) {
-                self.open_stream(block.clone(), None);
+                self.open_stream(current.clone(), block);
             }
-            if !self.blocks.contains_key(&block) {
-                let mut info = json!({"title": "", "program": ""});
-                let args = json!({"session_id": self.session, "block_id": block, "args": {}});
-                if let Ok(t) = self.control.call("com.superlogical.terminal.title", args.clone()).await {
-                    info["title"] = t["title"].clone();
-                }
-                if let Ok(p) = self.control.call("com.superlogical.terminal.process", args).await {
-                    info["program"] = p["foreground"]["name"].clone();
-                    info["cwd"] = p["foreground"]["cwd"].clone();
-                }
-                self.blocks.insert(block, info);
-            }
+        }
+        for (id, _) in self.order.clone() {
+            self.lookup_titles(&id).await;
         }
         self.publish_view();
         self.publish_blocks();
+        self.publish_sessions();
     }
 
-    fn open_stream(&mut self, block: String, ticket: Option<String>) {
+    fn open_stream(&mut self, session: String, block: String) {
         self.streams.insert(block.clone());
         let control = self.control.clone();
-        let session = self.session.clone();
         let socket = self.socket.clone();
         tokio::spawn(async move {
-            let ticket = match ticket {
-                Some(t) => t,
-                None => {
-                    let reply = control
-                        .call(
-                            "data.connect",
-                            json!({"session_id": session, "block_id": block, "data_ref_id": "terminal",
-                                   "subprotocol": "rex.data.terminal.v1"}),
-                        )
-                        .await;
-                    match reply {
-                        Ok(r) => r["ticket"].as_str().unwrap_or_default().to_string(),
-                        Err(e) => {
-                            eprintln!("little-arms: data.connect {block}: {e}");
-                            return;
-                        }
-                    }
+            let reply = control
+                .call(
+                    "data.connect",
+                    json!({"session_id": session, "block_id": block, "data_ref_id": "terminal",
+                           "subprotocol": "rex.data.terminal.v1"}),
+                )
+                .await;
+            let ticket = match reply {
+                Ok(r) => r["ticket"].as_str().unwrap_or_default().to_string(),
+                Err(e) => {
+                    eprintln!("little-arms: data.connect {block}: {e}");
+                    return;
                 }
             };
             match rex_client::open_terminal_stream(&socket, &ticket).await {
                 Ok(mut stream) => {
                     let debug = std::env::var_os("LITTLE_ARMS_DEBUG").is_some();
-                    if debug {
-                        eprintln!("little-arms: stream {block} open, nonce {}", stream.nonce);
-                    }
                     terminal_ffi::begin(&block, stream.nonce);
                     while let Some(chunk) = stream.chunks.recv().await {
                         if debug {
@@ -384,22 +423,55 @@ impl State {
         });
     }
 
+    async fn switch_to(&mut self, session: &str) -> rex_client::Result<()> {
+        if !self.views.contains_key(session) {
+            self.attach(session).await?;
+        }
+        self.current = session.to_string();
+        self.show_current().await;
+        Ok(())
+    }
+
     async fn handle_event(&mut self, event: Event) {
         match event.kind.as_str() {
-            "session_created" | "session_destroyed" | "session_moved" => self.refresh_sessions().await,
-            "session_event" => {
-                if event.payload["session_id"] != self.session.as_str() {
-                    return;
+            "session_created" => {
+                if let Some(id) = event.payload["session"]["session_id"].as_str() {
+                    let _ = self.attach(id).await;
                 }
+                self.refresh_order().await;
+            }
+            "session_destroyed" => {
+                let id = event.payload["session_id"]
+                    .as_str()
+                    .or_else(|| event.payload["session"]["session_id"].as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                self.views.remove(&id);
+                self.refresh_order().await;
+                if id == self.current {
+                    match self.order.first().map(|(id, _)| id.clone()) {
+                        Some(next) => {
+                            let _ = self.switch_to(&next).await;
+                        }
+                        None => {
+                            let _ = self.new_session(None).await;
+                        }
+                    }
+                }
+            }
+            "session_moved" => self.refresh_order().await,
+            "session_event" => {
+                let Some(session) = event.payload["session_id"].as_str().map(str::to_string) else { return };
                 let inner = &event.payload["event"];
                 match inner["type"].as_str().unwrap_or_default() {
                     "session_view_changed" => {
                         let revision = inner["payload"]["revision"].as_u64().unwrap_or(0);
-                        if revision > self.view["revision"].as_u64().unwrap_or(0) {
-                            self.refresh_view().await;
+                        let known = self.views.get(&session).and_then(|v| v["revision"].as_u64()).unwrap_or(0);
+                        if revision > known {
+                            self.refresh_view(&session).await;
                         }
                     }
-                    "session_label_changed" => self.refresh_sessions().await,
+                    "session_label_changed" => self.refresh_order().await,
                     "block_event" => self.handle_block_event(&inner["payload"]),
                     _ => {}
                 }
@@ -427,22 +499,38 @@ impl State {
         self.publish_blocks();
     }
 
+    async fn new_session(&mut self, label: Option<&str>) -> rex_client::Result<()> {
+        let mut request = json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]});
+        if let Some(label) = label.filter(|l| !l.is_empty()) {
+            request["label"] = label.into();
+        }
+        let created = self.control.call("session.create", request).await?;
+        if let Some(id) = created["session_id"].as_str() {
+            let id = id.to_string();
+            self.attach(&id).await?;
+            self.refresh_order().await;
+            self.switch_to(&id).await?;
+        }
+        Ok(())
+    }
+
     async fn handle_command(&mut self, cmd: Command) -> rex_client::Result<()> {
-        let s = self.session.clone();
+        let s = self.current.clone();
         match cmd {
             Command::Action(name, args) => self.action(&name, args).await?,
             Command::FocusBlock(block) => {
                 self.control.send("session.focus_block", json!({"session_id": s, "block_id": block}));
             }
-            Command::FocusWindow(window) => {
-                self.control.send("session.focus_window", json!({"session_id": s, "window_id": window}));
+            Command::FocusWindow(session, window) => {
+                if !session.is_empty() && session != self.current {
+                    self.switch_to(&session).await?;
+                }
+                self.control
+                    .send("session.focus_window", json!({"session_id": self.current, "window_id": window}));
             }
             Command::SwitchSession(id) => {
-                if id != self.session {
-                    self.control.send("session.detach", json!({"session_id": s}));
-                    self.attach(id).await?;
-                    self.after_view_change().await;
-                    self.publish_sessions();
+                if id != self.current {
+                    self.switch_to(&id).await?;
                 }
             }
             Command::Key(block, key) => {
@@ -499,32 +587,43 @@ impl State {
         }
         let claimed = self
             .control
-            .call("session.own_block", json!({"session_id": self.session, "block_ids": [block], "mode": "take"}))
+            .call("session.own_block", json!({"session_id": self.current, "block_ids": [block], "mode": "take"}))
             .await;
         if claimed.is_ok() {
             self.owned.insert(block.to_string());
             if let Some(theme) = &self.theme {
                 self.control.send(
                     "com.superlogical.terminal.set_theme",
-                    json!({"session_id": self.session, "block_id": block, "args": theme}),
+                    json!({"session_id": self.current, "block_id": block, "args": theme}),
                 );
             }
         }
     }
 
     async fn action(&mut self, name: &str, args: Value) -> rex_client::Result<()> {
-        let s = self.session.clone();
-        // Pane buttons name their own pane; keys and the palette act on the focused one.
+        // Menus name their own session, window or pane; keys and the palette
+        // act on what's focused in the session being shown.
+        let s = args["session_id"].as_str().map(str::to_string).unwrap_or_else(|| self.current.clone());
         let focused = args["block_id"].as_str().map(str::to_string).or_else(|| self.focused_block());
+        let active_window = args["window_id"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| self.views.get(&s).and_then(|v| v["active_window_id"].as_str().map(str::to_string)));
         let new_block = json!({"block": {"flavor": SHELL}});
         let split = |direction: &str, side: &str| {
             json!({"session_id": s, "anchor_id": focused, "direction": direction, "side": side,
                    "layout": new_block, "focus": true})
         };
+        let direction = args["direction"].as_str().unwrap_or_default().to_string();
+        let name = match (name, direction.as_str()) {
+            ("pane.split", d) if !d.is_empty() => format!("pane.split.{d}"),
+            ("pane.focus", d) if !d.is_empty() => format!("pane.focus.{d}"),
+            _ => name.to_string(),
+        };
         let c = &self.control;
-        match name {
+        match name.as_str() {
             "client.tab.new" => c.send("session.new_window", json!({"session_id": s, "layout": new_block, "focus": true})),
-            "pane.split.right" => c.send("session.new_split", split("horizontal", "after")),
+            "pane.split.right" | "pane.split.auto" => c.send("session.new_split", split("horizontal", "after")),
             "pane.split.left" => c.send("session.new_split", split("horizontal", "before")),
             "pane.split.down" => c.send("session.new_split", split("vertical", "after")),
             "pane.split.up" => c.send("session.new_split", split("vertical", "before")),
@@ -544,55 +643,73 @@ impl State {
             }
             "pane.focus_next" => c.send("session.focus_next_pane", json!({"session_id": s, "wrap": true})),
             "pane.focus_previous" => c.send("session.focus_previous_pane", json!({"session_id": s, "wrap": true})),
+            "pane.reset" => {
+                if let Some(block) = focused {
+                    c.send("com.superlogical.terminal.reset", json!({"session_id": s, "block_id": block, "args": {}}));
+                }
+            }
             "client.tab.next" => c.send("session.focus_next_window", json!({"session_id": s, "wrap": true})),
             "client.tab.previous" => c.send("session.focus_previous_window", json!({"session_id": s, "wrap": true})),
             "client.tab.goto" => {
-                let index = args["index"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
-                if let Some(w) = self.view["windows"].get(index) {
+                let windows = self.views.get(&s).and_then(|v| v["windows"].as_array().cloned()).unwrap_or_default();
+                let index = args["index"].as_i64().unwrap_or(1);
+                // Like Rex: the ninth binding (or a negative index) goes to the last tab.
+                let pick = if index < 0 || index == 9 {
+                    windows.last()
+                } else {
+                    windows.get((index.max(1) - 1) as usize)
+                };
+                if let Some(w) = pick {
                     c.send("session.focus_window", json!({"session_id": s, "window_id": w["window_id"]}));
                 }
             }
             "client.tab.close" => {
-                if let Some(w) = self.view["active_window_id"].as_str() {
-                    c.send("session.close_window", json!({"session_id": s, "window_id": w}));
+                if let Some(w) = active_window {
+                    c.send("session.close_window", json!({"session_id": s, "window_id": w, "undoable": true}));
+                }
+            }
+            "client.tab.rename" => {
+                if let (Some(w), Some(label)) = (active_window, args["label"].as_str()) {
+                    c.send("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}));
                 }
             }
             "client.undo_close" | "session.undo_close" => c.send("client.undo_close", json!({})),
             "session.new" => {
-                let created = c
-                    .call("session.create", json!({"initial_windows": [{"layout": new_block}]}))
-                    .await?;
-                if let Some(id) = created["session_id"].as_str() {
-                    let old = self.session.clone();
-                    self.control.send("session.detach", json!({"session_id": old}));
-                    self.attach(id.to_string()).await?;
-                    self.refresh_sessions().await;
-                    self.after_view_change().await;
-                }
+                let label = args["label"].as_str().map(str::to_string);
+                self.new_session(label.as_deref()).await?
             }
-            "session.next" | "session.previous" => {
-                let ids: Vec<String> =
-                    self.sessions.iter().filter_map(|x| x["session_id"].as_str().map(str::to_string)).collect();
-                if let Some(pos) = ids.iter().position(|id| *id == self.session) {
-                    let n = ids.len();
-                    let next = if name == "session.next" { (pos + 1) % n } else { (pos + n - 1) % n };
-                    if next != pos {
-                        let id = ids[next].clone();
-                        self.control.send("session.detach", json!({"session_id": s}));
-                        self.attach(id).await?;
-                        self.after_view_change().await;
-                        self.publish_sessions();
-                    }
-                }
-            }
+            "session.close" => c.send("session.destroy", json!({"session_id": s, "undoable": true})),
             "session.rename" => {
                 if let Some(label) = args["label"].as_str() {
                     c.send("session.set_label", json!({"session_id": s, "label": label}));
                 }
             }
-            "client.tab.rename" => {
-                if let (Some(w), Some(label)) = (self.view["active_window_id"].as_str(), args["label"].as_str()) {
-                    c.send("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}));
+            "session.move_up" | "session.move_down" => {
+                let ids: Vec<String> = self.order.iter().map(|(id, _)| id.clone()).collect();
+                if let Some(pos) = ids.iter().position(|id| *id == s) {
+                    let before = if name == "session.move_up" {
+                        pos.checked_sub(1).map(|p| Value::from(ids[p].clone()))
+                    } else if pos + 2 < ids.len() {
+                        Some(Value::from(ids[pos + 2].clone()))
+                    } else if pos + 1 < ids.len() {
+                        Some(Value::Null)
+                    } else {
+                        None
+                    };
+                    if let Some(before) = before {
+                        c.send("session.move", json!({"session_id": s, "before_session_id": before}));
+                    }
+                }
+            }
+            "session.next" | "session.previous" => {
+                let ids: Vec<String> = self.order.iter().map(|(id, _)| id.clone()).collect();
+                if let Some(pos) = ids.iter().position(|id| *id == self.current) {
+                    let n = ids.len();
+                    let next = if name == "session.next" { (pos + 1) % n } else { (pos + n - 1) % n };
+                    if next != pos {
+                        let id = ids[next].clone();
+                        self.switch_to(&id).await?;
+                    }
                 }
             }
             _ => {
@@ -612,8 +729,8 @@ impl State {
     }
 
     fn publish_view(&self) {
-        let view = QString::from(&self.view.to_string());
-        let session = QString::from(&self.session);
+        let view = QString::from(&self.view().to_string());
+        let session = QString::from(&self.current);
         let _ = self.qt.queue(move |mut ws| {
             ws.as_mut().set_session_id(session);
             ws.set_view_json(view);
@@ -625,9 +742,28 @@ impl State {
         let _ = self.qt.queue(move |ws| ws.set_blocks_json(blocks));
     }
 
+    /// Every session with its tabs, for the sidebar, picker and palette.
     fn publish_sessions(&self) {
-        let sessions = QString::from(&json!(self.sessions).to_string());
-        let session = QString::from(&self.session);
+        let sessions: Vec<Value> = self
+            .order
+            .iter()
+            .map(|(id, label)| {
+                let view = self.views.get(id).cloned().unwrap_or(Value::Null);
+                let windows: Vec<Value> = view["windows"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|w| {
+                        json!({"window_id": w["window_id"], "label": w["label"],
+                               "focused_block_id": w["focused_block_id"]})
+                    })
+                    .collect();
+                json!({"session_id": id, "label": label, "active_window_id": view["active_window_id"],
+                       "windows": windows})
+            })
+            .collect();
+        let sessions = QString::from(&json!(sessions).to_string());
+        let session = QString::from(&self.current);
         let _ = self.qt.queue(move |mut ws| {
             ws.as_mut().set_session_id(session);
             ws.set_sessions_json(sessions);

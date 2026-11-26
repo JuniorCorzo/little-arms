@@ -1,49 +1,77 @@
 .pragma library
 
 // Client actions, named like Rex for Mac's so init.lua, `rex do` and agents
-// carry over. `keys` is display only; groups are separated by spaces
-// ("Ctrl+Space H" is a leader sequence).
+// carry over. Keys are our Linux defaults, derived from Rex's (Ctrl+Shift
+// where Rex uses Cmd). `keys` is display only; a space separates the steps of
+// a sequence ("Ctrl+Space H"). `page` opens a palette page instead of running;
+// `setting` shows the current value on the right like Rex's settings rows.
 var list = [
-    { name: "session.switch", title: "Switch Session…", category: "Session", keys: "Ctrl+Space S", page: "sessions" },
-    { name: "session.new", title: "New Session", category: "Session", keys: "Ctrl+Space Shift+C" },
-    { name: "session.rename", title: "Rename Session…", category: "Session", keys: "Ctrl+Space Shift+R", page: "rename-session" },
-    { name: "session.next", title: "Next Session", category: "Session", keys: "Ctrl+Space Shift+N" },
-    { name: "session.previous", title: "Previous Session", category: "Session", keys: "Ctrl+Space Shift+P" },
-
+    { name: "session.switch", title: "Change Session…", category: "Session", keys: "Ctrl+Shift+K", page: "sessions" },
+    { name: "session.rename", title: "Rename Session", category: "Session", keys: "", page: "rename-session" },
+    { name: "client.tab.rename", title: "Rename Tab", category: "Tab", keys: "", page: "rename-tab" },
+    { name: "session.new", title: "New Session", category: "Session", keys: "Ctrl+Shift+N" },
     { name: "client.tab.new", title: "New Tab", category: "Tab", keys: "Ctrl+Shift+T" },
-    { name: "client.tab.close", title: "Close Tab", category: "Tab", keys: "Ctrl+Space K" },
-    { name: "client.tab.rename", title: "Rename Tab…", category: "Tab", keys: "Ctrl+Space R", page: "rename-tab" },
-    { name: "client.tab.next", title: "Show Next Tab", category: "Tab", keys: "Ctrl+Tab" },
     { name: "client.tab.previous", title: "Show Previous Tab", category: "Tab", keys: "Ctrl+Shift+Tab" },
+    { name: "client.tab.next", title: "Show Next Tab", category: "Tab", keys: "Ctrl+Tab" },
+    { name: "client.tab.close", title: "Close Tab", category: "Tab", keys: "" },
+    { name: "session.next", title: "Next Session", category: "Session", keys: "" },
+    { name: "session.previous", title: "Previous Session", category: "Session", keys: "" },
+    { name: "session.close", title: "Close Session", category: "Session", keys: "" },
 
-    { name: "pane.split.right", title: "Split Right", category: "Pane", keys: "Ctrl+Shift+O" },
+    { name: "pane.split.right", title: "Split Right", category: "Pane", keys: "Ctrl+Shift+D" },
     { name: "pane.split.down", title: "Split Down", category: "Pane", keys: "Ctrl+Shift+E" },
     { name: "pane.split.left", title: "Split Left", category: "Pane", keys: "" },
     { name: "pane.split.up", title: "Split Up", category: "Pane", keys: "" },
     { name: "pane.zoom", title: "Zoom Pane", category: "Pane", keys: "Ctrl+Shift+Enter" },
+    { name: "pane.float", title: "Float Pane", category: "Pane", keys: "" },
     { name: "pane.close", title: "Close Pane", category: "Pane", keys: "Ctrl+Shift+W" },
+    { name: "pane.reset", title: "Reset Terminal", category: "Pane", keys: "" },
     { name: "pane.focus_next", title: "Focus Next Pane", category: "Pane", keys: "" },
     { name: "pane.focus_previous", title: "Focus Previous Pane", category: "Pane", keys: "" },
     { name: "pane.focus.left", title: "Focus Pane Left", category: "Pane", keys: "Ctrl+Alt+←" },
     { name: "pane.focus.right", title: "Focus Pane Right", category: "Pane", keys: "Ctrl+Alt+→" },
     { name: "pane.focus.up", title: "Focus Pane Up", category: "Pane", keys: "Ctrl+Alt+↑" },
     { name: "pane.focus.down", title: "Focus Pane Down", category: "Pane", keys: "Ctrl+Alt+↓" },
-    { name: "client.undo_close", title: "Undo Close", category: "Pane", keys: "" },
+    { name: "client.undo_close", title: "Undo Close", category: "Pane", keys: "Ctrl+Shift+Z" },
 
+    { name: "client.sidebar.toggle", title: "Toggle Sidebar", category: "View", keys: "Ctrl+Shift+/" },
+    { name: "client.tab_style.toggle", title: "Switch Tab Layout", category: "View", keys: "Ctrl+Shift+S" },
+    { name: "client.setting.toolbar_layout", title: "Toolbar Layout", category: "Settings", keys: "", page: "toolbar-layout", setting: "toolbarLayout" },
+    { name: "client.setting.corner_style", title: "Corner Style", category: "Settings", keys: "", page: "corner-style", setting: "cornerStyle" },
+    { name: "client.setting.highlight_pane", title: "Highlight Focused Pane", category: "Settings", keys: "", setting: "highlightFocusedPane" },
     { name: "client.font.increase", title: "Increase Font Size", category: "View", keys: "Ctrl+=" },
     { name: "client.font.decrease", title: "Decrease Font Size", category: "View", keys: "Ctrl+-" },
     { name: "client.font.reset", title: "Reset Font Size", category: "View", keys: "Ctrl+0" },
     { name: "client.theme.reload", title: "Reload Theme", category: "View", keys: "" },
 ];
 
-// Subsequence match, preferring contiguous runs and word starts.
+// Choices for the setting pages.
+var pages = {
+    "toolbar-layout": { title: "Toolbar Layout", setting: "toolbarLayout", choices: [
+        { id: "above", title: "Above" }, { id: "left", title: "Left" },
+        { id: "right", title: "Right" }, { id: "below", title: "Below" } ] },
+    "corner-style": { title: "Corner Style", setting: "cornerStyle", choices: [
+        { id: "rex", title: "Rex" }, { id: "hyprland", title: "Match Hyprland" } ] },
+};
+
+function settingLabel(key, value) {
+    if (key === "highlightFocusedPane")
+        return value ? "On" : "Off";
+    for (var p in pages) {
+        if (pages[p].setting !== key) continue;
+        for (var i = 0; i < pages[p].choices.length; i++)
+            if (pages[p].choices[i].id === value) return pages[p].choices[i].title;
+    }
+    return "";
+}
+
+// Subsequence match, preferring a contiguous hit and word starts.
 // Returns { score, indices } or null.
 function match(query, text) {
     if (!query)
         return { score: 0, indices: [] };
     var q = query.toLowerCase();
     var t = text.toLowerCase();
-    // A contiguous hit beats scattered letters, and a word start beats the middle.
     var at = t.indexOf(q);
     if (at >= 0) {
         var hit = [];
@@ -73,14 +101,19 @@ function match(query, text) {
     return { score: score, indices: indices };
 }
 
-function highlight(text, indices) {
+function escapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// Highlight matched characters in a blue-ish tint, the way Rex marks them.
+function highlight(text, indices, color) {
     var out = "";
     var set = {};
     for (var i = 0; i < indices.length; i++)
         set[indices[i]] = true;
     for (var j = 0; j < text.length; j++) {
-        var ch = text[j].replace("&", "&amp;").replace("<", "&lt;");
-        out += set[j] ? "<b>" + ch + "</b>" : ch;
+        var ch = escapeHtml(text[j]);
+        out += set[j] ? (color ? "<font color=\"" + color + "\">" + ch + "</font>" : "<b>" + ch + "</b>") : ch;
     }
     return out;
 }
@@ -95,10 +128,11 @@ function leaderAction(text) {
     case "z": return { name: "pane.zoom" };
     case "c": return { name: "client.tab.new" };
     case "k": return { name: "client.tab.close" };
-    case "r": return { name: "client.tab.rename", page: "rename-tab" };
-    case "s": return { name: "session.switch", page: "sessions" };
+    case "r": return { page: "rename-tab" };
+    case "s": return { page: "sessions" };
     case "C": return { name: "session.new" };
-    case "R": return { name: "session.rename", page: "rename-session" };
+    case "R": return { page: "rename-session" };
+    case "K": return { name: "session.close" };
     case "P": return { name: "session.previous" };
     case "N": return { name: "session.next" };
     case "?": return { name: "client.palette.toggle" };
@@ -123,7 +157,7 @@ var leaderHints = [
     { key: "P / N", label: "Prev / next session" },
 ];
 
-// Shorten a path the way Rex's generated titles do: ~ for home, last parts kept.
+// Shorten a path the way Rex's generated titles do: ~ for home.
 function shortPath(path) {
     if (!path)
         return "";
@@ -135,19 +169,32 @@ function shortPath(path) {
     return p;
 }
 
-// A pane's title: what the program set, else "program cwd".
+// Titles shells set on their own ("ryan@host:~/src", "zsh") say less than
+// Rex's generated "program directory" title, so those give way to it.
+function isGenericTitle(title, program) {
+    return /^[\w.-]+@[\w.-]+[:\s]/.test(title) || title === program || /^-?(zsh|bash|fish|sh|nu)$/.test(title);
+}
+
+// A pane's title: what a program set on purpose ("✳ Claude Code"), else
+// Rex's generated "program cwd" ("zsh ~/src").
 function displayTitle(info) {
     if (!info)
         return "";
     var program = info.program || "";
+    var title = info.title || "";
+    if (title && !isGenericTitle(title, program))
+        return title;
     var cwd = shortPath(info.cwd || info.pwd || "");
-    if (info.title && info.title.length > 0)
-        return info.title;
-    return (program + " " + cwd).trim();
+    var generated = (program + " " + cwd).trim();
+    return generated || title;
 }
 
 // The server names unlabeled windows "Window 0dc431e6"; treat those as unset.
 function windowLabel(window) {
     var label = window && window.label ? window.label : "";
     return /^Window [0-9a-f]{6,}$/.test(label) ? "" : label;
+}
+
+function tabTitle(window, blocks) {
+    return windowLabel(window) || displayTitle(blocks[window.focused_block_id]) || "shell";
 }
