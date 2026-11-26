@@ -340,6 +340,8 @@ struct State {
     /// and reconnects reopen from this, so a background tab whose stream
     /// dropped keeps streaming (and notifying).
     wanted: HashSet<String>,
+    /// Blocks whose stream is waiting out a retry backoff.
+    retry_pending: HashSet<String>,
     /// Failed attempts in a row per block, for backing off.
     retries: HashMap<String, u32>,
     next_stream: u64,
@@ -610,7 +612,8 @@ impl State {
     async fn show_current(&mut self) {
         let current = self.current.clone();
         for block in Self::terminal_blocks(self.view()) {
-            if !self.streams.contains_key(&block) {
+            // One waiting out its backoff reopens when the timer fires.
+            if !self.streams.contains_key(&block) && !self.retry_pending.contains(&block) {
                 self.open_stream(current.clone(), block);
             }
         }
@@ -623,6 +626,11 @@ impl State {
     }
 
     fn open_stream(&mut self, session: String, block: String) {
+        if self.control.is_closed() {
+            // Kept in `wanted`; the reconnect opens it.
+            self.wanted.insert(block);
+            return;
+        }
         // Under the lock, so the hub's teardown sees either this stream (and
         // its generation below its floor) or a host that won't open more.
         let generation = {
@@ -659,9 +667,12 @@ impl State {
             return;
         }
         self.streams.remove(&block);
-        if !self.known.contains(&block) {
+        // With the control connection gone, the reconnect reopens every
+        // wanted stream; retrying now would only fail.
+        if !self.known.contains(&block) || self.control.is_closed() {
             return;
         }
+        self.retry_pending.insert(block.clone());
         let failures = if healthy { 0 } else { self.retries.get(&block).copied().unwrap_or(0) + 1 };
         self.retries.insert(block.clone(), failures);
         let delay = (Duration::from_millis(250) * 2u32.pow(failures.min(6))).min(Duration::from_secs(15));
@@ -674,7 +685,12 @@ impl State {
 
     /// Reopen a block's stream, wherever its session is.
     fn retry_stream(&mut self, block: String, connection: u64) {
-        if connection != self.connection || self.streams.contains_key(&block) || !self.wanted.contains(&block) {
+        self.retry_pending.remove(&block);
+        if connection != self.connection
+            || self.streams.contains_key(&block)
+            || !self.wanted.contains(&block)
+            || self.control.is_closed()
+        {
             return;
         }
         if let Some(session) = self.session_of(&block) {

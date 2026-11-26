@@ -678,6 +678,7 @@ impl State {
             blocks: HashMap::new(),
             streams: HashMap::new(),
             wanted: HashSet::new(),
+            retry_pending: HashSet::new(),
             retries: HashMap::new(),
             next_stream: 1,
             connection: 0,
@@ -703,6 +704,7 @@ impl State {
         let had: Vec<String> = self.wanted.iter().cloned().collect();
         self.streams.clear();
         self.retries.clear();
+        self.retry_pending.clear();
         self.owned.clear();
         self.me.clear();
         // Titles and programs may have changed while we were away (a server
@@ -1042,6 +1044,10 @@ impl Hub {
         match msg {
             HostMsg::Ready { key, generation, control, endpoint, status } => {
                 if current(&key, generation, self) {
+                    // The hello carried the label as it was when the
+                    // connection started; it may have changed since.
+                    let label = self.label.lock().unwrap().clone().unwrap_or_default();
+                    control.send("client.set_label", json!({"label": label}));
                     self.ready(&key, control, endpoint, status);
                 }
             }
