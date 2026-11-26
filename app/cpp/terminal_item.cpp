@@ -650,18 +650,27 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
         QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
         // Reverse video or a program's colors can put the cell under the
-        // cursor on the cursor's own color; draw it in that cell's text color
-        // then, so it never disappears.
-        const auto near = [](const QColor &a, const QColor &b) {
-            return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) < 48;
+        // cursor on, or near, the cursor's own color. Below 3:1 against the
+        // cell, use the cell's text color, or black or white, whichever
+        // stands out.
+        const auto luminance = [](const QColor &c) {
+            const auto lin = [](qreal v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF());
+        };
+        const auto contrast = [&](const QColor &a, const QColor &b) {
+            const qreal x = luminance(a), y = luminance(b);
+            return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
         };
         const auto at = [&](const std::vector<std::vector<QColor>> &grid, const QColor &fallback) {
             return cy < grid.size() && cx < grid[cy].size() && grid[cy][cx].isValid() ? grid[cy][cx] : fallback;
         };
         const QColor cellBg = at(root->cellBg, defaultBg);
-        const QColor cellFg = at(root->cellFg, defaultFg);
-        if (near(cursorColor, cellBg))
-            cursorColor = near(cellFg, cellBg) ? (cellBg.lightnessF() > 0.5 ? QColor(Qt::black) : QColor(Qt::white)) : cellFg;
+        QColor cellFg = at(root->cellFg, defaultFg);
+        cellFg.setAlphaF(1.0);
+        if (contrast(cursorColor, cellBg) < 3.0) {
+            const QColor bw = contrast(Qt::black, cellBg) > contrast(Qt::white, cellBg) ? QColor(Qt::black) : QColor(Qt::white);
+            cursorColor = contrast(cellFg, cellBg) >= 3.0 ? cellFg : bw;
+        }
         const QRectF cell(cx * m_cellWidth, cy * m_cellHeight, m_cellWidth, m_cellHeight);
         m_cursorPos = cell.topLeft();
 

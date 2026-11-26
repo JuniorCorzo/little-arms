@@ -166,6 +166,11 @@ void Notifier::stopHelper(QObject *helper)
         return;
     }
     connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
+    // One still starting may fail to start instead of finishing.
+    connect(proc, &QProcess::errorOccurred, proc, [proc](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart)
+            proc->deleteLater();
+    });
     proc->kill();
 }
 
