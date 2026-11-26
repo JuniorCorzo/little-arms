@@ -83,7 +83,14 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
                 if (it == m_pending.end() || it->proc != proc || !it->id.isEmpty() || !it->next)
                     return;
                 const Next next = *it->next;
-                m_pending.erase(it); // it keeps running for its own click
+                // A helper that hasn't printed an id by now is stuck; stop it
+                // so stuck ones can't pile up.
+                if (auto *stuck = qobject_cast<QProcess *>(it->proc)) {
+                    stuck->disconnect(this);
+                    stuck->kill();
+                    stuck->deleteLater();
+                }
+                m_pending.erase(it);
                 m_order.removeAll(key);
                 send(next.title, next.body, next.sessionId, next.windowId);
             });
