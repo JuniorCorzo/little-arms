@@ -43,9 +43,10 @@ Window {
     // An overlay taking the keyboard cancels a waiting leader, so a key typed
     // after it closes goes to the program, not to a leader action.
     onModalOpenChanged: if (modalOpen) { leaderActive = false; leaderTimeout.stop(); }
-    // So does anything else taking the keyboard from the terminal (Activity,
-    // a menu): the leader only waits on a terminal's next key.
-    onActiveFocusItemChanged: if (leaderActive && !(activeFocusItem && activeFocusItem.interceptKeys !== undefined)) {
+    // So does anything else taking the keyboard from the terminal that armed
+    // it (Activity, a menu, another pane): the leader only waits on that
+    // terminal's next key.
+    onActiveFocusItemChanged: if (leaderActive && activeFocusItem !== leaderTerminal) {
         leaderActive = false;
         leaderTimeout.stop();
     }
@@ -226,7 +227,9 @@ Window {
         else commandPalette.show("sessions", "");
     }
 
+    property Item leaderTerminal: null
     function startLeader() {
+        leaderTerminal = activeFocusItem;
         leaderActive = true;
         leaderTimeout.restart();
     }

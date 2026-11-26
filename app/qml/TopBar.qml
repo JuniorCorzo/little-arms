@@ -103,7 +103,11 @@ Item {
 
         function revealActive() {
             if (activeIndex < 0) return;
-            const left = activeIndex * tabWidth, right = left + tabWidth;
+            // Leave room for the chevron an end shows while tabs hide past it.
+            const edge = 34;
+            const left = Math.max(0, activeIndex * tabWidth - (activeIndex > 0 ? edge : 0));
+            const right = Math.min(stripView.contentWidth,
+                                   (activeIndex + 1) * tabWidth + (activeIndex < windows.length - 1 ? edge : 0));
             if (left < stripView.contentX) stripView.contentX = left;
             else if (right > stripView.contentX + stripView.width) stripView.contentX = right - stripView.width;
         }

@@ -25,12 +25,19 @@ C.Popup {
 
     // Below its button, or above it when the toolbar sits at the bottom;
     // `margins` keeps it inside the window either way.
+    // The position follows the popup's height as it filters, and the list
+    // scrolls when there isn't room for every session.
     margins: 8
+    property bool above: false
+    property real room: 400
+    y: above ? -height - 6 : (parent ? parent.height + 6 : 0)
     function openUnder(anchor) {
         parent = anchor;
         x = 0;
-        const below = anchor.mapToItem(null, 0, 0).y < (anchor.Window.height || 800) / 2;
-        y = below ? anchor.height + 6 : -implicitHeight - 6;
+        const top = anchor.mapToItem(null, 0, 0).y;
+        const winH = anchor.Window.height || 800;
+        above = top > winH / 2;
+        room = Math.max(140, (above ? top : winH - top - anchor.height) - 22);
         field.text = "";
         current = Math.max(0, sessions.findIndex(s => s.session_id === currentSessionId));
         open();
@@ -93,13 +100,35 @@ C.Popup {
             }
         }
 
+        Flickable {
+            id: list
+            width: parent.width
+            // Everything but this list: field, divider, two actions, gaps.
+            readonly property real fixed: 28 + 1 + 2 * 26 + 4 * 4 + picker.topPadding + picker.bottomPadding
+            height: Math.min(contentHeight, Math.max(26, picker.room - fixed))
+            contentHeight: rows.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
+            function reveal(i) {
+                const top = i * 26, bottom = top + 26;
+                if (top < contentY) contentY = top;
+                else if (bottom > contentY + height) contentY = bottom - height;
+            }
+            Connections {
+                target: picker
+                function onCurrentChanged() { if (picker.current < picker.shown.length) list.reveal(picker.current); }
+            }
+        Column {
+            id: rows
+            width: parent.width
         Repeater {
             model: picker.shown
             delegate: Rectangle {
                 id: srow
                 required property var modelData
                 required property int index
-                width: parent.width
+                width: rows.width
                 height: 26
                 radius: Style.r(6)
                 color: picker.current === index ? Style.t.accent : "transparent"
@@ -137,6 +166,8 @@ C.Popup {
                 MouseArea { anchors.fill: parent; hoverEnabled: true
                             onEntered: picker.current = srow.index; onClicked: picker.activate(srow.index) }
             }
+        }
+        }
         }
 
         Rectangle { width: parent.width; height: 1; color: Style.t.divider; opacity: 0.6 }

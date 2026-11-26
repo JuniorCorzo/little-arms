@@ -17,12 +17,18 @@ C.Popup {
 
     // Below its button, or above it when the toolbar sits at the bottom;
     // `margins` keeps it inside the window either way.
+    // The position follows the popup's height as rows come and go.
     margins: 8
+    property bool above: false
+    property real room: 460
+    y: above ? -height - 6 : (parent ? parent.height + 6 : 0)
     function openUnder(anchor) {
         parent = anchor;
         x = Math.min(0, anchor.width - width);
-        const below = anchor.mapToItem(null, 0, 0).y < (anchor.Window.height || 800) / 2;
-        y = below ? anchor.height + 6 : -implicitHeight - 6;
+        const top = anchor.mapToItem(null, 0, 0).y;
+        const winH = anchor.Window.height || 800;
+        above = top > winH / 2;
+        room = Math.max(140, (above ? top : winH - top - anchor.height) - 22);
         open();
     }
 
@@ -91,7 +97,9 @@ C.Popup {
         }
         Flickable {
             width: parent.width
-            height: Math.min(activity.implicitHeight, 420)
+            // The header and padding take about 44px of the room.
+            height: Math.min(activity.implicitHeight, 420, Math.max(60, pop.room - 44))
+            interactive: contentHeight > height
             contentHeight: activity.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
