@@ -1045,9 +1045,12 @@ impl Hub {
             HostMsg::Ready { key, generation, control, endpoint, status } => {
                 if current(&key, generation, self) {
                     // The hello carried the label as it was when the
-                    // connection started; it may have changed since.
+                    // connection started; it may have changed since. Through
+                    // the host's queue, behind any edit still waiting there.
                     let label = self.label.lock().unwrap().clone().unwrap_or_default();
-                    control.send("client.set_label", json!({"label": label}));
+                    if let Some(slot) = self.slot(&key) {
+                        slot.send(HostCmd::Command(Command::Call("client.set_label".into(), json!({"label": label}))));
+                    }
                     self.ready(&key, control, endpoint, status);
                 }
             }

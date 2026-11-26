@@ -685,6 +685,10 @@ impl State {
 
     /// Reopen a block's stream, wherever its session is.
     fn retry_stream(&mut self, block: String, connection: u64) {
+        // A timer from an older connection mustn't clear this one's backoff.
+        if connection != self.connection {
+            return;
+        }
         self.retry_pending.remove(&block);
         if connection != self.connection
             || self.streams.contains_key(&block)
