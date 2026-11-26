@@ -264,6 +264,18 @@ void TerminalItem::setFontSize(qreal size)
     emit fontChanged();
 }
 
+void TerminalItem::setPalette(const QVariantList &list)
+{
+    if (list == m_paletteList) return;
+    m_paletteList = list;
+    m_palette.clear();
+    for (const QVariant &v : list)
+        m_palette.push_back(QColor(v.toString()));
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
 void TerminalItem::setThemeBackground(const QColor &c)
 {
     if (c == m_themeBackground) return;
@@ -399,6 +411,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     bool hasBg = true, hasFg = true, reverse = false;
     QColor streamBg, streamFg, effectiveBg, effectiveFg;
     bool haveStreamFg = false;
+    GhosttyColorRgb defaultPalette[256];
+    bool haveDefaultPalette = false;
     if (m_core) {
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
@@ -411,6 +425,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 streamBg = toQColor(rgb);
                 haveStreamBg = true;
             }
+            haveDefaultPalette = ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT,
+                                                      defaultPalette) == GHOSTTY_SUCCESS;
             if (ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT, &rgb)
                 == GHOSTTY_SUCCESS) {
                 streamFg = toQColor(rgb);
@@ -454,6 +470,20 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     const bool streamDefault = haveStreamBg && defaultBg.rgb() == streamBg.rgb();
     const bool themeDefault = m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb();
     QColor defaultFg = toQColor(colors.foreground);
+    const bool onOurCard = streamDefault || themeDefault;
+    // An ANSI color (0-15) the program hasn't redefined, in our palette when
+    // we draw on our own card; otherwise what the stream resolved.
+    const auto ansi = [&](const GhosttyStyleColor &c, const QColor &resolved) {
+        if (!onOurCard || c.tag != GHOSTTY_STYLE_COLOR_PALETTE || !haveDefaultPalette)
+            return resolved;
+        const int i = c.value.palette;
+        if (i >= 16 || i >= int(m_palette.size()) || !m_palette[size_t(i)].isValid())
+            return resolved;
+        const GhosttyColorRgb cur = colors.palette[i], def = defaultPalette[i];
+        if (cur.r != def.r || cur.g != def.g || cur.b != def.b)
+            return resolved;
+        return m_palette[size_t(i)];
+    };
     if (streamDefault || themeDefault) {
         defaultBg = m_background;
         // The stream's colors are its owner's theme, which may be another
@@ -559,7 +589,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB)
                     cell.style.underlineColor = toQColor(style.underline_color.value.rgb);
                 else if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_PALETTE)
-                    cell.style.underlineColor = toQColor(colors.palette[style.underline_color.value.palette]);
+                    cell.style.underlineColor = ansi(style.underline_color,
+                                                     toQColor(colors.palette[style.underline_color.value.palette]));
+                fg = ansi(style.fg_color, fg);
+                if (cell.hasBg)
+                    cell.bg = ansi(style.bg_color, cell.bg);
                 cell.style.strike = style.strikethrough;
                 if (style.inverse) {
                     const QColor bg = cell.bg;
@@ -574,6 +608,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                     // block cursor redraws on top.
                     fg = cell.bg;
                     cell.text.clear();
+                    cell.style.underline = 0;
+                    cell.style.strike = false;
                 }
             }
             cell.style.fg = fg;

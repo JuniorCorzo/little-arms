@@ -29,6 +29,10 @@ class TerminalItem : public QQuickItem
     // program leaves it alone, `background` is drawn in its place, so the
     // pane can fade with the card around it.
     Q_PROPERTY(QColor themeBackground READ themeBackground WRITE setThemeBackground NOTIFY colorsChanged)
+    // Our theme's 16 ANSI colors. A terminal another client owns carries
+    // that client's palette; while we draw it on our card, ANSI colors the
+    // program didn't redefine come from here instead.
+    Q_PROPERTY(QVariantList palette READ palette WRITE setPalette NOTIFY colorsChanged)
     Q_PROPERTY(QColor foreground READ foreground WRITE setForeground NOTIFY colorsChanged)
     Q_PROPERTY(QColor cursorColor READ cursorColor WRITE setCursorColor NOTIFY colorsChanged)
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
@@ -51,6 +55,8 @@ public:
     QColor background() const { return m_background; }
     void setBackground(const QColor &c);
     QColor themeBackground() const { return m_themeBackground; }
+    QVariantList palette() const { return m_paletteList; }
+    void setPalette(const QVariantList &list);
     void setThemeBackground(const QColor &c);
     QColor foreground() const { return m_foreground; }
     void setForeground(const QColor &c);
@@ -125,6 +131,8 @@ private:
     QFont m_font;
     QColor m_background{0x1a, 0x1b, 0x26};
     QColor m_themeBackground;
+    QVariantList m_paletteList;
+    std::vector<QColor> m_palette;
     QColor m_foreground{0xa9, 0xb1, 0xd6};
     QColor m_cursorColor{0xc0, 0xca, 0xf5};
     bool m_active = false;
