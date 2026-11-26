@@ -12,13 +12,14 @@ mod hub;
 
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use rex_client::{Control, Endpoint, Event};
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
 use crate::terminal_ffi;
@@ -150,6 +151,8 @@ impl qobject::Workspace {
         self.as_mut().set_status(QString::from("connecting"));
         let qt = self.qt_thread();
         let preferred = preferred_session.to_string();
+        let (stop, stopped) = oneshot::channel();
+        let (done_tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("rex".into())
             .spawn(move || {
@@ -158,9 +161,19 @@ impl qobject::Workspace {
                     .enable_all()
                     .build()
                     .expect("tokio runtime");
-                runtime.block_on(hub::run(rx, qt, preferred));
+                runtime.block_on(async {
+                    tokio::select! {
+                        _ = hub::run(rx, qt, preferred) => {}
+                        _ = stopped => {}
+                    }
+                });
+                // Waits for each worker to finish what it's running, so no
+                // stream is inside a terminal callback once this returns.
+                runtime.shutdown_timeout(Duration::from_millis(500));
+                let _ = done_tx.send(());
             })
             .expect("spawn rex thread");
+        *RUNTIME.lock().unwrap() = Some(Runtime { stop, done });
     }
 
     fn command(&self, cmd: Command) {
@@ -226,6 +239,26 @@ impl qobject::Workspace {
     }
     pub fn retry_host(self: Pin<&mut Self>, host: &QString) {
         self.command(Command::RetryHost(host.to_string()));
+    }
+}
+
+/// The running tokio runtime, for `shutdown`.
+struct Runtime {
+    stop: oneshot::Sender<()>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
+
+/// Stop the Rex connections and wait (up to `timeout`) for every tokio
+/// thread to go quiet. Call it after the event loop ends and before the QML
+/// engine goes: stream tasks call into terminal cores and the notifier,
+/// which die with the engine and the app.
+pub fn shutdown(timeout: Duration) {
+    let Some(runtime) = RUNTIME.lock().unwrap().take() else { return };
+    let _ = runtime.stop.send(());
+    if runtime.done.recv_timeout(timeout).is_err() {
+        eprintln!("little-arms: network thread didn't stop in {timeout:?}");
     }
 }
 

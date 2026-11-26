@@ -48,6 +48,8 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often we ping the server, and how long a silent connection lives.
 const PING_INTERVAL: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long a closing connection waits for its close frame to go out.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 type Reply = oneshot::Sender<Result<(u64, Value)>>;
 type ReplyRx = oneshot::Receiver<Result<(u64, Value)>>;
@@ -82,6 +84,7 @@ pub struct Control {
     pending: Pending,
     next_id: Arc<AtomicU64>,
     timeout: Duration,
+    stop: Arc<watch::Sender<bool>>,
 }
 
 impl Control {
@@ -155,16 +158,23 @@ impl Control {
                     _ = ping.tick() => Message::Ping(Vec::new().into()),
                     _ = writer_stopped.changed() => break,
                 };
-                if sink.send(msg).await.is_err() {
+                // A server that stops reading can hold a send forever; give
+                // up on it when the reader stops.
+                let sent = tokio::select! {
+                    sent = sink.send(msg) => sent.is_ok(),
+                    _ = writer_stopped.changed() => false,
+                };
+                if !sent {
                     break;
                 }
             }
-            let _ = sink.close().await;
             let _ = writer_stop.send(true);
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.close()).await;
         });
 
         // Reader: route responses to their callers and events to the channel.
         let reader_pending = pending.clone();
+        let reader_stop = stop_tx.clone();
         let mut reader_stopped = stop_rx;
         tokio::spawn(async move {
             loop {
@@ -216,11 +226,16 @@ impl Control {
             // Fail everything still waiting so callers don't hang, and stop
             // the writer so later calls fail right away.
             close_pending(&reader_pending);
-            let _ = stop_tx.send(true);
+            let _ = reader_stop.send(true);
         });
 
-        let control =
-            Control { out: out_tx, pending, next_id: Arc::new(AtomicU64::new(1)), timeout: CALL_TIMEOUT };
+        let control = Control {
+            out: out_tx,
+            pending,
+            next_id: Arc::new(AtomicU64::new(1)),
+            timeout: CALL_TIMEOUT,
+            stop: stop_tx,
+        };
         Ok((control, welcome, event_rx))
     }
 
@@ -252,6 +267,12 @@ impl Control {
     pub fn with_timeout(mut self, timeout: Duration) -> Control {
         self.timeout = timeout;
         self
+    }
+
+    /// Hang up. Every clone stops working, calls still waiting fail, and
+    /// the socket closes.
+    pub fn close(&self) {
+        let _ = self.stop.send(true);
     }
 
     /// Whether the connection has gone away.
@@ -334,6 +355,32 @@ mod tests {
         hang_up
     }
 
+    /// A server that says welcome and never reads again, then sends one
+    /// event when told to. Its socket fills up, so client sends block.
+    #[allow(clippy::result_large_err)] // tungstenite's handshake callback type
+    async fn deaf_server(path: &Path) -> oneshot::Sender<()> {
+        let listener = UnixListener::bind(path).unwrap();
+        let (go, went) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+            let echo = |_: &Request, mut resp: Response| {
+                resp.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                Ok(resp)
+            };
+            let mut ws = tokio_tungstenite::accept_hdr_async(stream, echo).await.unwrap();
+            let _hello = ws.next().await;
+            let welcome = json!({"type": "welcome", "protocol": "rex.control.v1", "api_revision": API_REVISION});
+            ws.send(Message::text(welcome.to_string())).await.unwrap();
+            let _ = went.await;
+            let event = json!({"type": "event", "seq": 1, "payload": {"type": "hosts_changed", "payload": {}}});
+            ws.send(Message::text(event.to_string())).await.unwrap();
+            // Hold the socket open without reading.
+            std::future::pending::<()>().await;
+        });
+        go
+    }
+
     fn info() -> ClientInfo {
         ClientInfo { kind: "app".into(), platform: "linux".into(), name: "test".into(), version: "0".into(), label: None }
     }
@@ -362,6 +409,59 @@ mod tests {
         assert!(matches!(err, Error::Closed), "{err}");
         assert!(control.is_closed());
         assert!(matches!(control.call("server.status", json!({})).await, Err(Error::Closed)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn close_hangs_up() {
+        let dir = std::env::temp_dir().join(format!("rex-client-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sock");
+        let _hang_up = mute_server(&path).await;
+        let (control, _welcome, mut events) = Control::connect_unix(&path, info()).await.unwrap();
+        let waiting = {
+            let control = control.clone();
+            tokio::spawn(async move { control.call("session.list", json!({})).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        control.close();
+        let err = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap().unwrap_err();
+        assert!(matches!(err, Error::Closed), "{err}");
+        // The reader is gone too, so the event channel ends.
+        assert!(tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().is_none());
+        assert!(control.is_closed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_writer_stops_with_the_reader_even_mid_send() {
+        let dir = std::env::temp_dir().join(format!("rex-client-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sock");
+        let go = deaf_server(&path).await;
+        let (control, _welcome, events) = Control::connect_unix(&path, info()).await.unwrap();
+
+        // Far more than the socket buffers hold, so the writer blocks in send.
+        let big = "x".repeat(1 << 20);
+        for _ in 0..16 {
+            control.send("noop", json!({"pad": big}));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!control.out.is_closed());
+
+        // With nobody taking events, the next one stops the reader.
+        drop(events);
+        go.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !control.out.is_closed() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("writer still blocked");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
