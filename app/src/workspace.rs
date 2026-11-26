@@ -425,9 +425,9 @@ async fn run_stream(control: &Control, endpoint: &Endpoint, session: &str, block
                 if debug {
                     eprintln!("little-arms: stream {block} +{} bytes", chunk.len());
                 }
-                terminal_ffi::feed(block, &chunk);
+                terminal_ffi::feed(block, stream.nonce, &chunk);
             }
-            terminal_ffi::ended(block);
+            terminal_ffi::ended(block, stream.nonce);
             true
         }
         Ok(Err(e)) => {

@@ -90,10 +90,12 @@ void TerminalCore::begin(uint64_t nonce)
     childExited = false;
 }
 
-void TerminalCore::feed(const uint8_t *data, size_t len)
+void TerminalCore::feed(uint64_t nonce, const uint8_t *data, size_t len)
 {
     {
         std::lock_guard lock(mutex);
+        if (nonce != m_nonce)
+            return;
         if (m_awaitingSnapshot) {
             m_snapshot.append(reinterpret_cast<const char *>(data), static_cast<qsizetype>(len));
             tryDecodeSnapshot();
@@ -104,10 +106,12 @@ void TerminalCore::feed(const uint8_t *data, size_t len)
     notify();
 }
 
-void TerminalCore::ended()
+void TerminalCore::ended(uint64_t nonce)
 {
     {
         std::lock_guard lock(mutex);
+        if (nonce != m_nonce)
+            return;
         childExited = true;
     }
     notify();
@@ -312,16 +316,16 @@ void la_terminal_begin(rust::Str blockId, uint64_t nonce)
     TerminalCore::get(toQString(blockId))->begin(nonce);
 }
 
-void la_terminal_feed(rust::Str blockId, rust::Slice<const uint8_t> bytes)
+void la_terminal_feed(rust::Str blockId, uint64_t nonce, rust::Slice<const uint8_t> bytes)
 {
     if (auto core = TerminalCore::find(toQString(blockId)))
-        core->feed(bytes.data(), bytes.size());
+        core->feed(nonce, bytes.data(), bytes.size());
 }
 
-void la_terminal_ended(rust::Str blockId)
+void la_terminal_ended(rust::Str blockId, uint64_t nonce)
 {
     if (auto core = TerminalCore::find(toQString(blockId)))
-        core->ended();
+        core->ended(nonce);
 }
 
 void la_terminal_release(rust::Str blockId)

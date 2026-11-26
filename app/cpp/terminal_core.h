@@ -35,8 +35,9 @@ public:
 
     // Network thread.
     void begin(uint64_t nonce);
-    void feed(const uint8_t *data, size_t len);
-    void ended();
+    // Both ignore a stream other than the one `begin` started.
+    void feed(uint64_t nonce, const uint8_t *data, size_t len);
+    void ended(uint64_t nonce);
 
     // GUI thread. Items register to hear about new output.
     void attach(QObject *item);
@@ -72,8 +73,8 @@ private:
 
 // Called from Rust (the data stream tasks).
 void la_terminal_begin(rust::Str blockId, uint64_t nonce);
-void la_terminal_feed(rust::Str blockId, rust::Slice<const uint8_t> bytes);
-void la_terminal_ended(rust::Str blockId);
+void la_terminal_feed(rust::Str blockId, uint64_t nonce, rust::Slice<const uint8_t> bytes);
+void la_terminal_ended(rust::Str blockId, uint64_t nonce);
 // The block is gone: forget its emulator. Panes still showing it keep their
 // own reference until they go too.
 void la_terminal_release(rust::Str blockId);
