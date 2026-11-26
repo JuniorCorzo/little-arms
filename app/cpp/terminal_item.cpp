@@ -10,12 +10,14 @@
 #include <QQuickWindow>
 #include <QSGRectangleNode>
 #include <QSGTextNode>
+#include <QStyleHints>
 #include <QTextLayout>
 #include <QHoverEvent>
 #include <QMouseEvent>
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
@@ -161,6 +163,77 @@ QColor toQColor(const GhosttyColorRgb &c)
     return QColor(c.r, c.g, c.b);
 }
 
+// WCAG relative luminance and contrast ratio.
+qreal luminance(const QColor &c)
+{
+    const auto lin = [](qreal v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF());
+}
+
+qreal contrast(const QColor &a, const QColor &b)
+{
+    const qreal x = luminance(a), y = luminance(b);
+    return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+}
+
+// `fg` if it reads on `bg`, else `fallback` if that does, else black or
+// white, whichever stands out more.
+QColor readableOn(const QColor &fg, const QColor &bg, const QColor &fallback)
+{
+    if (contrast(fg, bg) >= 3.0)
+        return fg;
+    if (fallback.isValid() && contrast(fallback, bg) >= 3.0)
+        return fallback;
+    return contrast(Qt::black, bg) > contrast(Qt::white, bg) ? QColor(Qt::black) : QColor(Qt::white);
+}
+
+struct GridSize {
+    uint16_t cols = 0;
+    uint16_t rows = 0;
+};
+
+GridSize gridSize(GhosttyTerminal t)
+{
+    GridSize g;
+    ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_COLS, &g.cols);
+    ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_ROWS, &g.rows);
+    return g;
+}
+
+uint64_t monotonicNs()
+{
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+}
+
+// The viewport cell under `pos` (item coordinates), clamped onto the grid.
+bool viewportCell(GhosttyTerminal t, QPointF pos, qreal cellWidth, qreal cellHeight, GhosttyPointCoordinate &out)
+{
+    const GridSize g = gridSize(t);
+    if (!g.cols || !g.rows)
+        return false;
+    out.x = uint16_t(std::clamp(int(std::floor(pos.x() / cellWidth)), 0, g.cols - 1));
+    out.y = uint32_t(std::clamp(int(std::floor(pos.y() / cellHeight)), 0, g.rows - 1));
+    return true;
+}
+
+bool viewportRef(GhosttyTerminal t, GhosttyPointCoordinate cell, GhosttyGridRef &out)
+{
+    GhosttyPoint p{};
+    p.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+    p.value.coordinate = cell;
+    out = {};
+    return ghostty_terminal_grid_ref(t, p, &out) == GHOSTTY_SUCCESS;
+}
+
+GhosttySelectionGestureEvent gestureEvent(GhosttySelectionGestureEvent &event, GhosttySelectionGestureEventType type)
+{
+    if (!event && ghostty_selection_gesture_event_new(nullptr, &event, type) != GHOSTTY_SUCCESS)
+        event = nullptr;
+    return event;
+}
+
 void deleteChildren(QSGNode *node)
 {
     while (QSGNode *child = node->firstChild()) {
@@ -211,11 +284,16 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     m_font.setKerning(false);
     m_font.setStyleHint(QFont::Monospace);
     updateMetrics();
+    // Ghostty's suggested pace: a row about every 15ms while held past an edge.
+    m_autoscroll.setInterval(15);
+    connect(&m_autoscroll, &QTimer::timeout, this, &TerminalItem::selectAutoscroll);
 }
 
 TerminalItem::~TerminalItem()
 {
     releaseCore();
+    for (GhosttySelectionGestureEvent e : {m_pressEvent, m_dragEvent, m_releaseEvent, m_tickEvent})
+        ghostty_selection_gesture_event_free(e);
     if (m_rowCells) ghostty_render_state_row_cells_free(m_rowCells);
     if (m_rowIterator) ghostty_render_state_row_iterator_free(m_rowIterator);
     if (m_renderState) ghostty_render_state_free(m_renderState);
@@ -223,7 +301,13 @@ TerminalItem::~TerminalItem()
 
 void TerminalItem::releaseCore()
 {
+    m_autoscroll.stop();
+    m_selectDrag = SelectDrag::None;
     if (m_core) {
+        {
+            std::lock_guard lock(m_core->mutex);
+            dropGestureLocked();
+        }
         m_core->detach(this);
         TerminalCore::dropIfUnused(m_blockId, m_core.get());
         m_core.reset();
@@ -311,6 +395,15 @@ void TerminalItem::setCursorColor(const QColor &c)
     update();
 }
 
+void TerminalItem::setSelectionColor(const QColor &c)
+{
+    if (c == m_selectionColor) return;
+    m_selectionColor = c;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
 void TerminalItem::setActive(bool active)
 {
     if (active == m_active) return;
@@ -383,6 +476,29 @@ QString TerminalItem::clipboardText() const
 void TerminalItem::copyText(const QString &text) const
 {
     QGuiApplication::clipboard()->setText(text);
+}
+
+bool TerminalItem::hasSelection() const
+{
+    if (!m_core) return false;
+    std::lock_guard lock(m_core->mutex);
+    GhosttySelection sel{};
+    return m_core->terminal
+        && ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS;
+}
+
+void TerminalItem::clearSelection()
+{
+    if (!m_core) return;
+    {
+        std::lock_guard lock(m_core->mutex);
+        GhosttySelection sel{};
+        if (!m_core->terminal
+            || ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) != GHOSTTY_SUCCESS)
+            return;
+        ghostty_terminal_set(m_core->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+    }
+    update();
 }
 
 QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
@@ -510,6 +626,15 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         defaultFg = fg;
     }
     root->background->setColor(defaultBg);
+    // Selected cells: the selection color, made opaque on the background so
+    // text can be checked against what's actually drawn.
+    QColor selectionBg = m_selectionColor.isValid() ? m_selectionColor : QColor(0x2b, 0x3a, 0x55);
+    if (selectionBg.alphaF() < 1.0) {
+        const qreal a = selectionBg.alphaF();
+        selectionBg = QColor::fromRgbF(selectionBg.redF() * a + defaultBg.redF() * (1 - a),
+                                       selectionBg.greenF() * a + defaultBg.greenF() * (1 - a),
+                                       selectionBg.blueF() * a + defaultBg.blueF() * (1 - a));
+    }
 
     GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty);
@@ -549,6 +674,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         const qreal top = y * m_cellHeight;
 
         ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &m_rowCells);
+        // The row's selected columns. A selection change marks the whole
+        // screen dirty, so rows are rebuilt whenever this moves.
+        GhosttyRenderStateRowSelection rowSel = GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
+        const bool rowSelected = ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
+                                                              &rowSel) == GHOSTTY_SUCCESS;
 
         // Collect the row's cells first, then emit merged runs.
         struct Cell { QString text; QColor bg; bool hasBg; CellStyle style; int width; };
@@ -631,6 +761,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                     cell.style.underline = 0;
                     cell.style.strike = false;
                 }
+            }
+            if (const int col = int(cells.size()); rowSelected && col >= rowSel.start_x && col <= rowSel.end_x) {
+                cell.bg = selectionBg;
+                cell.hasBg = true;
+                fg = readableOn(fg, selectionBg, defaultFg);
             }
             cell.style.fg = fg;
             cells.push_back(std::move(cell));
@@ -796,14 +931,6 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         // cursor on, or near, the cursor's own color. Below 3:1 against the
         // cell, use the cell's text color, or black or white, whichever
         // stands out.
-        const auto luminance = [](const QColor &c) {
-            const auto lin = [](qreal v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
-            return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF());
-        };
-        const auto contrast = [&](const QColor &a, const QColor &b) {
-            const qreal x = luminance(a), y = luminance(b);
-            return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
-        };
         const auto at = [&](const std::vector<std::vector<QColor>> &grid, const QColor &fallback) {
             return cy < grid.size() && cx < grid[cy].size() && grid[cy][cx].isValid() ? grid[cy][cx] : fallback;
         };
@@ -889,6 +1016,16 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         emit interceptedKey(event->text(), event->key(), int(event->modifiers()));
         event->accept();
         return;
+    }
+
+    // Typing clears the selection, as in Ghostty. Modifiers alone don't, so
+    // Shift can still extend it.
+    switch (event->key()) {
+    case Qt::Key_Shift: case Qt::Key_Control: case Qt::Key_Alt: case Qt::Key_AltGr: case Qt::Key_Meta:
+    case Qt::Key_Super_L: case Qt::Key_Super_R: case Qt::Key_CapsLock: case Qt::Key_NumLock:
+        break;
+    default:
+        clearSelection();
     }
 
     QString text = event->text();
@@ -1088,6 +1225,196 @@ void TerminalItem::sendMouse(const char *action, Qt::MouseButton button, Qt::Mou
     emit mouseInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
 }
 
+GhosttySelectionGesture TerminalItem::gestureLocked()
+{
+    if (m_gesture && m_gestureSerial != m_core->terminalSerial) {
+        // Its terminal was replaced and freed, and its tracked pin with it.
+        ghostty_selection_gesture_free(m_gesture, nullptr);
+        m_gesture = nullptr;
+    }
+    if (!m_gesture && ghostty_selection_gesture_new(nullptr, &m_gesture) != GHOSTTY_SUCCESS)
+        m_gesture = nullptr;
+    m_gestureSerial = m_core->terminalSerial;
+    return m_gesture;
+}
+
+void TerminalItem::dropGestureLocked()
+{
+    if (!m_gesture)
+        return;
+    const bool alive = m_core && m_core->terminal && m_gestureSerial == m_core->terminalSerial;
+    ghostty_selection_gesture_free(m_gesture, alive ? m_core->terminal : nullptr);
+    m_gesture = nullptr;
+}
+
+// What a drag needs to place the selection within a cell and to know when
+// the pointer has left the top or bottom, in device pixels.
+static GhosttySelectionGestureGeometry gestureGeometry(GhosttyTerminal t, qreal cellWidth, qreal height, qreal dpr)
+{
+    GhosttySelectionGestureGeometry geometry{};
+    geometry.columns = std::max<uint32_t>(1, gridSize(t).cols);
+    geometry.cell_width = std::max<uint32_t>(1, uint32_t(std::lround(cellWidth * dpr)));
+    geometry.padding_left = 0;
+    geometry.screen_height = std::max<uint32_t>(1, uint32_t(std::lround(height * dpr)));
+    return geometry;
+}
+
+// A left press: start a selection gesture (a single click clears the
+// selection, a double selects a word, a triple a line), or with Shift and
+// a selection already there, move its far end here.
+void TerminalItem::selectPress(QPointF pos, bool extend)
+{
+    if (!m_core)
+        return;
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    {
+        std::lock_guard lock(m_core->mutex);
+        GhosttyTerminal t = m_core->terminal;
+        GhosttyPointCoordinate cell{};
+        GhosttyGridRef ref{};
+        if (!t || !viewportCell(t, pos, m_cellWidth, m_cellHeight, cell) || !viewportRef(t, cell, ref))
+            return;
+        GhosttySelection sel{};
+        if (extend && ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS) {
+            sel.end = ref;
+            ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, &sel);
+            if (GhosttySelectionGesture g = gestureLocked())
+                ghostty_selection_gesture_reset(g, t);
+            m_selectDrag = SelectDrag::Extend;
+        } else {
+            GhosttySelectionGesture g = gestureLocked();
+            GhosttySelectionGestureEvent e = gestureEvent(m_pressEvent, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS);
+            if (!g || !e)
+                return;
+            const GhosttySurfacePosition at{pos.x() * dpr, pos.y() * dpr};
+            const double distance = m_cellWidth * dpr;
+            const uint64_t time = monotonicNs();
+            const uint64_t interval =
+                uint64_t(std::max(1, QGuiApplication::styleHints()->mouseDoubleClickInterval())) * 1000000u;
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &at);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE, &distance);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_TIME_NS, &time);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_INTERVAL_NS, &interval);
+            const GhosttyResult r = ghostty_selection_gesture_event(g, t, e, &sel);
+            ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, r == GHOSTTY_SUCCESS ? &sel : nullptr);
+            m_selectDrag = SelectDrag::Gesture;
+        }
+    }
+    m_selectPos = pos;
+    update();
+}
+
+void TerminalItem::selectDrag(QPointF pos)
+{
+    if (!m_core || m_selectDrag == SelectDrag::None)
+        return;
+    m_selectPos = pos;
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    bool autoscroll = false;
+    {
+        std::lock_guard lock(m_core->mutex);
+        GhosttyTerminal t = m_core->terminal;
+        GhosttyPointCoordinate cell{};
+        GhosttyGridRef ref{};
+        if (!t || !viewportCell(t, pos, m_cellWidth, m_cellHeight, cell) || !viewportRef(t, cell, ref))
+            return;
+        GhosttySelection sel{};
+        if (m_selectDrag == SelectDrag::Extend) {
+            if (ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS) {
+                sel.end = ref;
+                ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, &sel);
+            }
+        } else {
+            GhosttySelectionGesture g = gestureLocked();
+            GhosttySelectionGestureEvent e = gestureEvent(m_dragEvent, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
+            if (!g || !e)
+                return;
+            const GhosttySurfacePosition at{pos.x() * dpr, pos.y() * dpr};
+            const GhosttySelectionGestureGeometry geometry = gestureGeometry(t, m_cellWidth, height(), dpr);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &at);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
+            const GhosttyResult r = ghostty_selection_gesture_event(g, t, e, &sel);
+            if (r == GHOSTTY_SUCCESS) {
+                ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, &sel);
+            } else if (r == GHOSTTY_NO_VALUE) {
+                // Back within the pressed cell, a cell drag selects nothing.
+                // Word and line drags keep what they have.
+                GhosttySelectionGestureBehavior behavior = GHOSTTY_SELECTION_GESTURE_BEHAVIOR_CELL;
+                ghostty_selection_gesture_get(g, t, GHOSTTY_SELECTION_GESTURE_DATA_BEHAVIOR, &behavior);
+                if (behavior == GHOSTTY_SELECTION_GESTURE_BEHAVIOR_CELL)
+                    ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+            }
+            GhosttySelectionGestureAutoscroll direction = GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE;
+            ghostty_selection_gesture_get(g, t, GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL, &direction);
+            autoscroll = direction != GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE;
+        }
+    }
+    if (!autoscroll)
+        m_autoscroll.stop();
+    else if (!m_autoscroll.isActive())
+        m_autoscroll.start();
+    update();
+}
+
+// While a drag holds the pointer past the top or bottom, scroll a row and
+// carry the selection to the row now under the pointer.
+void TerminalItem::selectAutoscroll()
+{
+    if (!m_core || m_selectDrag != SelectDrag::Gesture) {
+        m_autoscroll.stop();
+        return;
+    }
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    bool more = false;
+    {
+        std::lock_guard lock(m_core->mutex);
+        GhosttyTerminal t = m_core->terminal;
+        GhosttyPointCoordinate cell{};
+        GhosttySelectionGesture g = t ? gestureLocked() : nullptr;
+        GhosttySelectionGestureEvent e = gestureEvent(m_tickEvent, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_AUTOSCROLL_TICK);
+        if (g && e && viewportCell(t, m_selectPos, m_cellWidth, m_cellHeight, cell)) {
+            const GhosttySurfacePosition at{m_selectPos.x() * dpr, m_selectPos.y() * dpr};
+            const GhosttySelectionGestureGeometry geometry = gestureGeometry(t, m_cellWidth, height(), dpr);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT, &cell);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &at);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
+            GhosttySelection sel{};
+            if (ghostty_selection_gesture_event(g, t, e, &sel) == GHOSTTY_SUCCESS)
+                ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, &sel);
+            GhosttySelectionGestureAutoscroll direction = GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE;
+            ghostty_selection_gesture_get(g, t, GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL, &direction);
+            more = direction != GHOSTTY_SELECTION_GESTURE_AUTOSCROLL_NONE;
+        }
+    }
+    if (!more)
+        m_autoscroll.stop();
+    update();
+}
+
+void TerminalItem::selectRelease(QPointF pos, bool inside)
+{
+    m_autoscroll.stop();
+    const SelectDrag was = m_selectDrag;
+    m_selectDrag = SelectDrag::None;
+    if (!m_core || was != SelectDrag::Gesture)
+        return;
+    std::lock_guard lock(m_core->mutex);
+    GhosttyTerminal t = m_core->terminal;
+    if (!t)
+        return;
+    GhosttySelectionGesture g = gestureLocked();
+    GhosttySelectionGestureEvent e = gestureEvent(m_releaseEvent, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
+    if (!g || !e)
+        return;
+    GhosttyPointCoordinate cell{};
+    GhosttyGridRef ref{};
+    const bool onCell = inside && viewportCell(t, pos, m_cellWidth, m_cellHeight, cell) && viewportRef(t, cell, ref);
+    ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, onCell ? &ref : nullptr);
+    ghostty_selection_gesture_event(g, t, e, nullptr);
+}
+
 void TerminalItem::mousePressEvent(QMouseEvent *event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
@@ -1097,10 +1424,18 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
     if (!(event->modifiers() & Qt::ShiftModifier) && mouseMode() != 0) {
         m_reportedButtons |= event->button();
         sendMouse("press", event->button(), event->buttons(), event->position(), event->modifiers());
+        // The program has the mouse, so no click sequence carries on past it.
+        if (m_core) {
+            std::lock_guard lock(m_core->mutex);
+            if (m_gesture && m_core->terminal)
+                ghostty_selection_gesture_reset(gestureLocked(), m_core->terminal);
+        }
         event->accept();
         return;
     }
-    if (event->button() == Qt::RightButton)
+    if (event->button() == Qt::LeftButton)
+        selectPress(event->position(), event->modifiers() & Qt::ShiftModifier);
+    else if (event->button() == Qt::RightButton)
         emit contextMenuRequested(event->position().x(), event->position().y());
     event->accept();
 }
@@ -1110,6 +1445,8 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
     if (m_reportedButtons & event->button()) {
         m_reportedButtons &= ~event->button();
         sendMouse("release", event->button(), event->buttons(), event->position(), event->modifiers());
+    } else if (event->button() == Qt::LeftButton && m_selectDrag != SelectDrag::None) {
+        selectRelease(event->position(), boundingRect().contains(event->position()));
     }
     event->accept();
 }
@@ -1122,8 +1459,18 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
         const QPoint cell(int(event->position().x() / m_cellWidth), int(event->position().y() / m_cellHeight));
         if (cell != m_lastMouseCell)
             sendMouse("motion", Qt::NoButton, event->buttons(), event->position(), event->modifiers());
+    } else if (m_selectDrag != SelectDrag::None && (event->buttons() & Qt::LeftButton)) {
+        selectDrag(event->position());
     }
     event->accept();
+}
+
+// The press lost its grab (a popup, a window change): end the drag there.
+void TerminalItem::mouseUngrabEvent()
+{
+    if (m_selectDrag != SelectDrag::None)
+        selectRelease(m_selectPos, false);
+    QQuickItem::mouseUngrabEvent();
 }
 
 void TerminalItem::hoverMoveEvent(QHoverEvent *event)

@@ -191,6 +191,7 @@ void TerminalCore::tryDecodeSnapshot()
         if (terminal)
             ghostty_terminal_free(terminal);
         ghostty_terminal_new(nullptr, &terminal, 80, 24);
+        ++terminalSerial;
         m_awaitingSnapshot = false;
         QByteArray pending = std::move(m_snapshot);
         writeVt(pending.constData(), static_cast<size_t>(pending.size()));
@@ -227,6 +228,7 @@ void TerminalCore::tryDecodeSnapshot()
     if (terminal)
         ghostty_terminal_free(terminal);
     terminal = decoded;
+    ++terminalSerial;
     m_awaitingSnapshot = false;
     installCallbacks();
     QByteArray rest = m_snapshot.mid(static_cast<qsizetype>(consumed));

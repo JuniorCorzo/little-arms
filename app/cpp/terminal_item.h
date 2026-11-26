@@ -4,6 +4,7 @@
 #include <QFont>
 #include <QQuickItem>
 #include <QString>
+#include <QTimer>
 
 #include <memory>
 #include <vector>
@@ -35,6 +36,9 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(QVariantList ansiPalette READ ansiPalette WRITE setAnsiPalette NOTIFY colorsChanged)
     Q_PROPERTY(QColor foreground READ foreground WRITE setForeground NOTIFY colorsChanged)
     Q_PROPERTY(QColor cursorColor READ cursorColor WRITE setCursorColor NOTIFY colorsChanged)
+    // The background of selected cells. Text keeps its own color unless it
+    // would be hard to read on this.
+    Q_PROPERTY(QColor selectionColor READ selectionColor WRITE setSelectionColor NOTIFY colorsChanged)
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
     Q_PROPERTY(bool interceptKeys MEMBER m_interceptKeys NOTIFY interceptKeysChanged)
     Q_PROPERTY(int columns READ columns NOTIFY gridChanged)
@@ -62,6 +66,8 @@ public:
     void setForeground(const QColor &c);
     QColor cursorColor() const { return m_cursorColor; }
     void setCursorColor(const QColor &c);
+    QColor selectionColor() const { return m_selectionColor; }
+    void setSelectionColor(const QColor &c);
     bool active() const { return m_active; }
     void setActive(bool active);
     int columns() const { return m_columns; }
@@ -72,6 +78,10 @@ public:
     Q_INVOKABLE void scrollToBottom();
     Q_INVOKABLE QString clipboardText() const;
     Q_INVOKABLE void copyText(const QString &text) const;
+    // Whether the terminal has selected text. The selection belongs to the
+    // terminal, so every view of a block shares it.
+    Q_INVOKABLE bool hasSelection() const;
+    Q_INVOKABLE void clearSelection();
 
 signals:
     // Any press in the terminal, whether or not a program tracks the mouse.
@@ -110,6 +120,7 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseUngrabEvent() override;
     void hoverMoveEvent(QHoverEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
@@ -124,6 +135,20 @@ private:
     void sendMouse(const char *action, Qt::MouseButton button, Qt::MouseButtons held, QPointF pos,
                    Qt::KeyboardModifiers mods);
 
+    // Selection, through libghostty's gesture API so clicks, drags, double
+    // and triple clicks behave as in Ghostty. Each call takes core->mutex.
+    enum class SelectDrag { None, Gesture, Extend };
+    void selectPress(QPointF pos, bool extend);
+    void selectDrag(QPointF pos);
+    void selectRelease(QPointF pos, bool inside);
+    void selectAutoscroll();
+    // Free the gesture, against the terminal it was used with if that's
+    // still alive. Call with core->mutex held.
+    void dropGestureLocked();
+    // The gesture for the current terminal, made fresh if the terminal was
+    // replaced. Call with core->mutex held and a terminal present.
+    GhosttySelectionGesture gestureLocked();
+
     QString m_blockId;
     std::shared_ptr<TerminalCore> m_core;
     GhosttyRenderState m_renderState = nullptr;
@@ -137,6 +162,7 @@ private:
     std::vector<QColor> m_palette;
     QColor m_foreground{0xa9, 0xb1, 0xd6};
     QColor m_cursorColor{0xc0, 0xca, 0xf5};
+    QColor m_selectionColor{0x2b, 0x3a, 0x55};
     bool m_active = false;
     bool m_interceptKeys = false;
     bool m_rebuildAll = true;
@@ -151,4 +177,15 @@ private:
     // Buttons whose press went to the program, so their release does too.
     Qt::MouseButtons m_reportedButtons;
     QPoint m_lastMouseCell{-1, -1};
+
+    GhosttySelectionGesture m_gesture = nullptr;
+    uint64_t m_gestureSerial = 0; // core->terminalSerial the gesture belongs to
+    GhosttySelectionGestureEvent m_pressEvent = nullptr;
+    GhosttySelectionGestureEvent m_dragEvent = nullptr;
+    GhosttySelectionGestureEvent m_releaseEvent = nullptr;
+    GhosttySelectionGestureEvent m_tickEvent = nullptr;
+    SelectDrag m_selectDrag = SelectDrag::None;
+    QPointF m_selectPos;
+    // Ticks while a drag holds the pointer above or below the terminal.
+    QTimer m_autoscroll;
 };

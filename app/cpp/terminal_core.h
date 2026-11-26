@@ -56,6 +56,10 @@ public:
     // Null until the first snapshot decodes. After a reconnect the old screen
     // stays here until the new stream's snapshot replaces it.
     GhosttyTerminal terminal = nullptr;
+    // Rises each time `terminal` is replaced (and the old one freed), so state
+    // tied to one terminal, like a selection gesture, can tell it's stale even
+    // if the new terminal lands at the same address.
+    uint64_t terminalSerial = 0;
     bool childExited = false;
 
 private:

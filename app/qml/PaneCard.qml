@@ -198,6 +198,7 @@ Item {
         clip: true
         foreground: Style.t.text
         cursorColor: Style.t.brightForeground
+        selectionColor: Style.t.selection || Qt.alpha(Style.t.text, 0.25)
         active: card.focused
         interceptKeys: card.leaderActive
         opacity: card.fadeContent ? 1 - Math.max(0, Math.min(0.9, Prefs.inactivePaneFadeStrength)) : 1
