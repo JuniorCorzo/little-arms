@@ -2,21 +2,29 @@
 
 #include <QCoreApplication>
 #include <QMetaObject>
-#include <QPointer>
 #include <QProcess>
 #include <QQmlEngine>
 
+#include <atomic>
+
 namespace {
-QPointer<Notifier> g_notifier;
+// Read from the network thread, so atomic. The notifier lives as long as
+// the app.
+std::atomic<Notifier *> g_notifier{nullptr};
 }
 
-Notifier::Notifier(QObject *parent) : QObject(parent) {}
+Notifier::Notifier(QObject *parent) : QObject(parent)
+{
+    // However QML makes the singleton, terminals reach this one.
+    Notifier *none = nullptr;
+    g_notifier.compare_exchange_strong(none, this);
+}
 
 Notifier *Notifier::instance()
 {
-    if (!g_notifier)
-        g_notifier = new Notifier(QCoreApplication::instance());
-    return g_notifier;
+    if (!g_notifier.load())
+        new Notifier(QCoreApplication::instance());
+    return g_notifier.load();
 }
 
 Notifier *Notifier::create(QQmlEngine *, QJSEngine *)
@@ -51,7 +59,7 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
 void Notifier::terminalNotification(const QString &blockId, const QString &title, const QString &body)
 {
     // Created by QML on the GUI thread at startup; never create it here.
-    Notifier *n = g_notifier;
+    Notifier *n = g_notifier.load();
     if (!n)
         return;
     QMetaObject::invokeMethod(n, [n, blockId, title, body] { emit n->terminalNotified(blockId, title, body); },
