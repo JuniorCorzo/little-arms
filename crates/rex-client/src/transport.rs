@@ -90,6 +90,24 @@ impl Endpoint {
         }
     }
 
+    /// The address as `rex -S` takes it, which `parse` reads back.
+    pub fn address(&self) -> String {
+        match self {
+            Endpoint::Unix(p) => format!("unix://{}", p.display()),
+            Endpoint::Ssh { target, port, socket } => {
+                // An IPv6 host goes in brackets, after any user.
+                let (user, host) = match target.rsplit_once('@') {
+                    Some((u, h)) => (format!("{u}@"), h),
+                    None => (String::new(), target.as_str()),
+                };
+                let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+                let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+                format!("ssh://{user}{host}{port}{}", socket.as_deref().unwrap_or_default())
+            }
+            Endpoint::Web { base } => base.clone(),
+        }
+    }
+
     /// Open a WebSocket to `path` (such as `/api/control`) asking for
     /// `subprotocol`.
     pub(crate) async fn websocket(&self, path: &str, subprotocol: &'static str) -> Result<WebSocketStream<BoxIo>> {
@@ -318,6 +336,15 @@ mod tests {
         }]);
         assert_eq!(Endpoint::parse("studio:7297").unwrap().len(), 2);
         assert_eq!(Endpoint::parse("studio").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn addresses_round_trip() {
+        for a in ["unix:///tmp/x.sock", "ssh://me@box:2222/run/rex.sock", "ssh://box", "ssh://me@[::1]:22", "https://rex.tail1.ts.net"] {
+            let parsed = Endpoint::parse(a).unwrap();
+            assert_eq!(parsed[0].address(), a);
+            assert_eq!(Endpoint::parse(&parsed[0].address()).unwrap(), parsed);
+        }
     }
 
     #[test]

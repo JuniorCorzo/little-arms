@@ -82,6 +82,22 @@ Window {
         target: Workspace
         function onSessionIdChanged() { if (Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId; }
         function onPerformRequested(hostKey, json) { root.performFor(hostKey, json); }
+        // A Ctrl+clicked link, forwarded first when it was a remote host's
+        // localhost link.
+        function onLinkReady(hostKey, url, original, forwarded, error) {
+            if (error) {
+                linkNotice.failure("Couldn't open " + original + ": " + error);
+                return;
+            }
+            if (!Qt.openUrlExternally(url)) {
+                linkNotice.failure("Couldn't open " + url);
+                return;
+            }
+            if (forwarded) {
+                const host = Remote.host(hostKey);
+                linkNotice.forwarded(host ? host.label : "the host", original, url);
+            }
+        }
     }
     Connections {
         target: Remote
@@ -457,6 +473,14 @@ Window {
         color: Style.t.textSecondary
         font.family: Style.uiFont
         font.pixelSize: 15
+    }
+
+    LinkNotice {
+        id: linkNotice
+        anchors.horizontalCenter: panes.horizontalCenter
+        anchors.bottom: panes.bottom
+        anchors.bottomMargin: 14
+        z: 5
     }
 
     LeaderHint {

@@ -8,6 +8,7 @@
 //! remote host in the local server's host list; `hub` owns those connections,
 //! reconnects them when they drop, and merges what they publish.
 
+mod forward;
 mod hub;
 
 use std::collections::{HashMap, HashSet};
@@ -110,6 +111,19 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "probeHost"]
         fn probe_host(self: Pin<&mut Workspace>, id: &QString, address: &QString);
+        /// Ctrl+click on a link in a terminal. A localhost web link in a
+        /// remote host's terminal is forwarded to this computer first; the
+        /// result comes back as `linkReady`.
+        #[qinvokable]
+        #[cxx_name = "openLink"]
+        fn open_link(self: Pin<&mut Workspace>, block_id: &QString, url: &QString);
+        /// A link from `openLink` to open: `url` is where to go, through a
+        /// forward when `original` was a remote host's localhost link.
+        /// `forwarded` says a new forward started for it. With `error` set,
+        /// nothing should open.
+        #[qsignal]
+        #[cxx_name = "linkReady"]
+        fn link_ready(self: Pin<&mut Workspace>, host_key: QString, url: QString, original: QString, forwarded: bool, error: QString);
         /// Reconnect to a host now instead of waiting for the next retry.
         #[qinvokable]
         #[cxx_name = "retryHost"]
@@ -150,6 +164,8 @@ enum Command {
     RequestHost(String, String, String, Value),
     ProbeHost(String, String),
     RetryHost(String),
+    /// Open a link from a block's terminal.
+    OpenLink(String, String),
     /// The app is quitting; close every connection.
     Quit,
 }
@@ -259,6 +275,9 @@ impl qobject::Workspace {
     }
     pub fn retry_host(self: Pin<&mut Self>, host: &QString) {
         self.command(Command::RetryHost(host.to_string()));
+    }
+    pub fn open_link(self: Pin<&mut Self>, block_id: &QString, url: &QString) {
+        self.command(Command::OpenLink(block_id.to_string(), url.to_string()));
     }
 }
 
@@ -1003,6 +1022,7 @@ impl State {
             | Command::RequestHost(..)
             | Command::ProbeHost(..)
             | Command::RetryHost(..)
+            | Command::OpenLink(..)
             | Command::Quit => {}
             Command::Theme(theme) => {
                 self.theme = Some(theme.clone());

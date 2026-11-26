@@ -21,6 +21,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
 
+use super::forward::{Forwards, Link};
 use super::{order_from, qobject, Command, Dirty, HostInput, SharedOpened, State, SHELL};
 
 pub(super) const LOCAL: &str = "local";
@@ -180,6 +181,8 @@ enum HostMsg {
     HostList(Vec<Value>),
     /// A client_perform_requested event, for the UI to answer.
     Perform { key: String, request: Value },
+    /// A link from openLink, ready to open (or not, with `error`).
+    Link { key: String, url: String, original: String, forwarded: bool, error: String },
 }
 
 /// The hub's copy of what a listed host last published.
@@ -211,6 +214,8 @@ struct Slot {
     cache: Option<Cache>,
     /// The blocks the host's task opened streams for; see `Opened`.
     opened: SharedOpened,
+    /// Port forwards for the host's localhost links.
+    forwards: Forwards,
     generation: u64,
     /// The last show/hide token sent to this host.
     token: u64,
@@ -363,6 +368,7 @@ struct HostTask {
     hub: mpsc::UnboundedSender<HostMsg>,
     me: mpsc::UnboundedSender<HostInput>,
     opened: SharedOpened,
+    forwards: Forwards,
     state: Option<State>,
     theme: Option<Value>,
     /// The last show/hide token from the hub.
@@ -615,6 +621,7 @@ impl HostTask {
                     st.publish_view();
                 }
             }
+            HostCmd::Command(Command::OpenLink(block, url)) => self.open_link(&block, url),
             HostCmd::Command(cmd) => {
                 let Some(st) = self.state.as_mut() else { return };
                 let before = st.current.clone();
@@ -626,6 +633,46 @@ impl HostTask {
                 }
             }
         }
+    }
+
+    /// Open a link from one of this host's terminals. Answers with
+    /// HostMsg::Link once there's a URL to open.
+    fn open_link(&mut self, block: &str, url: String) {
+        let hub = self.hub.clone();
+        let key = self.key.clone();
+        let reply = move |to: String, original: String, forwarded: bool, error: String| {
+            let _ = hub.send(HostMsg::Link { key, url: to, original, forwarded, error });
+        };
+        // A bare localhost:3000 is a web address.
+        let url = if url.contains("://") || url.starts_with("mailto:") { url } else { format!("http://{url}") };
+        let link = Link::parse(&url);
+        let scheme = url.split_once(':').map(|(s, _)| s.to_ascii_lowercase()).unwrap_or_default();
+        if !matches!(scheme.as_str(), "http" | "https" | "file" | "mailto" | "ftp") {
+            reply(String::new(), url, false, format!("Little Arms doesn't open {scheme} links"));
+            return;
+        }
+        // A remote host's file is on that computer, not this one.
+        if scheme == "file" && !self.local {
+            reply(String::new(), url, false, "that file is on the other computer".into());
+            return;
+        }
+        let Some(link) = link.filter(|l| !self.local && l.is_local_web()) else {
+            reply(url.clone(), url, false, String::new());
+            return;
+        };
+        let Some(st) = self.state.as_ref() else {
+            reply(String::new(), url, false, "the host isn't connected".into());
+            return;
+        };
+        let server = st.endpoint.address();
+        let session = st.session_of(block);
+        let forwards = self.forwards.clone();
+        tokio::spawn(async move {
+            match forwards.open(&server, session.as_deref(), &url, &link).await {
+                Ok(opened) => reply(opened.url, url, opened.new, String::new()),
+                Err(e) => reply(String::new(), url, false, e),
+            }
+        });
     }
 
     /// Finish connecting, once the hub has listed us.
@@ -786,6 +833,7 @@ impl Hub {
         self.next_generation += 1;
         let wake = Arc::new(Notify::new());
         let opened = SharedOpened::default();
+        let forwards = Forwards::default();
         let (inbox, inbox_rx) = mpsc::unbounded_channel();
         let task = HostTask {
             key: key.clone(),
@@ -804,6 +852,7 @@ impl Hub {
             ready: false,
             switched: false,
             opened: opened.clone(),
+            forwards: forwards.clone(),
         };
         let task = tokio::spawn(task.run(inbox_rx)).abort_handle();
         self.slots.push(Slot {
@@ -823,6 +872,7 @@ impl Hub {
             inbox,
             task,
             opened,
+            forwards,
         });
         // Local first, then remote hosts by label.
         self.slots.sort_by_key(|s| (!s.local(), s.label.to_lowercase()));
@@ -941,8 +991,19 @@ impl Hub {
             Command::ProbeHost(id, address) => self.probe(id, address),
             Command::Quit => {
                 for slot in &self.slots {
+                    slot.forwards.close();
                     slot.send(HostCmd::Quit);
                 }
+            }
+            Command::OpenLink(block, url) => {
+                // The host whose terminal it is, not necessarily the shown one.
+                let host = self
+                    .slots
+                    .iter()
+                    .find(|s| s.listed() && s.cache.as_ref().is_some_and(|c| c.blocks.contains_key(&block)))
+                    .map(|s| s.key.clone())
+                    .unwrap_or_else(|| self.active.clone());
+                self.send(&host, HostCmd::Command(Command::OpenLink(block, url)));
             }
             Command::RetryHost(host) => {
                 if let Some(slot) = self.slot(&host) {
@@ -1139,6 +1200,11 @@ impl Hub {
                 let request = QString::from(&request.to_string());
                 let _ = self.qt.queue(move |ws| ws.perform_requested(key, request));
             }
+            HostMsg::Link { key, url, original, forwarded, error } => {
+                let (key, url, original, error) =
+                    (QString::from(&key), QString::from(&url), QString::from(&original), QString::from(&error));
+                let _ = self.qt.queue(move |ws| ws.link_ready(key, url, original, forwarded, error));
+            }
         }
     }
 
@@ -1333,6 +1399,7 @@ impl Hub {
         let Some(pos) = self.slots.iter().position(|s| s.key == key) else { return };
         // Dropping the slot stops its task, which stops its streams.
         let slot = self.slots.remove(pos);
+        slot.forwards.close();
         // Free the host's emulators: every block it opened a stream for and
         // every block it published, unless another host lists the same
         // blocks (the same server reached two ways). Marking it torn down

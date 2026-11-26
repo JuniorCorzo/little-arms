@@ -1,0 +1,411 @@
+//! Localhost links in a remote host's terminal. A program there serving on
+//! localhost:5173 is only reachable on that computer, so clicking its link
+//! forwards a port on this one to it with `rex forward open`, then opens the
+//! link through the forward, the way Rex for Mac does. Clicking the same
+//! target again reuses the forward. Forwards close when their host goes or
+//! the app quits.
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{oneshot, watch};
+
+/// How long `rex forward open` gets to connect and start listening; over
+/// ssh that can take a while.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The parts of a URL that forwarding needs.
+#[derive(Debug, PartialEq)]
+pub(super) struct Link {
+    scheme: String,
+    host: String,
+    port: u16,
+    /// Byte range of `host[:port]` in the URL, after any userinfo.
+    authority: std::ops::Range<usize>,
+}
+
+impl Link {
+    /// Parse `scheme://[userinfo@]host[:port][/...]`. None for anything else.
+    pub(super) fn parse(url: &str) -> Option<Link> {
+        let (scheme, rest) = url.split_once("://")?;
+        if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+            return None;
+        }
+        let start = scheme.len() + 3;
+        let end = rest.find(['/', '?', '#']).map_or(url.len(), |i| start + i);
+        let authority = &url[start..end];
+        // Userinfo can hold ':' and '@'; the host starts after the last '@'.
+        let host_start = authority.rfind('@').map_or(start, |i| start + i + 1);
+        let hostport = &url[host_start..end];
+        let (host, port) = if hostport.starts_with('[') {
+            let close = hostport.find(']')?;
+            let after = &hostport[close + 1..];
+            let port = match after.strip_prefix(':') {
+                Some(p) => Some(p),
+                None if after.is_empty() => None,
+                None => return None,
+            };
+            (&hostport[..=close], port)
+        } else {
+            match hostport.rsplit_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (hostport, None),
+            }
+        };
+        if host.is_empty() {
+            return None;
+        }
+        let scheme = scheme.to_ascii_lowercase();
+        let port = match port.filter(|p| !p.is_empty()) {
+            Some(p) => p.parse().ok().filter(|&p| p != 0)?,
+            None => match scheme.as_str() {
+                "http" | "ws" => 80,
+                "https" | "wss" => 443,
+                _ => return None,
+            },
+        };
+        Some(Link { scheme, host: host.to_ascii_lowercase(), port, authority: host_start..end })
+    }
+
+    /// A web link to this computer's own loopback (or every address, which
+    /// a server listening on 0.0.0.0 prints): only reachable from where it
+    /// was printed.
+    pub(super) fn is_local_web(&self) -> bool {
+        if !matches!(self.scheme.as_str(), "http" | "https") {
+            return false;
+        }
+        let host = self.host.as_str();
+        if host == "localhost" || host.ends_with(".localhost") {
+            return true;
+        }
+        if let Ok(v4) = host.parse::<Ipv4Addr>() {
+            return v4.is_loopback() || v4.is_unspecified();
+        }
+        if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            return v6.parse::<Ipv6Addr>().is_ok_and(|a| a.is_loopback() || a.is_unspecified());
+        }
+        false
+    }
+
+    /// The forward's target, as `host:port`. A server that listens on every
+    /// address is reached as localhost, so the 0.0.0.0 and localhost links
+    /// a dev server prints share one forward.
+    fn target(&self) -> String {
+        let host = match self.host.as_str() {
+            "0.0.0.0" => "localhost",
+            h if h.strip_prefix('[').and_then(|h| h.strip_suffix(']')).and_then(|a| a.parse::<Ipv6Addr>().ok())
+                == Some(Ipv6Addr::UNSPECIFIED) =>
+            {
+                "localhost"
+            }
+            h => h,
+        };
+        format!("{host}:{}", self.port)
+    }
+
+    /// `url` with its host and port swapped for `authority`.
+    fn rewrite(&self, url: &str, authority: &str) -> String {
+        format!("{}{authority}{}", &url[..self.authority.start], &url[self.authority.end..])
+    }
+}
+
+/// Where a forward stands.
+#[derive(Clone, Debug)]
+enum Phase {
+    Starting,
+    /// Listening at this `host:port` on this computer.
+    Listening(String),
+    Failed(String),
+}
+
+struct Entry {
+    id: u64,
+    phase: watch::Receiver<Phase>,
+    /// Dropping it stops the forward.
+    _stop: oneshot::Sender<()>,
+}
+
+#[derive(Default)]
+struct Inner {
+    by_target: HashMap<String, Entry>,
+    next: u64,
+    /// The host went or the app is quitting: start nothing more.
+    closed: bool,
+    /// Runs this instead of `rex`, for tests.
+    #[cfg(test)]
+    program: Option<std::path::PathBuf>,
+}
+
+/// One host's forwards, shared by its task (which opens them) and the hub
+/// (which closes them with the host).
+#[derive(Clone, Default)]
+pub(super) struct Forwards(Arc<Mutex<Inner>>);
+
+/// A link ready to open: `url` goes through the forward, which `new` says
+/// was just started.
+pub(super) struct Opened {
+    pub url: String,
+    pub new: bool,
+}
+
+impl Forwards {
+    /// Stop every forward and refuse new ones.
+    pub(super) fn close(&self) {
+        let mut inner = self.0.lock().unwrap();
+        inner.closed = true;
+        inner.by_target.clear();
+    }
+
+    /// Forward `link` (from `url`) through the server at `server`, keeping the
+    /// forward's block in `session`, and give back the URL to open.
+    pub(super) async fn open(&self, server: &str, session: Option<&str>, url: &str, link: &Link) -> Result<Opened, String> {
+        let target = link.target();
+        let (mut phase, new) = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.closed {
+                return Err("the host was removed".into());
+            }
+            match inner.by_target.get(&target) {
+                Some(entry) => (entry.phase.clone(), false),
+                None => {
+                    let id = inner.next;
+                    inner.next += 1;
+                    let target_url = link.rewrite(url, &target);
+                    #[cfg(test)]
+                    let child = spawn(inner.program.as_deref().unwrap_or("rex".as_ref()), server, session, &target_url)?;
+                    #[cfg(not(test))]
+                    let child = spawn("rex".as_ref(), server, session, &target_url)?;
+                    let (tx, rx) = watch::channel(Phase::Starting);
+                    let (stop, stopped) = oneshot::channel();
+                    inner.by_target.insert(target.clone(), Entry { id, phase: rx.clone(), _stop: stop });
+                    tokio::spawn(supervise(child, tx, stopped, Arc::downgrade(&self.0), target.clone(), id));
+                    (rx, true)
+                }
+            }
+        };
+        let phase = phase.wait_for(|p| !matches!(p, Phase::Starting)).await.map(|p| p.clone());
+        match phase {
+            Ok(Phase::Listening(authority)) => Ok(Opened { url: link.rewrite(url, &authority), new }),
+            Ok(Phase::Failed(error)) => Err(error),
+            // Closed while it started.
+            _ => Err("the forward closed".into()),
+        }
+    }
+}
+
+fn spawn(program: &std::path::Path, server: &str, session: Option<&str>, target_url: &str) -> Result<Child, String> {
+    let mut cmd = Command::new(program);
+    // Flags as one word each, so no value can read as another flag.
+    cmd.arg(format!("--server={server}"))
+        .arg("--autostart=false")
+        .arg("--color=never")
+        .args(["forward", "open", "--url-only"]);
+    if let Some(s) = session {
+        cmd.arg(format!("--session={s}"));
+    }
+    cmd.arg(target_url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // If the app dies without stopping it, the forward goes too.
+    // SAFETY: prctl is async-signal-safe and touches nothing but this process.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    cmd.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "forwarding needs the rex command, and it isn't installed".to_string(),
+        _ => format!("couldn't run rex: {e}"),
+    })
+}
+
+/// Wait for the forward to listen, then keep it until it ends or is stopped.
+async fn supervise(
+    mut child: Child,
+    phase: watch::Sender<Phase>,
+    mut stop: oneshot::Receiver<()>,
+    inner: std::sync::Weak<Mutex<Inner>>,
+    target: String,
+    id: u64,
+) {
+    let forget = || {
+        if let Some(inner) = inner.upgrade() {
+            let mut inner = inner.lock().unwrap();
+            if inner.by_target.get(&target).is_some_and(|e| e.id == id) {
+                inner.by_target.remove(&target);
+            }
+        }
+    };
+    let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
+    let mut stderr = child.stderr.take().expect("piped");
+    // It prints the URL to open, with the forward's host and port, once it
+    // listens.
+    let mut line = String::new();
+    let first = tokio::select! {
+        r = tokio::time::timeout(START_TIMEOUT, stdout.read_line(&mut line)) => r,
+        _ = &mut stop => {
+            terminate(&mut child).await;
+            return;
+        }
+    };
+    let listening = match first {
+        Ok(Ok(n)) if n > 0 => Link::parse(line.trim()).map(|l| line.trim()[l.authority].to_string()),
+        _ => None,
+    };
+    let Some(authority) = listening else {
+        let timed_out = first.is_err();
+        terminate(&mut child).await;
+        let mut err = String::new();
+        let _ = tokio::time::timeout(Duration::from_secs(1), stderr.read_to_string(&mut err)).await;
+        let err = err.trim().trim_start_matches("Error: ").trim();
+        let message = if !err.is_empty() {
+            err.to_string()
+        } else if timed_out {
+            "rex forward open didn't start in time".to_string()
+        } else {
+            "rex forward open stopped without forwarding".to_string()
+        };
+        forget();
+        let _ = phase.send(Phase::Failed(message));
+        return;
+    };
+    let _ = phase.send(Phase::Listening(authority));
+    // Keep its pipes drained so it never blocks writing.
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
+    });
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+    });
+    tokio::select! {
+        _ = child.wait() => {}
+        _ = &mut stop => terminate(&mut child).await,
+    }
+    forget();
+}
+
+/// SIGTERM first, so rex closes the forward's block on the server; then
+/// SIGKILL if it hangs.
+async fn terminate(child: &mut Child) {
+    // The child isn't reaped until `wait` returns, so its pid is still its own.
+    if let Some(pid) = child.id() {
+        // SAFETY: kill(2) on our own unreaped child.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_links() {
+        let l = Link::parse("http://localhost:5173/app?x=1#y").unwrap();
+        assert_eq!((l.host.as_str(), l.port, l.target()), ("localhost", 5173, "localhost:5173".into()));
+        assert_eq!(l.rewrite("http://localhost:5173/app?x=1#y", "localhost:40001"), "http://localhost:40001/app?x=1#y");
+        let l = Link::parse("https://me:p@ss@127.0.0.1").unwrap();
+        assert_eq!((l.port, l.target()), (443, "127.0.0.1:443".into()));
+        assert_eq!(l.rewrite("https://me:p@ss@127.0.0.1", "localhost:9"), "https://me:p@ss@localhost:9");
+        let l = Link::parse("http://[::1]:8080").unwrap();
+        assert_eq!((l.host.as_str(), l.port), ("[::1]", 8080));
+        assert_eq!(Link::parse("http://0.0.0.0:3000/").unwrap().target(), "localhost:3000");
+        assert_eq!(Link::parse("http://[::]:3000/").unwrap().target(), "localhost:3000");
+        assert_eq!(Link::parse("HTTP://LocalHost:1").unwrap().host, "localhost");
+        for bad in ["localhost:3000", "http://", "http://:80", "http://x:99999", "http://x:0", "http://[::1]x", "gopher://x"] {
+            assert!(Link::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// A stand-in for rex: it records its arguments and pid, then acts like
+    /// `forward open --url-only` would, or fails when the target says so.
+    fn fake_rex(dir: &std::path::Path) -> std::path::PathBuf {
+        let script = dir.join("rex");
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+for last; do :; done
+echo $$ >> {d}/pids
+printf '%s\n' "$@" > {d}/args
+case "$last" in
+  *:9/*) echo "Error: no such port" >&2; exit 3 ;;
+esac
+# Swap the target's host:port for where this "forward" listens.
+echo "$last" | sed -E 's#//[^/]+#//localhost:40001#'
+trap 'echo term >> {d}/terms; exit 0' TERM
+while :; do sleep 0.05; done
+"#,
+                d = dir.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[test]
+    fn forwards_once_per_target_and_closes() {
+        let dir = std::env::temp_dir().join(format!("la-forward-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = fake_rex(&dir);
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let forwards = Forwards::default();
+            forwards.0.lock().unwrap().program = Some(program);
+            let url = "http://0.0.0.0:5173/app?x=1";
+            let link = Link::parse(url).unwrap();
+            let first = forwards.open("ssh://box", Some("s1"), url, &link).await.unwrap();
+            assert_eq!((first.url.as_str(), first.new), ("http://localhost:40001/app?x=1", true));
+            let args = std::fs::read_to_string(dir.join("args")).unwrap();
+            assert_eq!(
+                args.lines().collect::<Vec<_>>(),
+                ["--server=ssh://box", "--autostart=false", "--color=never", "forward", "open", "--url-only",
+                 "--session=s1", "http://localhost:5173/app?x=1"]
+            );
+            // The same target again reuses the forward, with the new path,
+            // however the link names the server's own address.
+            let url2 = "http://localhost:5173/other";
+            let again = forwards.open("ssh://box", None, url2, &Link::parse(url2).unwrap()).await.unwrap();
+            assert_eq!((again.url.as_str(), again.new), ("http://localhost:40001/other", false));
+            assert_eq!(std::fs::read_to_string(dir.join("pids")).unwrap().lines().count(), 1);
+            // A failure comes back with rex's own message, and isn't kept.
+            let bad = "http://localhost:9/";
+            let err = forwards.open("ssh://box", None, bad, &Link::parse(bad).unwrap()).await.err().unwrap();
+            assert_eq!(err, "no such port");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!forwards.0.lock().unwrap().by_target.contains_key("localhost:9"));
+            // Closing stops the running forward with SIGTERM and refuses more.
+            forwards.close();
+            for _ in 0..100 {
+                if dir.join("terms").exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(std::fs::read_to_string(dir.join("terms")).unwrap().trim(), "term");
+            assert!(forwards.open("ssh://box", None, url, &link).await.is_err());
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn knows_local_web_links() {
+        for local in ["http://localhost:1", "https://app.localhost", "http://127.0.0.2:8", "http://0.0.0.0:1", "http://[::1]:1", "http://[::]:2"] {
+            assert!(Link::parse(local).unwrap().is_local_web(), "{local}");
+        }
+        for remote in ["http://example.com", "http://10.0.0.1:80", "ws://localhost:1", "http://[2001:db8::1]:1", "http://localhost.example.com"] {
+            assert!(!Link::parse(remote).unwrap().is_local_web(), "{remote}");
+        }
+    }
+}
