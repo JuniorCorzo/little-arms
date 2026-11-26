@@ -133,20 +133,35 @@ Window {
     // screen, with the window active) marks its current status seen, and a
     // newer update lights it again.
     property var seenActivity: ({})
-    function activityKey(e) { return e.blockId + "|" + e.state + "|" + e.updatedAt; }
+    // Each blocked or failed status on its own, not one per tab, so a newer
+    // status in a visible pane can't hide an older one in a hidden pane.
     readonly property var unseenAttention: {
         const seen = seenActivity;
-        return Activity.entries(sessions, blocks, false)
-            .filter(e => (e.state === "blocked" || e.state === "error") && !seen[activityKey(e)]);
+        const out = [];
+        for (const sess of sessions) {
+            for (const w of sess.windows || []) {
+                for (const id of w.block_ids || []) {
+                    const statuses = blocks[id] && blocks[id].statuses ? blocks[id].statuses : {};
+                    for (const sid in statuses) {
+                        const r = statuses[sid];
+                        if (!r || (r.state !== "blocked" && r.state !== "error")) continue;
+                        const key = id + "|" + sid + "|" + r.state + "|" + (r.updated_at || "");
+                        if (!seen[key])
+                            out.push({ key: key, sessionId: sess.session_id, windowId: w.window_id, blockId: id });
+                    }
+                }
+            }
+        }
+        return out;
     }
     function markSeen() {
         if (!root.active || !view) return;
         let changed = false;
         const next = Object.assign({}, seenActivity);
         for (const e of unseenAttention) {
-            // Its pane has to be showing: not zoomed past or minimized.
+            // Its own pane has to be showing: not zoomed past or minimized.
             if (e.sessionId === Workspace.sessionId && e.windowId === view.active_window_id && panes.hasBlock(e.blockId)) {
-                next[activityKey(e)] = true;
+                next[e.key] = true;
                 changed = true;
             }
         }

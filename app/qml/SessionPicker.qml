@@ -242,8 +242,9 @@ C.Popup {
                     anchors.right: parent.right
                     anchors.rightMargin: 9
                     anchors.verticalCenter: parent.verticalCenter
-                    text: arow.modelData.keys
-                    color: Style.t.textTertiary
+                    // Highlighted, Enter is what runs it.
+                    text: picker.current === arow.at ? "Enter" : arow.modelData.keys
+                    color: picker.current === arow.at ? Qt.alpha(Style.t.onAccent, 0.8) : Style.t.textTertiary
                     font.family: Style.uiFont
                     font.pixelSize: 11
                 }

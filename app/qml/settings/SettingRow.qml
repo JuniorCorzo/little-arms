@@ -23,7 +23,10 @@ Item {
     width: parent ? parent.width : 400
     // In a narrow Settings card the control goes under the text, so the
     // description (and any problem) keeps the row's full width.
-    readonly property bool stacked: slot.width > 1 && width - slot.width - 50 < 220
+    // The control's own width decides it, never the laid-out slot, which
+    // moves with this and would loop.
+    readonly property real controlWidth: control.item ? Math.max(control.item.implicitWidth, control.item.width) : 0
+    readonly property bool stacked: controlWidth > 0 && width - controlWidth - 50 < 220
     implicitHeight: stacked ? texts.implicitHeight + slot.height + 28 : Math.max(46, texts.implicitHeight + 20)
 
     Rectangle {
@@ -98,6 +101,7 @@ Item {
         height: childrenRect.height
 
         Loader {
+            id: control
             active: !!row.spec && !!row.spec.control
             enabled: !row.unavailable
             opacity: row.unavailable ? 0.45 : 1
