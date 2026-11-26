@@ -33,4 +33,8 @@ fn main() {
     if let Some(app) = app.as_mut() {
         app.exec();
     }
+
+    // The network thread feeds terminals and the notifier; stop it while
+    // they're still alive. The engine and app drop after this.
+    workspace::shutdown(std::time::Duration::from_secs(1));
 }
