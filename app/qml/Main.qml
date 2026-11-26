@@ -62,8 +62,7 @@ Window {
     Component.onCompleted: {
         Theme.setFollowOmarchy(Prefs.themeSource === "omarchy");
         Actions.preferGenerated = Prefs.prefersGeneratedTitles;
-        Workspace.start(Prefs.lastSessionId);
-        if (Prefs.clientLabel) Workspace.call("client.set_label", JSON.stringify({ label: Prefs.clientLabel }));
+        Workspace.start(Prefs.lastSessionId, Prefs.clientLabel || "");
         Workspace.setTerminalTheme(JSON.stringify(Style.t.terminalTheme));
     }
     Connections {

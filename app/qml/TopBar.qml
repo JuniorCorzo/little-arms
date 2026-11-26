@@ -121,6 +121,7 @@ Item {
             flickableDirection: Flickable.HorizontalFlick
             boundsBehavior: Flickable.StopAtBounds
             interactive: contentWidth > width
+            onContentWidthChanged: Qt.callLater(strip.revealActive)
             Row {
                 height: parent.height
                 Repeater {
@@ -270,7 +271,10 @@ Item {
             id: eye
             icon: "eye"
             active: activityPopover.opened
-            onClicked: activityPopover.opened ? activityPopover.close() : activityPopover.openUnder(eye)
+            // A press on the eye closes the open popover before the click
+            // lands; don't let that click open it again.
+            onClicked: activityPopover.opened ? activityPopover.close()
+                     : Date.now() - activityPopover.closedAt > 250 ? activityPopover.openUnder(eye) : undefined
             Rectangle {
                 visible: bar.attention.length > 0
                 width: 7; height: 7; radius: 3.5
@@ -291,6 +295,8 @@ Item {
 
     ActivityPopover {
         id: activityPopover
+        property real closedAt: 0
+        onClosed: closedAt = Date.now()
         sessions: bar.sessions
         blocks: bar.blocks
     }

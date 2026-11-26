@@ -31,13 +31,35 @@ C.Popup {
     property bool above: false
     property real room: 400
     y: above ? -height - 6 : (parent ? parent.height + 6 : 0)
-    function openUnder(anchor) {
-        parent = anchor;
-        x = 0;
+    // Where it fits, from the button's place in the window now; measured
+    // again whenever the window resizes while it's open.
+    function measure() {
+        const anchor = parent;
+        if (!anchor) return;
         const top = anchor.mapToItem(null, 0, 0).y;
         const winH = anchor.Window.height || 800;
         above = top > winH / 2;
         room = Math.max(140, (above ? top : winH - top - anchor.height) - 22);
+    }
+    property Connections resizes: Connections {
+        target: picker.parent && picker.parent.Window.window ? picker.parent.Window.window : null
+        enabled: picker.opened
+        function onHeightChanged() { Qt.callLater(picker.measure); }
+        function onWidthChanged() { Qt.callLater(picker.measure); }
+    }
+    // Same toggle guard as Activity: the press that closes it is followed
+    // by a click on the button, which mustn't reopen it.
+    property real closedAt: 0
+    // A Connections, not onClosed, which Main sets on this popup itself.
+    property Connections closeTracker: Connections {
+        target: picker
+        function onClosed() { picker.closedAt = Date.now(); }
+    }
+    function openUnder(anchor) {
+        if (Date.now() - closedAt < 250 && anchor === parent) return;
+        parent = anchor;
+        x = 0;
+        measure();
         field.text = "";
         current = Math.max(0, sessions.findIndex(s => s.session_id === currentSessionId));
         open();

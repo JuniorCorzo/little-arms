@@ -22,13 +22,26 @@ C.Popup {
     property bool above: false
     property real room: 460
     y: above ? -height - 6 : (parent ? parent.height + 6 : 0)
-    function openUnder(anchor) {
-        parent = anchor;
-        x = Math.min(0, anchor.width - width);
+    // Where it fits, from the button's place in the window now; measured
+    // again whenever the window resizes while it's open.
+    function measure() {
+        const anchor = parent;
+        if (!anchor) return;
         const top = anchor.mapToItem(null, 0, 0).y;
         const winH = anchor.Window.height || 800;
         above = top > winH / 2;
         room = Math.max(140, (above ? top : winH - top - anchor.height) - 22);
+    }
+    property Connections resizes: Connections {
+        target: pop.parent && pop.parent.Window.window ? pop.parent.Window.window : null
+        enabled: pop.opened
+        function onHeightChanged() { Qt.callLater(pop.measure); }
+        function onWidthChanged() { Qt.callLater(pop.measure); }
+    }
+    function openUnder(anchor) {
+        parent = anchor;
+        x = Math.min(0, anchor.width - width);
+        measure();
         open();
     }
 
