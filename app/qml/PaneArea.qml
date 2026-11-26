@@ -218,6 +218,17 @@ Item {
         }
     }
 
+    // Drop the drag without moving anything, as if it never started.
+    function cancelDrag(card) {
+        if (dragBlockId !== card.blockId) return;
+        const wasDragging = dragging;
+        dragging = false;
+        dragBlockId = "";
+        drop = null;
+        if (card.floatingPane) card.settle();
+        if (wasDragging) area.paneDragEnded();
+    }
+
     ListModel { id: panes }
 
     Repeater {
@@ -298,6 +309,8 @@ Item {
             onHeaderPressed: p => { dx0 = dx; dy0 = dy; area.beginDrag(pane, p); }
             onHeaderDragged: p => area.moveDrag(pane, p)
             onHeaderReleased: p => area.endDrag(pane, p)
+            onHeaderCanceled: area.cancelDrag(pane)
+            onResizeCanceled: { resizing = false; settle(); }
             onResizeDragged: (edges, ddx, ddy) => {
                 resizing = true;
                 if (edges & 1) { dx += ddx; dw -= ddx; }

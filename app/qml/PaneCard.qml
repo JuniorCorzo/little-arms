@@ -28,8 +28,11 @@ Item {
     signal headerPressed(point p)
     signal headerDragged(point p)
     signal headerReleased(point p)
+    // The drag ended without a drop: an overlay opened and took the pointer.
+    signal headerCanceled()
     signal resizeDragged(int edges, real dx, real dy)
     signal resizeReleased()
+    signal resizeCanceled()
 
     readonly property string fadeMode: Prefs.fadeInactivePanes || "surface"
     // With Fade Panes for Inactive Windows on, every pane fades while another
@@ -87,6 +90,7 @@ Item {
             }
             onPositionChanged: mouse => card.headerDragged(mapToItem(card.parent, mouse.x, mouse.y))
             onReleased: mouse => card.headerReleased(mapToItem(card.parent, mouse.x, mouse.y))
+            onCanceled: card.headerCanceled()
             onDoubleClicked: if (!card.floatingPane || card.canDock) card.act(card.floatingPane ? "pane.float" : "pane.zoom")
         }
 
@@ -255,6 +259,7 @@ Item {
             last = p;
         }
         onReleased: card.resizeReleased()
+        onCanceled: card.resizeCanceled()
     }
     Item {
         anchors.fill: parent
