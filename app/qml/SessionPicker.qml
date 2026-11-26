@@ -11,6 +11,17 @@ C.Popup {
     property var sessions: []
     property string currentSessionId: ""
     property int current: 0
+    // What the selection is, by session id or action, so the highlight stays
+    // on the same thing when another client adds or removes sessions.
+    property string currentKey: ""
+    function keyAt(i) { return i < shown.length ? shown[i].session_id : i === shown.length ? "::new" : "::host"; }
+    onCurrentChanged: currentKey = keyAt(current)
+    onShownChanged: {
+        const i = currentKey === "::new" ? shown.length : currentKey === "::host" ? shown.length + 1
+                : shown.findIndex(s => s.session_id === currentKey);
+        current = i >= 0 ? i : Math.min(current, rowCount - 1);
+        currentKey = keyAt(current);
+    }
 
     padding: 6
     width: 220
@@ -49,7 +60,8 @@ C.Popup {
         function onWidthChanged() { Qt.callLater(picker.measure); }
     }
     function openUnder(anchor) {
-        if (opened && parent === anchor) { close(); return; }
+        // `visible` is already true while it animates open, unlike `opened`.
+        if (visible && parent === anchor) { close(); return; }
         parent = anchor;
         x = 0;
         measure();

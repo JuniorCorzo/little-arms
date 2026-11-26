@@ -9,7 +9,8 @@ C.Popup {
     property var sessions: []
     property var blocks: ({})
 
-    width: 340
+    // Narrower than its usual 340 when the window is.
+    width: Math.min(340, Math.max(220, (parent && parent.Window.width ? parent.Window.width : 400) - 16))
     padding: 6
     modal: false
     focus: true
@@ -23,6 +24,7 @@ C.Popup {
     property bool above: false
     property real room: 460
     y: above ? -height - 6 : (parent ? parent.height + 6 : 0)
+    x: parent ? Math.min(0, parent.width - width) : 0
     // Where it fits, from the button's place in the window now; measured
     // again whenever the window resizes while it's open.
     function measure() {
@@ -41,7 +43,6 @@ C.Popup {
     }
     function openUnder(anchor) {
         parent = anchor;
-        x = Math.min(0, anchor.width - width);
         measure();
         open();
     }

@@ -274,7 +274,8 @@ Item {
             id: eye
             icon: "eye"
             active: activityPopover.opened
-            onClicked: activityPopover.opened ? activityPopover.close() : activityPopover.openUnder(eye)
+            // `visible`, not `opened`: it's true while the popover animates in.
+            onClicked: activityPopover.visible ? activityPopover.close() : activityPopover.openUnder(eye)
             Rectangle {
                 visible: bar.attention.length > 0
                 width: 7; height: 7; radius: 3.5
@@ -289,7 +290,7 @@ Item {
     }
 
     function toggleActivity() {
-        if (activityPopover.opened) activityPopover.close();
+        if (activityPopover.visible) activityPopover.close();
         else activityPopover.openUnder(eye);
     }
 

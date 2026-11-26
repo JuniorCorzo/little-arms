@@ -149,7 +149,7 @@ Item {
             radius: Style.r(7)
             color: Style.t.field
             border.width: 1
-            border.color: input.activeFocus ? Qt.alpha(Style.t.accent, 0.8) : Style.t.popoverBorder
+            border.color: input.tooLong ? Style.t.palette[1] : input.activeFocus ? Qt.alpha(Style.t.accent, 0.8) : Style.t.popoverBorder
             TextInput {
                 id: input
                 anchors.fill: parent
@@ -164,13 +164,27 @@ Item {
                 font.pixelSize: 12
                 clip: true
                 maximumLength: row.spec.maxLength || 256
-                onEditingFinished: if (text !== row.value) row.set(text)
+                // Rex counts a label's UTF-8 bytes, not characters, so "é" uses
+                // two. Too long a value isn't saved; the field says why.
+                readonly property int bytes: encodeURIComponent(text.trim()).replace(/%[0-9A-F]{2}/g, "x").length
+                readonly property bool tooLong: !!row.spec.maxBytes && bytes > row.spec.maxBytes
+                onEditingFinished: if (!tooLong && text !== row.value) row.set(text)
                 Text {
                     visible: !input.text && !input.activeFocus
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.spec.placeholder || ""
                     color: Style.t.textPlaceholder
                     font: input.font
+                }
+                Text {
+                    visible: input.tooLong
+                    anchors.top: parent.bottom
+                    anchors.topMargin: 6
+                    anchors.right: parent.right
+                    text: "Too long: " + input.bytes + " of " + row.spec.maxBytes + " bytes"
+                    color: Style.t.palette[1]
+                    font.family: Style.uiFont
+                    font.pixelSize: 11
                 }
             }
         }
