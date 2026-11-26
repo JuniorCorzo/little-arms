@@ -26,6 +26,9 @@ class TerminalCore
 {
 public:
     static std::shared_ptr<TerminalCore> get(const QString &blockId);
+    // Like get, but never creates one, so a stream that outlives its block
+    // can't bring the block back.
+    static std::shared_ptr<TerminalCore> find(const QString &blockId);
     static void drop(const QString &blockId);
 
     ~TerminalCore();
@@ -67,3 +70,6 @@ private:
 void la_terminal_begin(rust::Str blockId, uint64_t nonce);
 void la_terminal_feed(rust::Str blockId, rust::Slice<const uint8_t> bytes);
 void la_terminal_ended(rust::Str blockId);
+// The block is gone: forget its emulator. Panes still showing it keep their
+// own reference until they go too.
+void la_terminal_release(rust::Str blockId);

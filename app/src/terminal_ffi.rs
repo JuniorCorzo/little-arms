@@ -8,7 +8,10 @@ pub mod ffi {
         fn la_terminal_begin(block_id: &str, nonce: u64);
         fn la_terminal_feed(block_id: &str, bytes: &[u8]);
         fn la_terminal_ended(block_id: &str);
+        fn la_terminal_release(block_id: &str);
     }
 }
 
-pub use ffi::{la_terminal_begin as begin, la_terminal_ended as ended, la_terminal_feed as feed};
+pub use ffi::{
+    la_terminal_begin as begin, la_terminal_ended as ended, la_terminal_feed as feed, la_terminal_release as release,
+};

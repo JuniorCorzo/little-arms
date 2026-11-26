@@ -1,42 +1,96 @@
 //! The connections behind the workspace: the local server plus each remote
-//! host in the local server's host list. Every host gets a supervisor task
-//! that connects, bootstraps and forwards events, and reconnects with backoff
-//! when the connection drops, such as when the server restarts. The hub keeps
-//! each host's last state on screen while it's away and merges every host's
-//! sessions for QML.
+//! host in the local server's host list.
+//!
+//! Every host runs in its own task, which owns that host's `State`: it
+//! connects, bootstraps, applies events, runs the commands the hub routes to
+//! it, and reconnects with backoff when the connection drops, such as when the
+//! server restarts. A host that stops answering only stalls its own task.
+//!
+//! The hub never waits on a server. It routes commands to host tasks, keeps a
+//! copy of what each host last published (so a host's last state stays on
+//! screen while it's away), and merges every host's sessions for QML.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cxx_qt::CxxQtThread;
 use cxx_qt_lib::QString;
 use rex_client::{ClientInfo, Control, Endpoint, Event};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
 
-use super::{order_from, qobject, Command, Dirty, State, SHELL};
+use super::{order_from, qobject, Command, Dirty, HostInput, State, SHELL};
+use crate::terminal_ffi;
 
 pub(super) const LOCAL: &str = "local";
 
-fn client_info() -> ClientInfo {
+/// The client label from Settings, shared with every host task so each
+/// hello (reconnects included) carries it.
+type Label = Arc<Mutex<Option<String>>>;
+
+fn client_info(label: &Label) -> ClientInfo {
     ClientInfo {
         kind: "app".into(),
         platform: "linux".into(),
         name: "Little Arms".into(),
         version: env!("CARGO_PKG_VERSION").into(),
-        label: None,
+        label: label.lock().unwrap().clone(),
     }
 }
 
-/// What a supervisor tells the hub. `generation` drops messages from a
-/// supervisor the hub has since replaced.
+/// What the hub tells a host task.
+pub(super) enum HostCmd {
+    /// The host is listed: finish setting up and publish.
+    Activate,
+    /// The host is this computer or a duplicate: drop its sessions.
+    Park,
+    /// Show this session. `token` orders shows and hides; updates carry the
+    /// last one the task saw, so the hub can tell stale ones apart.
+    Show { token: u64, session: String },
+    /// Another host is shown now.
+    Hide { token: u64 },
+    NewSession { token: u64, label: Option<String> },
+    Command(Command),
+    Theme(Value),
+}
+
+/// What changed on a host since its last update. `None` fields didn't.
+struct Update {
+    token: u64,
+    current: String,
+    attached: HashSet<String>,
+    /// The first update after Activate.
+    ready: bool,
+    /// The task switched sessions by itself (session.new, a closed session).
+    switched: bool,
+    view: Option<String>,
+    blocks: Option<Map<String, Value>>,
+    sessions: Option<(Vec<String>, Vec<Value>)>,
+}
+
+/// What host tasks (and helper tasks) tell the hub. `generation` drops
+/// messages from a task the hub has since replaced.
 enum HostMsg {
-    Ready { key: String, generation: u64, control: Control, endpoint: Endpoint, boot: Value, status: Value },
-    Event { key: String, generation: u64, event: Event },
+    Ready { key: String, generation: u64, control: Control, endpoint: Endpoint, status: Value },
+    Update { key: String, generation: u64, update: Box<Update> },
     Lost { key: String, generation: u64, error: String },
     Failed { key: String, generation: u64, error: String },
+    Tailscale { key: String, generation: u64, status: Value },
+    HostsChanged,
+    HostList(Vec<Value>),
+}
+
+/// The hub's copy of what a listed host last published.
+#[derive(Default)]
+struct Cache {
+    current: String,
+    attached: HashSet<String>,
+    view: String,
+    blocks: Map<String, Value>,
+    order: Vec<String>,
+    sessions: Vec<Value>,
 }
 
 /// A host's connection, whether or not it's up right now.
@@ -52,10 +106,15 @@ struct Slot {
     phase: &'static str,
     error: String,
     status: Value,
-    state: Option<State>,
+    endpoint: Option<Endpoint>,
+    control: Option<Control>,
+    cache: Option<Cache>,
     generation: u64,
+    /// The last show/hide token sent to this host.
+    token: u64,
     wake: Arc<Notify>,
-    task: Option<AbortHandle>,
+    inbox: mpsc::UnboundedSender<HostInput>,
+    task: AbortHandle,
 }
 
 impl Slot {
@@ -63,15 +122,16 @@ impl Slot {
         self.key == LOCAL
     }
     fn listed(&self) -> bool {
-        self.state.is_some() && self.phase != "this_computer" && self.phase != "duplicate"
+        self.cache.is_some() && self.phase != "this_computer" && self.phase != "duplicate"
+    }
+    fn send(&self, cmd: HostCmd) {
+        let _ = self.inbox.send(HostInput::Hub(cmd));
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.task.abort();
     }
 }
 
@@ -84,7 +144,10 @@ struct Hub {
     active: String,
     preferred: String,
     theme: Option<Value>,
+    label: Label,
     next_generation: u64,
+    next_token: u64,
+    dirty: Dirty,
     published_status: String,
     /// Set once the user picks a session, so a slow host can't steal the view.
     user_switched: bool,
@@ -104,32 +167,36 @@ pub(super) async fn run(
         active: LOCAL.into(),
         preferred,
         theme: None,
+        label: Label::default(),
         next_generation: 1,
+        next_token: 1,
+        dirty: Dirty::default(),
         published_status: String::new(),
         user_switched: false,
     };
     hub.add_slot(LOCAL.into(), Value::Null, host, Vec::new());
     hub.publish_all();
 
+    // Nothing in here waits on a server; host tasks do that.
     loop {
         tokio::select! {
             cmd = commands.recv() => {
                 let Some(cmd) = cmd else { break };
-                if let Err(e) = hub.command(cmd).await {
-                    eprintln!("little-arms: {e}");
-                }
+                hub.command(cmd);
             }
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
-                hub.host_msg(msg).await;
+                hub.host_msg(msg);
             }
         }
         hub.publish_dirty();
     }
 }
 
+type Connected = (Control, Endpoint, mpsc::UnboundedReceiver<Event>, Value, Value);
+
 /// Connect to the first endpoint that answers and attach to every session.
-async fn connect(local: bool, endpoints: &[String]) -> rex_client::Result<(Control, Endpoint, mpsc::UnboundedReceiver<Event>, Value, Value)> {
+async fn connect(local: bool, endpoints: &[String], info: ClientInfo) -> rex_client::Result<Connected> {
     let candidates: Vec<Endpoint> = if local {
         vec![Endpoint::Unix(rex_client::ensure_local_server().await?)]
     } else {
@@ -145,7 +212,7 @@ async fn connect(local: bool, endpoints: &[String]) -> rex_client::Result<(Contr
     let mut last = rex_client::Error::Protocol("no addresses".into());
     for endpoint in candidates {
         let attempt = async {
-            let (control, _welcome, events) = Control::connect(&endpoint, client_info()).await?;
+            let (control, _welcome, events) = Control::connect(&endpoint, info.clone()).await?;
             let listed = control.call("session.list", json!({})).await?;
             let ids: Vec<Value> = listed["sessions"]
                 .as_array()
@@ -172,53 +239,279 @@ async fn connect(local: bool, endpoints: &[String]) -> rex_client::Result<(Contr
     Err(last)
 }
 
-fn supervise(
-    tx: mpsc::UnboundedSender<HostMsg>,
+/// One host's task: its connection and its sessions.
+struct HostTask {
     key: String,
     generation: u64,
+    local: bool,
     endpoints: Vec<String>,
     wake: Arc<Notify>,
-) -> AbortHandle {
-    let local = key == LOCAL;
-    tokio::spawn(async move {
+    label: Label,
+    hub: mpsc::UnboundedSender<HostMsg>,
+    me: mpsc::UnboundedSender<HostInput>,
+    state: Option<State>,
+    theme: Option<Value>,
+    /// The last show/hide token from the hub.
+    token: u64,
+    /// Whether the hub has listed this connection (Some(true)), parked it
+    /// (Some(false)), or not decided yet.
+    decided: Option<bool>,
+    ready: bool,
+    switched: bool,
+}
+
+impl HostTask {
+    async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<HostInput>) {
         let mut delay = Duration::from_millis(400);
+        let endpoints = self.endpoints.clone();
+        let wake = self.wake.clone();
         loop {
-            match connect(local, &endpoints).await {
+            // Keep taking commands while connecting, so a slow host still
+            // follows show/hide and theme changes.
+            let connecting = connect(self.local, &endpoints, client_info(&self.label));
+            tokio::pin!(connecting);
+            let result = loop {
+                tokio::select! {
+                    r = &mut connecting => break r,
+                    input = inbox.recv() => {
+                        let Some(input) = input else { return };
+                        self.input(input).await;
+                        self.flush();
+                    }
+                }
+            };
+
+            match result {
                 Ok((control, endpoint, mut events, boot, status)) => {
                     delay = Duration::from_millis(400);
-                    let ready = HostMsg::Ready { key: key.clone(), generation, control, endpoint, boot, status };
-                    if tx.send(ready).is_err() {
-                        return;
-                    }
-                    while let Some(event) = events.recv().await {
-                        if tx.send(HostMsg::Event { key: key.clone(), generation, event }).is_err() {
-                            return;
+                    self.decided = None;
+                    match self.state.as_mut() {
+                        Some(st) => st.rebind(control.clone(), endpoint.clone(), &boot),
+                        None => {
+                            let mut st = State::new(control.clone(), endpoint.clone(), self.local, self.me.clone());
+                            st.rebind(control.clone(), endpoint.clone(), &boot);
+                            self.state = Some(st);
                         }
                     }
-                    let lost = HostMsg::Lost { key: key.clone(), generation, error: "connection closed".into() };
-                    if tx.send(lost).is_err() {
+                    if let Some(st) = self.state.as_mut() {
+                        st.theme = self.theme.clone().or(st.theme.take());
+                    }
+                    let ready = HostMsg::Ready { key: self.key.clone(), generation: self.generation, control, endpoint, status };
+                    if self.hub.send(ready).is_err() {
+                        return;
+                    }
+                    // Events that arrive before the hub lists or parks us.
+                    let mut held = Vec::new();
+                    loop {
+                        tokio::select! {
+                            event = events.recv() => {
+                                let Some(event) = event else { break };
+                                match self.decided {
+                                    None => held.push(event),
+                                    Some(_) => self.event(event).await,
+                                }
+                            }
+                            input = inbox.recv() => {
+                                let Some(input) = input else { return };
+                                let undecided = self.decided.is_none();
+                                self.input(input).await;
+                                if undecided && self.decided.is_some() {
+                                    for event in std::mem::take(&mut held) {
+                                        self.event(event).await;
+                                    }
+                                }
+                            }
+                        }
+                        self.flush();
+                    }
+                    let lost = HostMsg::Lost { key: self.key.clone(), generation: self.generation, error: "connection closed".into() };
+                    if self.hub.send(lost).is_err() {
                         return;
                     }
                 }
                 Err(e) => {
-                    let failed = HostMsg::Failed { key: key.clone(), generation, error: e.to_string() };
-                    if tx.send(failed).is_err() {
+                    let failed = HostMsg::Failed { key: self.key.clone(), generation: self.generation, error: e.to_string() };
+                    if self.hub.send(failed).is_err() {
                         return;
                     }
                 }
             }
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                _ = wake.notified() => {}
+
+            let sleep = tokio::time::sleep(delay);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    _ = &mut sleep => break,
+                    _ = wake.notified() => break,
+                    input = inbox.recv() => {
+                        let Some(input) = input else { return };
+                        self.input(input).await;
+                        self.flush();
+                    }
+                }
             }
             delay = (delay * 2).min(Duration::from_secs(10));
         }
-    })
-    .abort_handle()
+    }
+
+    async fn event(&mut self, event: Event) {
+        match event.kind.as_str() {
+            "hosts_changed" if self.local => {
+                let _ = self.hub.send(HostMsg::HostsChanged);
+            }
+            "tailscale_status_changed" => {
+                let status = event.payload.get("tailscale").cloned().unwrap_or(event.payload.clone());
+                let _ = self.hub.send(HostMsg::Tailscale { key: self.key.clone(), generation: self.generation, status });
+            }
+            _ => {
+                if self.decided != Some(true) {
+                    return;
+                }
+                if let Some(st) = self.state.as_mut() {
+                    let before = st.current.clone();
+                    st.handle_event(event).await;
+                    if st.current != before && !st.current.is_empty() {
+                        self.switched = true;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn input(&mut self, input: HostInput) {
+        match input {
+            HostInput::StreamEnded { block, connection, stream, healthy } => {
+                if let Some(st) = self.state.as_mut() {
+                    st.stream_ended(block, connection, stream, healthy);
+                }
+            }
+            HostInput::RetryStream { block, connection } => {
+                if let Some(st) = self.state.as_mut() {
+                    st.retry_stream(block, connection);
+                }
+            }
+            HostInput::Hub(cmd) => self.hub_cmd(cmd).await,
+        }
+    }
+
+    async fn hub_cmd(&mut self, cmd: HostCmd) {
+        match cmd {
+            HostCmd::Activate => {
+                self.decided = Some(true);
+                self.activate().await;
+            }
+            HostCmd::Park => {
+                // Its sessions are another host's; don't free their emulators.
+                self.decided = Some(false);
+                self.state = None;
+            }
+            HostCmd::Theme(theme) => {
+                self.theme = Some(theme.clone());
+                if let Some(st) = self.state.as_mut() {
+                    let _ = st.handle_command(Command::Theme(theme)).await;
+                }
+            }
+            HostCmd::Show { token, session } => {
+                self.token = token;
+                if let Some(st) = self.state.as_mut() {
+                    if st.current != session {
+                        if let Err(e) = st.switch_to(&session).await {
+                            eprintln!("little-arms: {e}");
+                        }
+                    } else {
+                        st.show_current().await;
+                    }
+                    st.publish_view();
+                }
+            }
+            HostCmd::Hide { token } => {
+                self.token = token;
+                if let Some(st) = self.state.as_mut() {
+                    st.current.clear();
+                    st.publish_view();
+                }
+            }
+            HostCmd::NewSession { token, label } => {
+                self.token = token;
+                if let Some(st) = self.state.as_mut() {
+                    if let Err(e) = st.new_session(label.as_deref()).await {
+                        eprintln!("little-arms: {e}");
+                    }
+                    st.publish_view();
+                }
+            }
+            HostCmd::Command(cmd) => {
+                let Some(st) = self.state.as_mut() else { return };
+                let before = st.current.clone();
+                if let Err(e) = st.handle_command(cmd).await {
+                    eprintln!("little-arms: {e}");
+                }
+                if st.current != before && !st.current.is_empty() {
+                    self.switched = true;
+                }
+            }
+        }
+    }
+
+    /// Finish connecting, once the hub has listed us.
+    async fn activate(&mut self) {
+        let Some(st) = self.state.as_mut() else { return };
+        if self.local && st.order.is_empty() {
+            // A fresh server: make a first session with one shell.
+            let created = st
+                .control
+                .call("session.create", json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}))
+                .await;
+            if let Ok(created) = created
+                && let Some(id) = created["session_id"].as_str()
+            {
+                let _ = st.attach(id).await;
+            }
+            st.refresh_order().await;
+        }
+        let current = st.current.clone();
+        if !current.is_empty() && st.views.contains_key(&current) {
+            // Shown before the connection dropped: pick up where we were.
+            st.show_current().await;
+            st.resync_sizes().await;
+        } else {
+            st.current.clear();
+            for (id, _) in st.order.clone() {
+                st.lookup_titles(&id).await;
+            }
+        }
+        st.dirty = Dirty { view: true, blocks: true, sessions: true };
+        self.ready = true;
+    }
+
+    /// Send the hub whatever changed.
+    fn flush(&mut self) {
+        let Some(st) = self.state.as_mut() else { return };
+        if self.decided != Some(true) {
+            return;
+        }
+        let dirty = std::mem::take(&mut st.dirty);
+        if !(dirty.view || dirty.blocks || dirty.sessions || self.ready || self.switched) {
+            return;
+        }
+        let update = Update {
+            token: self.token,
+            current: st.current.clone(),
+            attached: st.views.keys().cloned().collect(),
+            ready: std::mem::take(&mut self.ready),
+            switched: std::mem::take(&mut self.switched),
+            view: dirty.view.then(|| st.view().to_string()),
+            blocks: dirty.blocks.then(|| st.blocks.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+            sessions: dirty
+                .sessions
+                .then(|| (st.order.iter().map(|(id, _)| id.clone()).collect(), st.session_values())),
+        };
+        let _ = self.hub.send(HostMsg::Update { key: self.key.clone(), generation: self.generation, update: Box::new(update) });
+    }
 }
 
 impl State {
-    fn new(control: Control, endpoint: Endpoint, local: bool) -> State {
+    fn new(control: Control, endpoint: Endpoint, local: bool, inbox: mpsc::UnboundedSender<HostInput>) -> State {
         State {
             control,
             endpoint,
@@ -228,10 +521,15 @@ impl State {
             order: Vec::new(),
             views: HashMap::new(),
             blocks: HashMap::new(),
-            streams: HashSet::new(),
-            owned: HashSet::new(),
+            streams: HashMap::new(),
+            retries: HashMap::new(),
+            next_stream: 1,
+            connection: 0,
+            owned: HashMap::new(),
             sizes: HashMap::new(),
             theme: None,
+            known: HashSet::new(),
+            inbox,
         }
     }
 
@@ -240,7 +538,9 @@ impl State {
     fn rebind(&mut self, control: Control, endpoint: Endpoint, boot: &Value) {
         self.control = control;
         self.endpoint = endpoint;
+        self.connection += 1;
         self.streams.clear();
+        self.retries.clear();
         self.owned.clear();
         // Titles and programs may have changed while we were away (a server
         // restart resumes programs), so look them up again.
@@ -252,6 +552,8 @@ impl State {
             }
         }
         self.order = order_from(&boot["attach_all"]["sessions"]);
+        // Blocks closed while we were away.
+        self.prune();
         self.dirty = Dirty { view: true, blocks: true, sessions: true };
     }
 
@@ -277,7 +579,24 @@ impl Hub {
         let generation = self.next_generation;
         self.next_generation += 1;
         let wake = Arc::new(Notify::new());
-        let task = supervise(self.tx.clone(), key.clone(), generation, endpoints.clone(), wake.clone());
+        let (inbox, inbox_rx) = mpsc::unbounded_channel();
+        let task = HostTask {
+            key: key.clone(),
+            generation,
+            local: key == LOCAL,
+            endpoints: endpoints.clone(),
+            wake: wake.clone(),
+            label: self.label.clone(),
+            hub: self.tx.clone(),
+            me: inbox.clone(),
+            state: None,
+            theme: self.theme.clone(),
+            token: 0,
+            decided: None,
+            ready: false,
+            switched: false,
+        };
+        let task = tokio::spawn(task.run(inbox_rx)).abort_handle();
         self.slots.push(Slot {
             key,
             record,
@@ -286,10 +605,14 @@ impl Hub {
             phase: "connecting",
             error: String::new(),
             status: Value::Null,
-            state: None,
+            endpoint: None,
+            control: None,
+            cache: None,
             generation,
+            token: 0,
             wake,
-            task: Some(task),
+            inbox,
+            task,
         });
         // Local first, then remote hosts by label.
         self.slots.sort_by_key(|s| (!s.local(), s.label.to_lowercase()));
@@ -301,28 +624,34 @@ impl Hub {
     fn slot_mut(&mut self, key: &str) -> Option<&mut Slot> {
         self.slots.iter_mut().find(|s| s.key == key)
     }
-    fn state_mut(&mut self, key: &str) -> Option<&mut State> {
-        self.slot_mut(key).and_then(|s| s.state.as_mut())
-    }
-    fn active_state(&mut self) -> Option<&mut State> {
-        let key = self.active.clone();
-        self.state_mut(&key)
+
+    /// Hand a command to a host's task.
+    fn send(&self, host: &str, cmd: HostCmd) {
+        if let Some(slot) = self.slot(host) {
+            slot.send(cmd);
+        }
     }
 
     /// The host that holds a session.
     fn host_of_session(&self, session: &str) -> Option<String> {
         self.slots
             .iter()
-            .find(|s| s.listed() && s.state.as_ref().is_some_and(|st| st.views.contains_key(session)))
+            .find(|s| s.listed() && s.cache.as_ref().is_some_and(|c| c.attached.contains(session)))
             .map(|s| s.key.clone())
+    }
+
+    /// The host a command with these params is for: the one holding its
+    /// session_id, else the shown one.
+    fn host_for(&self, params: &Value) -> String {
+        params["session_id"].as_str().and_then(|s| self.host_of_session(s)).unwrap_or_else(|| self.active.clone())
     }
 
     /// Every listed session as (host, session), in sidebar order.
     fn all_sessions(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for slot in self.slots.iter().filter(|s| s.listed()) {
-            if let Some(st) = &slot.state {
-                for (id, _) in &st.order {
+            if let Some(cache) = &slot.cache {
+                for id in &cache.order {
                     out.push((slot.key.clone(), id.clone()));
                 }
             }
@@ -330,73 +659,75 @@ impl Hub {
         out
     }
 
-    async fn show(&mut self, host: &str, session: &str) -> rex_client::Result<()> {
+    fn current_of(&self, host: &str) -> String {
+        self.slot(host).and_then(|s| s.cache.as_ref()).map(|c| c.current.clone()).unwrap_or_default()
+    }
+
+    /// Make `host` the shown one, hiding the old one. Returns the token for
+    /// the command that shows something there.
+    fn make_active(&mut self, host: &str) -> u64 {
+        let token = self.next_token;
+        self.next_token += 1;
         if host != self.active {
             let old = self.active.clone();
-            if let Some(st) = self.state_mut(&old) {
-                st.current.clear();
-                st.dirty.view = true;
+            if let Some(slot) = self.slot_mut(&old) {
+                slot.token = token;
+                slot.send(HostCmd::Hide { token });
+                if let Some(cache) = slot.cache.as_mut() {
+                    cache.current.clear();
+                }
             }
             self.active = host.to_string();
+            self.dirty.view = true;
+            self.dirty.sessions = true;
         }
-        if let Some(st) = self.state_mut(host) {
-            if st.current != session {
-                st.switch_to(session).await?;
-            } else {
-                st.show_current().await;
-            }
+        if let Some(slot) = self.slot_mut(host) {
+            slot.token = token;
         }
-        Ok(())
+        token
+    }
+
+    fn show(&mut self, host: &str, session: &str) {
+        let token = self.make_active(host);
+        self.send(host, HostCmd::Show { token, session: session.to_string() });
     }
 
     /// Show some session when the shown one went away: another on the same
     /// host, else the local server's first, else any host's.
-    async fn ensure_shown(&mut self) {
+    fn ensure_shown(&mut self) {
         let active = self.active.clone();
         let current_ok = self
             .slot(&active)
-            .and_then(|s| s.state.as_ref())
-            .is_some_and(|st| !st.current.is_empty() && st.views.contains_key(&st.current));
+            .and_then(|s| s.cache.as_ref())
+            .is_some_and(|c| !c.current.is_empty() && c.attached.contains(&c.current));
         if current_ok {
             return;
         }
         let preferred = self.preferred.clone();
-        let pick = self
-            .host_of_session(&preferred)
-            .map(|h| (h, preferred.clone()))
-            .or_else(|| {
-                let all = self.all_sessions();
-                all.iter().find(|(h, _)| *h == active).or_else(|| all.first()).cloned()
-            });
+        let pick = self.host_of_session(&preferred).map(|h| (h, preferred.clone())).or_else(|| {
+            let all = self.all_sessions();
+            all.iter().find(|(h, _)| *h == active).or_else(|| all.first()).cloned()
+        });
         if let Some((host, session)) = pick {
-            let _ = self.show(&host, &session).await;
+            self.show(&host, &session);
         }
     }
 
-    async fn command(&mut self, cmd: Command) -> rex_client::Result<()> {
+    fn command(&mut self, cmd: Command) {
         match cmd {
             Command::Request(id, method, params) => {
-                let host = params["session_id"]
-                    .as_str()
-                    .and_then(|s| self.host_of_session(s))
-                    .unwrap_or_else(|| self.active.clone());
+                let host = self.host_for(&params);
                 self.request(id, &host, method, params);
             }
             Command::RequestHost(id, host, method, params) => self.request(id, &host, method, params),
+            Command::Call(method, params) | Command::CallHost(_, method, params) if method == "client.set_label" => {
+                self.set_label(params);
+            }
             Command::Call(method, params) => {
-                let host = params["session_id"]
-                    .as_str()
-                    .and_then(|s| self.host_of_session(s))
-                    .unwrap_or_else(|| self.active.clone());
-                if let Some(st) = self.state_mut(&host) {
-                    st.control.send(&method, params);
-                }
+                let host = self.host_for(&params);
+                self.send(&host, HostCmd::Command(Command::Call(method, params)));
             }
-            Command::CallHost(host, method, params) => {
-                if let Some(st) = self.state_mut(&host) {
-                    st.control.send(&method, params);
-                }
-            }
+            Command::CallHost(host, method, params) => self.send(&host, HostCmd::Command(Command::Call(method, params))),
             Command::ProbeHost(id, address) => self.probe(id, address),
             Command::RetryHost(host) => {
                 if let Some(slot) = self.slot(&host) {
@@ -406,7 +737,7 @@ impl Hub {
             Command::SwitchSession(id) => {
                 self.user_switched = true;
                 if let Some(host) = self.host_of_session(&id) {
-                    self.show(&host, &id).await?;
+                    self.show(&host, &id);
                 }
             }
             Command::FocusWindow(session, window) => {
@@ -414,93 +745,74 @@ impl Hub {
                 let host = if session.is_empty() { Some(self.active.clone()) } else { self.host_of_session(&session) };
                 if let Some(host) = host {
                     if !session.is_empty() {
-                        self.show(&host, &session).await?;
+                        self.show(&host, &session);
                     }
-                    if let Some(st) = self.state_mut(&host) {
-                        st.handle_command(Command::FocusWindow(String::new(), window)).await?;
-                    }
+                    self.send(&host, HostCmd::Command(Command::FocusWindow(String::new(), window)));
                 }
             }
             Command::Theme(theme) => {
                 self.theme = Some(theme.clone());
-                for slot in &mut self.slots {
-                    if let Some(st) = slot.state.as_mut() {
-                        st.handle_command(Command::Theme(theme.clone())).await?;
-                    }
+                for slot in &self.slots {
+                    slot.send(HostCmd::Theme(theme.clone()));
                 }
             }
-            Command::Action(name, args) => self.action(&name, args).await?,
+            Command::Action(name, args) => self.action(&name, args),
             other => {
-                if let Some(st) = self.active_state() {
-                    st.handle_command(other).await?;
-                }
+                let active = self.active.clone();
+                self.send(&active, HostCmd::Command(other));
             }
         }
-        Ok(())
     }
 
-    async fn action(&mut self, name: &str, args: Value) -> rex_client::Result<()> {
+    /// Settings' client label: keep it for every future hello, and tell the
+    /// servers we're connected to now.
+    fn set_label(&mut self, params: Value) {
+        let label = params["label"].as_str().unwrap_or_default().trim().to_string();
+        *self.label.lock().unwrap() = (!label.is_empty()).then(|| label.clone());
+        for slot in self.slots.iter().filter(|s| s.control.is_some()) {
+            slot.send(HostCmd::Command(Command::Call("client.set_label".into(), json!({"label": label}))));
+        }
+    }
+
+    fn action(&mut self, name: &str, args: Value) {
         match name {
             // These move across hosts, so the hub runs them.
             "session.next" | "session.previous" => {
                 self.user_switched = true;
                 let all = self.all_sessions();
                 let active = self.active.clone();
-                let current = self.slot(&active).and_then(|s| s.state.as_ref()).map(|st| st.current.clone());
-                if let Some(pos) = all.iter().position(|(h, s)| *h == active && Some(s) == current.as_ref()) {
+                let current = self.current_of(&active);
+                if let Some(pos) = all.iter().position(|(h, s)| *h == active && *s == current) {
                     let n = all.len();
                     let next = if name == "session.next" { (pos + 1) % n } else { (pos + n - 1) % n };
                     if next != pos {
                         let (host, session) = all[next].clone();
-                        self.show(&host, &session).await?;
+                        self.show(&host, &session);
                     }
                 }
-                Ok(())
             }
             "session.new" if args["host"].is_string() => {
                 // A new session on a chosen host.
                 let host = args["host"].as_str().unwrap_or(LOCAL).to_string();
+                if !self.slot(&host).is_some_and(Slot::listed) {
+                    return;
+                }
                 let label = args["label"].as_str().map(str::to_string);
-                if self.state_mut(&host).is_none() {
-                    return Ok(());
-                }
-                if host != self.active {
-                    let old = self.active.clone();
-                    if let Some(st) = self.state_mut(&old) {
-                        st.current.clear();
-                        st.dirty.view = true;
-                    }
-                    self.active = host.clone();
-                }
-                if let Some(st) = self.state_mut(&host) {
-                    st.new_session(label.as_deref()).await?;
-                }
-                Ok(())
+                let token = self.make_active(&host);
+                self.send(&host, HostCmd::NewSession { token, label });
             }
             _ => {
-                let host = args["session_id"]
-                    .as_str()
-                    .and_then(|s| self.host_of_session(s))
-                    .unwrap_or_else(|| self.active.clone());
-                let shown_before = self.state_mut(&host).map(|st| st.current.clone());
-                if let Some(st) = self.state_mut(&host) {
-                    st.action(name, args).await?;
-                }
-                // An action can switch sessions within a host (session.new);
-                // make that host the shown one.
-                let shown_after = self.state_mut(&host).map(|st| st.current.clone());
-                if host != self.active && shown_after != shown_before && shown_after.as_deref().is_some_and(|s| !s.is_empty()) {
-                    let session = shown_after.unwrap_or_default();
-                    self.show(&host, &session).await?;
-                }
-                Ok(())
+                // An action that switches sessions within its host (such as
+                // session.new) comes back as a `switched` update.
+                let host = self.host_for(&args);
+                self.send(&host, HostCmd::Command(Command::Action(name.to_string(), args)));
             }
         }
     }
 
     fn request(&self, id: String, host: &str, method: String, params: Value) {
         let qt = self.qt.clone();
-        let control = self.slot(host).and_then(|s| s.state.as_ref()).map(|st| st.control.clone());
+        let control = self.slot(host).and_then(|s| s.control.clone()).filter(|c| !c.is_closed());
         tokio::spawn(async move {
             let (ok, result) = match control {
                 Some(control) => match control.call(&method, params).await {
@@ -517,13 +829,14 @@ impl Hub {
 
     fn probe(&self, id: String, address: String) {
         let qt = self.qt.clone();
+        let info = client_info(&self.label);
         tokio::spawn(async move {
             let result = async {
                 let endpoints = Endpoint::parse(&address)?;
                 let mut last = rex_client::Error::Protocol("no addresses".into());
                 for endpoint in endpoints {
                     let attempt = async {
-                        let (control, _w, _events) = Control::connect(&endpoint, client_info()).await?;
+                        let (control, _w, _events) = Control::connect(&endpoint, info.clone()).await?;
                         control.call("server.status", json!({})).await
                     };
                     match tokio::time::timeout(Duration::from_secs(15), attempt).await {
@@ -545,27 +858,35 @@ impl Hub {
         });
     }
 
-    async fn host_msg(&mut self, msg: HostMsg) {
-        let (key, generation) = match &msg {
-            HostMsg::Ready { key, generation, .. }
-            | HostMsg::Event { key, generation, .. }
-            | HostMsg::Lost { key, generation, .. }
-            | HostMsg::Failed { key, generation, .. } => (key.clone(), *generation),
-        };
-        if self.slot(&key).is_none_or(|s| s.generation != generation) {
-            return;
-        }
+    fn host_msg(&mut self, msg: HostMsg) {
+        let current = |key: &str, generation: u64, hub: &Hub| hub.slot(key).is_some_and(|s| s.generation == generation);
         match msg {
-            HostMsg::Ready { control, endpoint, boot, status, .. } => self.ready(&key, control, endpoint, boot, status).await,
-            HostMsg::Event { event, .. } => self.event(&key, event).await,
-            HostMsg::Lost { error, .. } => {
+            HostMsg::Ready { key, generation, control, endpoint, status } => {
+                if current(&key, generation, self) {
+                    self.ready(&key, control, endpoint, status);
+                }
+            }
+            HostMsg::Update { key, generation, update } => {
+                if current(&key, generation, self) {
+                    self.update(&key, *update);
+                }
+            }
+            HostMsg::Lost { key, generation, error } => {
+                if !current(&key, generation, self) {
+                    return;
+                }
                 if let Some(slot) = self.slot_mut(&key) {
                     slot.phase = "reconnecting";
                     slot.error = error;
+                    slot.control = None;
                 }
                 self.publish_hosts();
+                self.dirty.sessions = true;
             }
-            HostMsg::Failed { error, .. } => {
+            HostMsg::Failed { key, generation, error } => {
+                if !current(&key, generation, self) {
+                    return;
+                }
                 if let Some(slot) = self.slot_mut(&key) {
                     // A host we had keeps "reconnecting"; one we never reached is offline.
                     if slot.phase != "reconnecting" {
@@ -575,10 +896,21 @@ impl Hub {
                 }
                 self.publish_hosts();
             }
+            HostMsg::Tailscale { key, generation, status } => {
+                if !current(&key, generation, self) {
+                    return;
+                }
+                if let Some(slot) = self.slot_mut(&key) {
+                    slot.status["tailscale"] = status;
+                }
+                self.publish_hosts();
+            }
+            HostMsg::HostsChanged => self.sync_hosts(),
+            HostMsg::HostList(hosts) => self.apply_hosts(hosts),
         }
     }
 
-    async fn ready(&mut self, key: &str, control: Control, endpoint: Endpoint, boot: Value, status: Value) {
+    fn ready(&mut self, key: &str, control: Control, endpoint: Endpoint, status: Value) {
         let local_host_id = self.slot(LOCAL).map(|s| s.status["host_id"].clone()).unwrap_or(Value::Null);
         // Two saved hosts can lead to the same server; list its sessions once.
         let duplicate_of = self
@@ -586,122 +918,125 @@ impl Hub {
             .iter()
             .find(|s| s.key != key && !s.local() && s.listed() && !status["host_id"].is_null() && s.status["host_id"] == status["host_id"])
             .map(|s| s.label.clone());
-        let theme = self.theme.clone();
         let Some(slot) = self.slot_mut(key) else { return };
         slot.status = status;
         slot.error.clear();
+        slot.control = Some(control);
+        slot.endpoint = Some(endpoint);
         // A saved host whose address leads back to this machine.
-        if !slot.local() && !local_host_id.is_null() && slot.status["host_id"] == local_host_id {
-            slot.phase = "this_computer";
-            slot.state = None;
-            self.publish_hosts();
-            self.publish_sessions();
-            return;
-        }
-        if let Some(other) = duplicate_of {
-            slot.phase = "duplicate";
-            slot.error = other;
-            slot.state = None;
+        let this_computer = !slot.local() && !local_host_id.is_null() && slot.status["host_id"] == local_host_id;
+        if this_computer || duplicate_of.is_some() {
+            slot.phase = if this_computer { "this_computer" } else { "duplicate" };
+            slot.error = duplicate_of.unwrap_or_default();
+            slot.cache = None;
+            slot.send(HostCmd::Park);
+            self.dirty.blocks = true;
             self.publish_hosts();
             self.publish_sessions();
             return;
         }
         slot.phase = "online";
-        let local = slot.local();
-        match slot.state.as_mut() {
-            Some(st) => st.rebind(control, endpoint, &boot),
-            None => {
-                let mut st = State::new(control, endpoint, local);
-                st.rebind(st.control.clone(), st.endpoint.clone(), &boot);
-                slot.state = Some(st);
-            }
-        }
-        let st = slot.state.as_mut().unwrap();
-        if let Some(theme) = theme {
-            st.theme = Some(theme);
-        }
-        if local && st.order.is_empty() {
-            // A fresh server: make a first session with one shell.
-            let created = st
-                .control
-                .call("session.create", json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}))
-                .await;
-            if let Ok(created) = created
-                && let Some(id) = created["session_id"].as_str()
-            {
-                let _ = st.attach(id).await;
-            }
-            st.refresh_order().await;
-        }
+        slot.cache.get_or_insert_with(Cache::default);
+        slot.send(HostCmd::Activate);
+        // The host keeps its last state on screen until its first update.
+        self.publish_hosts();
+        self.dirty.sessions = true;
+    }
 
+    fn update(&mut self, key: &str, update: Update) {
+        let active = self.active.clone();
+        let Some(slot) = self.slot_mut(key) else { return };
+        // Shows and hides it hasn't caught up with yet make its idea of what's
+        // shown stale; the rest still holds.
+        let fresh = update.token == slot.token;
+        let Some(cache) = slot.cache.as_mut() else { return };
+        let mut dirty = Dirty::default();
+        let was_current = cache.current.clone();
+        cache.attached = update.attached;
+        if let Some(blocks) = update.blocks {
+            cache.blocks = blocks;
+            dirty.blocks = true;
+        }
+        if let Some((order, sessions)) = update.sessions {
+            cache.order = order;
+            cache.sessions = sessions;
+            dirty.sessions = true;
+        }
+        if fresh {
+            cache.current = update.current;
+            if let Some(view) = update.view {
+                cache.view = view;
+                dirty.view = key == active;
+            }
+            if cache.current != was_current && key == active {
+                dirty.view = true;
+                dirty.sessions = true;
+            }
+        }
+        let now_current = cache.current.clone();
+        self.dirty.view |= dirty.view;
+        self.dirty.blocks |= dirty.blocks;
+        self.dirty.sessions |= dirty.sessions;
+
+        if update.ready {
+            self.after_ready(key);
+        } else if fresh && key == active && !was_current.is_empty() && now_current.is_empty() {
+            self.ensure_shown();
+        }
+        if fresh && update.switched && key != self.active && !now_current.is_empty() {
+            self.show(key, &now_current);
+        }
+    }
+
+    /// A host's first update after connecting: show something if nothing
+    /// is, or the remembered session if it lives here.
+    fn after_ready(&mut self, key: &str) {
         if key == self.active {
-            let st = self.state_mut(key).unwrap();
-            let current = st.current.clone();
-            if !current.is_empty() && st.views.contains_key(&current) {
-                st.show_current().await;
-                st.resync_sizes().await;
-            } else {
-                st.current.clear();
-                self.ensure_shown().await;
+            if self.current_of(key).is_empty() {
+                self.ensure_shown();
             }
         } else {
-            let st = self.state_mut(key).unwrap();
-            for (id, _) in st.order.clone() {
-                st.lookup_titles(&id).await;
-            }
-            st.dirty.sessions = true;
-            st.dirty.blocks = true;
-            // Nothing was shown yet (the local server isn't up): show this host.
-            let active_has = self.slot(&self.active.clone()).is_some_and(|s| s.listed());
-            if !active_has {
-                self.ensure_shown().await;
+            let active = self.active.clone();
+            let active_listed = self.slot(&active).is_some_and(|s| s.listed());
+            if !active_listed {
+                // Nothing was shown yet (the local server isn't up): show this host.
+                self.ensure_shown();
             } else if !self.user_switched && self.host_of_session(&self.preferred.clone()).as_deref() == Some(key) {
                 // The remembered session lives on a host that came up after
                 // the local one; show it unless the user has moved on.
                 let preferred = self.preferred.clone();
-                let _ = self.show(key, &preferred).await;
+                self.show(key, &preferred);
             }
         }
-        if local {
-            self.sync_hosts().await;
+        if key == LOCAL {
+            self.sync_hosts();
         }
         self.publish_hosts();
     }
 
-    async fn event(&mut self, key: &str, event: Event) {
-        match event.kind.as_str() {
-            "hosts_changed" if key == LOCAL => {
-                self.sync_hosts().await;
-                return;
-            }
-            "tailscale_status_changed" => {
-                if let Some(slot) = self.slot_mut(key) {
-                    let ts = event.payload.get("tailscale").cloned().unwrap_or(event.payload.clone());
-                    slot.status["tailscale"] = ts;
+    /// Ask the local server for its host list; the answer comes back as
+    /// `HostList`.
+    fn sync_hosts(&self) {
+        let Some(control) = self.slot(LOCAL).and_then(|s| s.control.clone()) else { return };
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            match control.call("hosts.list", json!({})).await {
+                Ok(list) => {
+                    let _ = tx.send(HostMsg::HostList(list["hosts"].as_array().cloned().unwrap_or_default()));
                 }
-                self.publish_hosts();
-                return;
+                Err(e) => eprintln!("little-arms: hosts.list: {e}"),
             }
-            _ => {}
-        }
-        let was_current = self.state_mut(key).map(|st| st.current.clone());
-        if let Some(st) = self.state_mut(key) {
-            st.handle_event(event).await;
-        }
-        let now_current = self.state_mut(key).map(|st| st.current.clone());
-        if key == self.active && was_current != now_current && now_current.as_deref() == Some("") {
-            self.ensure_shown().await;
-        }
+        });
     }
 
     /// Match the slots to the local server's host list.
-    async fn sync_hosts(&mut self) {
-        let Some(control) = self.slot(LOCAL).and_then(|s| s.state.as_ref()).map(|st| st.control.clone()) else { return };
-        let Ok(list) = control.call("hosts.list", json!({})).await else { return };
-        let hosts: Vec<Value> = list["hosts"].as_array().cloned().unwrap_or_default();
+    fn apply_hosts(&mut self, hosts: Vec<Value>) {
         let mut seen = HashSet::new();
         for host in hosts {
             let Some(id) = host["id"].as_str().map(str::to_string) else { continue };
+            if id == LOCAL {
+                continue;
+            }
             seen.insert(id.clone());
             let label = host["label"].as_str().unwrap_or_default().to_string();
             let endpoints: Vec<String> = host["endpoints"]
@@ -717,7 +1052,7 @@ impl Hub {
                 }
                 Some(_) => {
                     // The address changed: start over with a new connection.
-                    self.drop_slot(&id).await;
+                    self.drop_slot(&id);
                     self.add_slot(id, host, label, endpoints);
                 }
                 None => self.add_slot(id, host, label, endpoints),
@@ -726,47 +1061,47 @@ impl Hub {
         let gone: Vec<String> =
             self.slots.iter().filter(|s| !s.local() && !seen.contains(&s.key)).map(|s| s.key.clone()).collect();
         for key in gone {
-            self.drop_slot(&key).await;
+            self.drop_slot(&key);
         }
         self.slots.sort_by_key(|s| (!s.local(), s.label.to_lowercase()));
         self.publish_hosts();
-        self.publish_sessions();
+        self.dirty.sessions = true;
+        self.dirty.blocks = true;
     }
 
-    async fn drop_slot(&mut self, key: &str) {
-        self.slots.retain(|s| s.key != key);
+    fn drop_slot(&mut self, key: &str) {
+        let Some(pos) = self.slots.iter().position(|s| s.key == key) else { return };
+        // Dropping the slot stops its task, which stops its streams.
+        let slot = self.slots.remove(pos);
+        if let Some(cache) = &slot.cache {
+            // Free the host's emulators, unless another host lists the same
+            // blocks (the same server reached two ways).
+            let elsewhere: HashSet<&String> =
+                self.slots.iter().filter_map(|s| s.cache.as_ref()).flat_map(|c| c.blocks.keys()).collect();
+            for block in cache.blocks.keys().filter(|b| !elsewhere.contains(b)) {
+                terminal_ffi::release(block);
+            }
+        }
+        drop(slot);
         if self.active == key {
             self.active = LOCAL.into();
-            if let Some(st) = self.state_mut(LOCAL) {
-                st.current.clear();
-            }
-            self.ensure_shown().await;
+            self.dirty.view = true;
+            self.ensure_shown();
         }
     }
 
-    // Publishing. Each host marks what changed; the hub merges and sends
+    // Publishing. Hosts send only what changed; the hub merges and sends
     // only what's dirty, so typing doesn't re-serialize every view.
 
     fn publish_dirty(&mut self) {
-        let active = self.active.clone();
-        let (mut view, mut blocks, mut sessions) = (false, false, false);
-        for slot in &mut self.slots {
-            if let Some(st) = slot.state.as_mut() {
-                if slot.key == active && st.dirty.view {
-                    view = true;
-                }
-                blocks |= st.dirty.blocks;
-                sessions |= st.dirty.sessions;
-                st.dirty = Dirty::default();
-            }
-        }
-        if view {
+        let dirty = std::mem::take(&mut self.dirty);
+        if dirty.view {
             self.publish_view();
         }
-        if blocks {
+        if dirty.blocks {
             self.publish_blocks();
         }
-        if sessions {
+        if dirty.sessions {
             self.publish_sessions();
         }
         self.publish_status();
@@ -805,8 +1140,9 @@ impl Hub {
         let active = self.active.clone();
         let (view, session) = self
             .slot(&active)
-            .and_then(|s| s.state.as_ref())
-            .map(|st| (st.view().to_string(), st.current.clone()))
+            .and_then(|s| s.cache.as_ref())
+            .filter(|c| !c.current.is_empty() && !c.view.is_empty())
+            .map(|c| (c.view.clone(), c.current.clone()))
             .unwrap_or_else(|| ("null".into(), String::new()));
         let label = self.slot(&active).map(|s| s.label.clone()).unwrap_or_default();
         let (view, session, key, label) =
@@ -820,10 +1156,10 @@ impl Hub {
     }
 
     fn publish_blocks(&mut self) {
-        let mut all = serde_json::Map::new();
+        let mut all = Map::new();
         for slot in &self.slots {
-            if let Some(st) = &slot.state {
-                for (id, info) in &st.blocks {
+            if let Some(cache) = &slot.cache {
+                for (id, info) in &cache.blocks {
                     let mut info = info.clone();
                     info["host"] = json!(slot.key);
                     all.insert(id.clone(), info);
@@ -838,8 +1174,9 @@ impl Hub {
     fn publish_sessions(&mut self) {
         let mut sessions = Vec::new();
         for slot in self.slots.iter().filter(|s| s.listed()) {
-            let st = slot.state.as_ref().unwrap();
-            for mut s in st.session_values() {
+            let cache = slot.cache.as_ref().unwrap();
+            for s in &cache.sessions {
+                let mut s = s.clone();
                 s["host"] = json!(slot.key);
                 s["host_label"] = json!(slot.label);
                 s["host_local"] = json!(slot.local());
@@ -847,8 +1184,7 @@ impl Hub {
                 sessions.push(s);
             }
         }
-        let active = self.active.clone();
-        let session = self.slot(&active).and_then(|s| s.state.as_ref()).map(|st| st.current.clone()).unwrap_or_default();
+        let session = self.current_of(&self.active.clone());
         let sessions = QString::from(&Value::Array(sessions).to_string());
         let session = QString::from(&session);
         let _ = self.qt.queue(move |mut ws| {
@@ -862,7 +1198,6 @@ impl Hub {
             .slots
             .iter()
             .map(|slot| {
-                let st = slot.state.as_ref();
                 json!({
                     "key": slot.key,
                     "id": if slot.local() { Value::Null } else { json!(slot.key) },
@@ -874,9 +1209,9 @@ impl Hub {
                     "record": slot.record,
                     "state": slot.phase,
                     "error": slot.error,
-                    "endpoint": st.map(|st| st.endpoint.display()),
+                    "endpoint": slot.endpoint.as_ref().map(Endpoint::display),
                     "status": slot.status,
-                    "session_count": st.map(|st| st.order.len()).unwrap_or(0),
+                    "session_count": slot.cache.as_ref().map(|c| c.order.len()).unwrap_or(0),
                 })
             })
             .collect();
