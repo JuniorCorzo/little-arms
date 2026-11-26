@@ -68,6 +68,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setTerminalTheme"]
         fn set_terminal_theme(self: Pin<&mut Workspace>, theme_json: &QString);
+        /// Send a control method without waiting for its result.
+        #[qinvokable]
+        fn call(self: Pin<&mut Workspace>, method: &QString, params_json: &QString);
+        /// Call a control method; the result arrives as `reply(id, ...)`.
+        #[qinvokable]
+        fn request(self: Pin<&mut Workspace>, id: &QString, method: &QString, params_json: &QString);
+        #[qsignal]
+        fn reply(self: Pin<&mut Workspace>, id: QString, ok: bool, result_json: QString);
     }
 
     impl cxx_qt::Threading for Workspace {}
@@ -95,6 +103,8 @@ enum Command {
     BlockEvent(String, String, Value),
     Resize(String, i32, i32, i32, i32),
     Theme(Value),
+    Call(String, Value),
+    Request(String, String, Value),
 }
 
 impl qobject::Workspace {
@@ -166,6 +176,14 @@ impl qobject::Workspace {
         if let Ok(theme) = serde_json::from_str(&theme_json.to_string()) {
             self.command(Command::Theme(theme));
         }
+    }
+    pub fn call(self: Pin<&mut Self>, method: &QString, params_json: &QString) {
+        let params = serde_json::from_str(&params_json.to_string()).unwrap_or_else(|_| json!({}));
+        self.command(Command::Call(method.to_string(), params));
+    }
+    pub fn request(self: Pin<&mut Self>, id: &QString, method: &QString, params_json: &QString) {
+        let params = serde_json::from_str(&params_json.to_string()).unwrap_or_else(|_| json!({}));
+        self.command(Command::Request(id.to_string(), method.to_string(), params));
     }
 }
 
@@ -279,6 +297,69 @@ async fn run(
     Ok(())
 }
 
+fn window_of(view: &Value, window_id: &str) -> Option<Value> {
+    view["windows"].as_array()?.iter().find(|w| w["window_id"] == window_id).cloned()
+}
+
+/// The window and layer that hold a block.
+fn layer_of(view: &Value, block: &str) -> Option<(Value, Value)> {
+    for window in view["windows"].as_array()? {
+        for layer in window["layers"].as_array().into_iter().flatten() {
+            if layer["blocks"].as_array().into_iter().flatten().any(|b| b["block_id"] == block) {
+                return Some((window.clone(), layer.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// A block in the window's tiled layout to dock a floating pane beside.
+fn tiled_anchor(window: &Value) -> Option<String> {
+    let tiled = window["layers"].as_array()?.iter().find(|l| l["kind"] == "tiled")?;
+    let blocks = tiled["blocks"].as_array()?;
+    let focused = window["focused_block_id"].as_str();
+    blocks
+        .iter()
+        .find(|b| b["block_id"].as_str() == focused)
+        .or_else(|| blocks.last())
+        .and_then(|b| b["block_id"].as_str())
+        .map(str::to_string)
+}
+
+/// Rects of the blocks in a layout tree, as window fractions.
+fn layout_rects(node: &Value, out: &mut Vec<(String, [f64; 4])>) {
+    if let Some(id) = node["block_id"].as_str() {
+        let r = |i: usize| node["rect"][i].as_f64().unwrap_or(0.0);
+        out.push((id.to_string(), [r(0), r(1), r(2), r(3)]));
+    } else if node["split"].is_object() {
+        layout_rects(&node["split"]["before"], out);
+        layout_rects(&node["split"]["after"], out);
+    }
+}
+
+/// The block next to `block` in direction `dir` within its tiled layout.
+fn neighbour(view: &Value, block: &str, dir: &str) -> Option<String> {
+    let (_, layer) = layer_of(view, block)?;
+    let mut rects = Vec::new();
+    layout_rects(&layer["layout"], &mut rects);
+    let (_, me) = rects.iter().find(|(id, _)| id == block)?.clone();
+    let (cx, cy) = (me[0] + me[2] / 2.0, me[1] + me[3] / 2.0);
+    rects
+        .iter()
+        .filter(|(id, _)| id != block)
+        .filter(|(_, r)| match dir {
+            "left" => r[0] + r[2] <= me[0] + 1e-6 && r[1] < me[1] + me[3] && r[1] + r[3] > me[1],
+            "right" => r[0] >= me[0] + me[2] - 1e-6 && r[1] < me[1] + me[3] && r[1] + r[3] > me[1],
+            "up" => r[1] + r[3] <= me[1] + 1e-6 && r[0] < me[0] + me[2] && r[0] + r[2] > me[0],
+            _ => r[1] >= me[1] + me[3] - 1e-6 && r[0] < me[0] + me[2] && r[0] + r[2] > me[0],
+        })
+        .min_by(|(_, a), (_, b)| {
+            let d = |r: &[f64; 4]| (r[0] + r[2] / 2.0 - cx).powi(2) + (r[1] + r[3] / 2.0 - cy).powi(2);
+            d(a).partial_cmp(&d(b)).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(id, _)| id.clone())
+}
+
 fn order_from(list: &Value) -> Vec<(String, String)> {
     list.as_array()
         .into_iter()
@@ -363,9 +444,15 @@ impl State {
             if let Ok(t) = self.control.call("com.superlogical.terminal.title", args.clone()).await {
                 info["title"] = t["title"].clone();
             }
-            if let Ok(p) = self.control.call("com.superlogical.terminal.process", args).await {
+            if let Ok(p) = self.control.call("com.superlogical.terminal.process", args.clone()).await {
                 info["program"] = p["foreground"]["name"].clone();
                 info["cwd"] = p["foreground"]["cwd"].clone();
+            }
+            if let Ok(st) = self.control.call("com.superlogical.terminal.program_status", args).await {
+                for record in st["records"].as_array().into_iter().flatten() {
+                    let id = record["id"].as_str().unwrap_or_default().to_string();
+                    info["statuses"][id] = record.clone();
+                }
             }
             self.blocks.insert(block, info);
         }
@@ -494,6 +581,18 @@ impl State {
             }
             "pwd_changed" => entry["pwd"] = data["pwd"].clone(),
             "bell" => entry["bell"] = json!(true),
+            // OSC 7501 program status, keyed by record id ("" for the root).
+            "program_status_changed" => {
+                let id = data["id"].as_str().unwrap_or_default().to_string();
+                entry["statuses"][id] = data["record"].clone();
+            }
+            "program_status_removed" => {
+                if let Some(statuses) = entry["statuses"].as_object_mut() {
+                    for id in data["ids"].as_array().into_iter().flatten() {
+                        statuses.remove(id.as_str().unwrap_or_default());
+                    }
+                }
+            }
             _ => return,
         }
         self.publish_blocks();
@@ -567,6 +666,20 @@ impl State {
                            "args": {"columns": cols, "rows": rows, "cell_width_px": cw, "cell_height_px": ch}}),
                 );
             }
+            Command::Call(method, params) => self.control.send(&method, params),
+            Command::Request(id, method, params) => {
+                let control = self.control.clone();
+                let qt = self.qt.clone();
+                tokio::spawn(async move {
+                    let (ok, result) = match control.call(&method, params).await {
+                        Ok(v) => (true, v.to_string()),
+                        Err(e) => (false, json!({"error": e.to_string()}).to_string()),
+                    };
+                    let id = QString::from(&id);
+                    let result = QString::from(&result);
+                    let _ = qt.queue(move |ws| ws.reply(id, ok, result));
+                });
+            }
             Command::Theme(theme) => {
                 self.theme = Some(theme.clone());
                 for block in self.owned.clone() {
@@ -633,10 +746,81 @@ impl State {
                 }
             }
             "pane.zoom" => c.send("session.zoom_block", json!({"session_id": s, "block_id": focused})),
-            "pane.float" => c.send(
-                "session.float_block",
-                json!({"session_id": s, "block_id": focused, "bounds": [0.2, 0.15, 0.6, 0.6]}),
+            "pane.float" => {
+                // Float a tiled pane, or put a floating one back into the layout.
+                let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
+                match focused.as_deref().and_then(|b| layer_of(&view, b)) {
+                    Some((window, layer)) if layer["kind"] != "tiled" => {
+                        if let Some(anchor) = tiled_anchor(&window) {
+                            c.send("session.move_block", json!({"session_id": s, "block_id": focused,
+                                   "anchor_block_id": anchor, "direction": "horizontal", "side": "after"}));
+                        }
+                    }
+                    _ => c.send(
+                        "session.float_block",
+                        json!({"session_id": s, "block_id": focused, "bounds": [0.2, 0.15, 0.6, 0.6]}),
+                    ),
+                }
+            }
+            "pane.new_floating" => c.send(
+                "session.new_layer",
+                json!({"session_id": s, "window_id": active_window, "bounds": [0.2, 0.15, 0.6, 0.6],
+                       "layout": new_block, "focus": true}),
             ),
+            "pane.minimize_floating" => {
+                // Minimize the focused floating pane, or bring back the most
+                // recently minimized one when nothing floating has focus.
+                let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
+                match focused.as_deref().and_then(|b| layer_of(&view, b)) {
+                    Some((_, layer)) if layer["kind"] != "tiled" && layer["state"] != "minimized" => c.send(
+                        "session.set_layer_state",
+                        json!({"session_id": s, "layer_id": layer["layer_id"], "state": "minimized"}),
+                    ),
+                    _ => {
+                        let window = active_window.as_deref().and_then(|w| window_of(&view, w));
+                        let minimized = window
+                            .as_ref()
+                            .and_then(|w| w["layers"].as_array().cloned())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .rev()
+                            .find(|l| l["state"] == "minimized");
+                        if let Some(layer) = minimized {
+                            c.send("session.set_layer_state", json!({"session_id": s, "layer_id": layer["layer_id"],
+                                   "state": "normal", "focus": true}));
+                        }
+                    }
+                }
+            }
+            "pane.minimize_all_floating" => {
+                // Minimize every floating pane in the tab, or restore them all
+                // when they're all minimized already.
+                let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
+                let layers: Vec<Value> = active_window
+                    .as_deref()
+                    .and_then(|w| window_of(&view, w))
+                    .and_then(|w| w["layers"].as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|l| l["kind"] != "tiled")
+                    .collect();
+                let all_minimized = layers.iter().all(|l| l["state"] == "minimized");
+                let state = if all_minimized { "normal" } else { "minimized" };
+                for layer in layers {
+                    c.send("session.set_layer_state",
+                           json!({"session_id": s, "layer_id": layer["layer_id"], "state": state}));
+                }
+            }
+            "pane.move.left" | "pane.move.right" | "pane.move.up" | "pane.move.down" => {
+                // Swap with the neighbour in that direction, like Rex.
+                let dir = name.rsplit('.').next().unwrap_or("right").to_string();
+                let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
+                if let Some(block) = focused.as_deref()
+                    && let Some(other) = neighbour(&view, block, &dir)
+                {
+                    c.send("session.swap_blocks", json!({"session_id": s, "block_id": block, "other_block_id": other}));
+                }
+            }
             "pane.focus.left" | "pane.focus.right" | "pane.focus.up" | "pane.focus.down" => {
                 let dir = name.rsplit('.').next().unwrap_or("right");
                 c.send("session.focus_direction", json!({"session_id": s, "direction": dir, "wrap": false}));
@@ -754,8 +938,15 @@ impl State {
                     .into_iter()
                     .flatten()
                     .map(|w| {
+                        let blocks: Vec<Value> = w["layers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|l| l["blocks"].as_array().cloned().unwrap_or_default())
+                            .map(|b| b["block_id"].clone())
+                            .collect();
                         json!({"window_id": w["window_id"], "label": w["label"],
-                               "focused_block_id": w["focused_block_id"]})
+                               "focused_block_id": w["focused_block_id"], "block_ids": blocks})
                     })
                     .collect();
                 json!({"session_id": id, "label": label, "active_window_id": view["active_window_id"],
