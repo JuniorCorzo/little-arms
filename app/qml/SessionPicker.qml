@@ -19,7 +19,8 @@ C.Popup {
     onShownChanged: {
         const i = currentKey === "::new" ? shown.length : currentKey === "::host" ? shown.length + 1
                 : shown.findIndex(s => s.session_id === currentKey);
-        current = i >= 0 ? i : Math.min(current, rowCount - 1);
+        // Gone: the nearest session, or Create when nothing matches.
+        current = i >= 0 ? i : shown.length ? Math.min(current, shown.length - 1) : 0;
         currentKey = keyAt(current);
     }
 
@@ -120,7 +121,7 @@ C.Popup {
                     if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        picker.activate(picker.shown.length === 0 && field.text ? picker.shown.length : picker.current);
+                        picker.activate(picker.current);
                         event.accepted = true;
                     }
                 }

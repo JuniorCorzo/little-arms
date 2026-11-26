@@ -12,6 +12,8 @@ Item {
     readonly property bool unavailable: !!spec && !!spec.needsNotifySend && !Notifier.available
     property string desc: spec ? (spec.desc || "") + (unavailable ? " Needs notify-send from libnotify, which isn't installed." : "") : ""
     property bool lit: false
+    // A value the control won't save, and why, shown under the description.
+    property string problem: ""
     default property alias trailing: slot.data
     signal linkActivated(string page)
 
@@ -62,6 +64,17 @@ Item {
             font.family: Style.uiFont
             font.pixelSize: 11
             lineHeight: 1.1
+            wrapMode: Text.Wrap
+            renderType: Text.NativeRendering
+        }
+        Text {
+            visible: !!row.problem
+            width: parent.width
+            text: row.problem
+            textFormat: Text.PlainText
+            color: Style.t.palette[1]
+            font.family: Style.uiFont
+            font.pixelSize: 11
             wrapMode: Text.Wrap
             renderType: Text.NativeRendering
         }
@@ -163,11 +176,25 @@ Item {
                 font.family: Style.uiFont
                 font.pixelSize: 12
                 clip: true
-                maximumLength: row.spec.maxLength || 256
+                maximumLength: row.spec.maxBytes ? 1024 : (row.spec.maxLength || 256)
                 // Rex counts a label's UTF-8 bytes, not characters, so "é" uses
                 // two. Too long a value isn't saved; the field says why.
-                readonly property int bytes: encodeURIComponent(text.trim()).replace(/%[0-9A-F]{2}/g, "x").length
+                // Counted without encodeURIComponent, which throws on a lone
+                // surrogate (an emoji cut in half at the length limit).
+                readonly property int bytes: {
+                    const t = text.trim();
+                    let n = 0;
+                    for (let k = 0; k < t.length; k++) {
+                        const c = t.charCodeAt(k);
+                        if (c < 0x80) n += 1;
+                        else if (c < 0x800) n += 2;
+                        else if (c >= 0xD800 && c <= 0xDBFF && k + 1 < t.length) { n += 4; k++; }
+                        else n += 3;
+                    }
+                    return n;
+                }
                 readonly property bool tooLong: !!row.spec.maxBytes && bytes > row.spec.maxBytes
+                onTooLongChanged: row.problem = tooLong ? "Too long to save: Rex allows " + row.spec.maxBytes + " bytes, and accented letters and emoji take more than one." : ""
                 onEditingFinished: if (!tooLong && text !== row.value) row.set(text)
                 Text {
                     visible: !input.text && !input.activeFocus
@@ -176,16 +203,7 @@ Item {
                     color: Style.t.textPlaceholder
                     font: input.font
                 }
-                Text {
-                    visible: input.tooLong
-                    anchors.top: parent.bottom
-                    anchors.topMargin: 6
-                    anchors.right: parent.right
-                    text: "Too long: " + input.bytes + " of " + row.spec.maxBytes + " bytes"
-                    color: Style.t.palette[1]
-                    font.family: Style.uiFont
-                    font.pixelSize: 11
-                }
+
             }
         }
     }

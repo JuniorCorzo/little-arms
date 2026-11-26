@@ -10,7 +10,7 @@ C.Popup {
     property var blocks: ({})
 
     // Narrower than its usual 340 when the window is.
-    width: Math.min(340, Math.max(220, (parent && parent.Window.width ? parent.Window.width : 400) - 16))
+    width: Math.min(340, (parent && parent.Window.width ? parent.Window.width : 400) - 16)
     padding: 6
     modal: false
     focus: true
@@ -75,6 +75,8 @@ C.Popup {
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Activity"
+                // Very narrow, the grouping toggles keep the room.
+                visible: pop.width >= 250
                 color: Style.t.text
                 font.family: Style.uiFont
                 font.pixelSize: 13

@@ -81,10 +81,36 @@ Window {
     Connections {
         target: Workspace
         function onSessionIdChanged() { if (Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId; }
+        function onPerformRequested(hostKey, json) { root.performFor(hostKey, json); }
     }
     Connections {
         target: Remote
         function onHostSheetRequested(host) { hostSheet.show(host); }
+    }
+
+    // Another client's `client.perform` (such as `rex do` aimed at this
+    // client's label): run the action if it's one of ours and answer right
+    // away, since the caller is waiting and later requests queue behind it.
+    function performFor(hostKey, json) {
+        let r = {};
+        try { r = JSON.parse(json); } catch (e) { return; }
+        const name = r.action || "";
+        const args = Object.assign({}, r.args || {});
+        if (r.session_id && !args.session_id) args.session_id = r.session_id;
+        if (r.block_id && !args.block_id) args.block_id = r.block_id;
+        let error = null;
+        if (name === "session.select") {
+            const want = args.session_id || args.session || args.id || args.label || "";
+            const s = sessions.find(x => x.session_id === want || x.label === want);
+            if (s) Workspace.switchSession(s.session_id);
+            else error = { code: "not_found", message: "No session " + want };
+        } else if (Actions.list.some(a => a.name === name) || Schema.rowForAction(name)) {
+            run(name, args);
+        } else {
+            error = { code: "not_supported", message: "Little Arms has no action " + name };
+        }
+        const reply = error ? { call_id: r.call_id, error: error } : { call_id: r.call_id, result: null };
+        Workspace.callHost(hostKey, "client.reply", JSON.stringify(reply));
     }
 
     // Desktop notifications: program status (OSC 7501) while Little Arms is
@@ -102,6 +128,33 @@ Window {
         const tab = tabOf(blockId);
         Notifier.send(title, body, tab ? tab.session.session_id : "", tab ? tab.window.window_id : "");
     }
+    // Blocked or failed tabs you haven't looked at since they changed; the
+    // eye shows a dot while there are any. Looking at a tab (it's the one on
+    // screen, with the window active) marks its current status seen, and a
+    // newer update lights it again.
+    property var seenActivity: ({})
+    function activityKey(e) { return e.blockId + "|" + e.state + "|" + e.updatedAt; }
+    readonly property var unseenAttention: {
+        const seen = seenActivity;
+        return Activity.entries(sessions, blocks, false)
+            .filter(e => (e.state === "blocked" || e.state === "error") && !seen[activityKey(e)]);
+    }
+    function markSeen() {
+        if (!root.active || !view) return;
+        let changed = false;
+        const next = Object.assign({}, seenActivity);
+        for (const e of unseenAttention) {
+            if (e.sessionId === Workspace.sessionId && e.windowId === view.active_window_id) {
+                next[activityKey(e)] = true;
+                changed = true;
+            }
+        }
+        if (changed) seenActivity = next;
+    }
+    onUnseenAttentionChanged: Qt.callLater(markSeen)
+    onViewChanged: Qt.callLater(markSeen)
+    onActiveChanged: Qt.callLater(markSeen)
+
     property var seenStates: null   // "block/status id" -> state, once loaded
     onBlocksChanged: {
         const next = {};
@@ -268,6 +321,7 @@ Window {
         onNewSessionRequested: root.run("session.new")
         onSettingsRequested: page => root.run("client.settings", { page: page })
         acceptsDrop: root.acceptsDrop
+        attention: root.unseenAttention
     }
 
     TopBar {
@@ -285,6 +339,7 @@ Window {
         onSessionPickerRequested: anchor => sessionPicker.openUnder(anchor)
         onShowSidebarRequested: Prefs.sidebarVisible = true
         acceptsDrop: root.acceptsDrop
+        attention: root.unseenAttention
     }
 
     PaneArea {

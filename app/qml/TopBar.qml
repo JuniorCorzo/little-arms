@@ -21,7 +21,8 @@ Item {
     property var dropTarget: null
     // Whether a dragged pane can move into a tab: (sessionId, windowId) => bool.
     property var acceptsDrop: (sessionId, windowId) => false
-    readonly property var attention: Activity.entries(sessions, blocks, false).filter(e => e.state === "blocked" || e.state === "error")
+    // Blocked or failed tabs not yet seen, from Main; the eye's dot.
+    property var attention: []
 
     implicitHeight: 44
 

@@ -20,7 +20,8 @@ Item {
     property bool filtering: false
     property var collapsed: JSON.parse(Prefs.collapsedSessions || "[]")
     readonly property bool showingActivity: Prefs.sidebarShowsActivity
-    readonly property var attention: Activity.entries(sessions, blocks, false).filter(e => e.state === "blocked" || e.state === "error")
+    // Blocked or failed tabs not yet seen, from Main; the eye's dot.
+    property var attention: []
 
     // A pane being dragged over the sidebar, in sidebar coordinates, and the
     // tab under it.

@@ -194,6 +194,8 @@ Item {
         background: card.surface
         themeBackground: Style.t.background
         ansiPalette: Style.t.palette || []
+        // Another client may own a wider grid; draw only inside the pane.
+        clip: true
         foreground: Style.t.text
         cursorColor: Style.t.brightForeground
         active: card.focused
