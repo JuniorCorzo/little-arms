@@ -306,7 +306,7 @@ enum HostInput {
     /// A terminal stream ended, failed to open, or was refused.
     StreamEnded { block: String, connection: u64, stream: u64, healthy: bool },
     /// Time to try a failed stream again.
-    RetryStream { block: String, connection: u64 },
+    RetryStream { block: String, connection: u64, retry: u64 },
     /// Blocks that left every session a moment ago, each with its mark;
     /// release any still gone since then.
     Vanished { blocks: Vec<(String, u64)> },
@@ -358,7 +358,8 @@ struct State {
     /// dropped keeps streaming (and notifying).
     wanted: HashSet<String>,
     /// Blocks whose stream is waiting out a retry backoff.
-    retry_pending: HashSet<String>,
+    retry_pending: HashMap<String, u64>,
+    next_retry: u64,
     /// Blocks that left every session, with the mark of that disappearance.
     vanishing: HashMap<String, u64>,
     next_vanish: u64,
@@ -590,7 +591,7 @@ impl State {
         let returned: Vec<String> = now
             .iter()
             .filter(|b| {
-                self.wanted.contains(*b) && !self.streams.contains_key(*b) && !self.retry_pending.contains(*b)
+                self.wanted.contains(*b) && !self.streams.contains_key(*b) && !self.retry_pending.contains_key(*b)
             })
             .cloned()
             .collect();
@@ -627,6 +628,9 @@ impl State {
             }
             self.opened.lock().unwrap().blocks.remove(gone);
             self.wanted.remove(gone);
+            // A retry still waiting must not keep a block that comes back
+            // (an undone close) from opening its stream.
+            self.retry_pending.remove(gone);
             release_terminal(gone);
         }
     }
@@ -687,7 +691,7 @@ impl State {
         let current = self.current.clone();
         for block in Self::terminal_blocks(self.view()) {
             // One waiting out its backoff reopens when the timer fires.
-            if !self.streams.contains_key(&block) && !self.retry_pending.contains(&block) {
+            if !self.streams.contains_key(&block) && !self.retry_pending.contains_key(&block) {
                 self.open_stream(current.clone(), block);
             }
         }
@@ -746,21 +750,26 @@ impl State {
         if !self.known.contains(&block) || self.control.is_closed() {
             return;
         }
-        self.retry_pending.insert(block.clone());
+        // Each retry has its own id, so a timer only acts for the retry it
+        // was set for.
+        self.next_retry += 1;
+        let retry = self.next_retry;
+        self.retry_pending.insert(block.clone(), retry);
         let failures = if healthy { 0 } else { self.retries.get(&block).copied().unwrap_or(0) + 1 };
         self.retries.insert(block.clone(), failures);
         let delay = (Duration::from_millis(250) * 2u32.pow(failures.min(6))).min(Duration::from_secs(15));
         let inbox = self.inbox.clone();
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            let _ = inbox.send(HostInput::RetryStream { block, connection });
+            let _ = inbox.send(HostInput::RetryStream { block, connection, retry });
         });
     }
 
     /// Reopen a block's stream, wherever its session is.
-    fn retry_stream(&mut self, block: String, connection: u64) {
-        // A timer from an older connection mustn't clear this one's backoff.
-        if connection != self.connection {
+    fn retry_stream(&mut self, block: String, connection: u64, retry: u64) {
+        // A timer from an older connection, or for an earlier retry, mustn't
+        // clear this one's backoff.
+        if connection != self.connection || self.retry_pending.get(&block) != Some(&retry) {
             return;
         }
         self.retry_pending.remove(&block);
@@ -1146,6 +1155,11 @@ impl State {
             .as_str()
             .and_then(|b| self.views.get(&s).and_then(|v| layer_of(v, b)))
             .and_then(|(w, _)| w["window_id"].as_str().map(str::to_string));
+        if let (Some(w), Some(bw)) = (args["window_id"].as_str(), block_window.as_deref())
+            && w != bw
+        {
+            return Err(rex_client::Error::Protocol(format!("pane {} isn't in tab {w}", args["block_id"])));
+        }
         let active_window = args["window_id"]
             .as_str()
             .map(str::to_string)
@@ -1287,8 +1301,22 @@ impl State {
                     send("com.superlogical.terminal.reset", json!({"session_id": s, "block_id": block, "args": {}}));
                 }
             }
-            "client.tab.next" => send("session.focus_next_window", json!({"session_id": s, "wrap": true})),
-            "client.tab.previous" => send("session.focus_previous_window", json!({"session_id": s, "wrap": true})),
+            // From the named pane's tab when there is one, else the active tab.
+            "client.tab.next" | "client.tab.previous" => match args["block_id"].as_str().and(active_window.clone()) {
+                Some(from) => {
+                    let windows = self.views.get(&s).and_then(|v| v["windows"].as_array().cloned()).unwrap_or_default();
+                    if let Some(pos) = windows.iter().position(|w| w["window_id"] == from.as_str()) {
+                        let n = windows.len();
+                        let next = if name == "client.tab.next" { (pos + 1) % n } else { (pos + n - 1) % n };
+                        send("session.focus_window", json!({"session_id": s, "window_id": windows[next]["window_id"]}));
+                    }
+                }
+                None => {
+                    let method =
+                        if name == "client.tab.next" { "session.focus_next_window" } else { "session.focus_previous_window" };
+                    send(method, json!({"session_id": s, "wrap": true}));
+                }
+            },
             "client.tab.goto" => {
                 let windows = self.views.get(&s).and_then(|v| v["windows"].as_array().cloned()).unwrap_or_default();
                 // An index given must be a whole number from 1 (or negative for

@@ -543,9 +543,9 @@ impl HostTask {
                     st.stream_ended(block, connection, stream, healthy);
                 }
             }
-            HostInput::RetryStream { block, connection } => {
+            HostInput::RetryStream { block, connection, retry } => {
                 if let Some(st) = self.state.as_mut() {
-                    st.retry_stream(block, connection);
+                    st.retry_stream(block, connection, retry);
                 }
             }
             HostInput::Vanished { blocks } => {
@@ -703,7 +703,8 @@ impl State {
             blocks: HashMap::new(),
             streams: HashMap::new(),
             wanted: HashSet::new(),
-            retry_pending: HashSet::new(),
+            retry_pending: HashMap::new(),
+            next_retry: 0,
             vanishing: HashMap::new(),
             next_vanish: 0,
             retries: HashMap::new(),
