@@ -680,6 +680,7 @@ impl State {
             next_stream: 1,
             connection: 0,
             owned: HashMap::new(),
+            me: String::new(),
             sizes: HashMap::new(),
             theme: None,
             known: HashSet::new(),
@@ -694,9 +695,14 @@ impl State {
         self.control = control;
         self.endpoint = endpoint;
         self.connection += 1;
+        // Streams belong to the old connection; remember which blocks had
+        // one, so background tabs keep streaming (and notifying) after a
+        // reconnect, not only the one on screen.
+        let had: Vec<String> = self.streams.keys().cloned().collect();
         self.streams.clear();
         self.retries.clear();
         self.owned.clear();
+        self.me.clear();
         // Titles and programs may have changed while we were away (a server
         // restart resumes programs), so look them up again.
         self.blocks.clear();
@@ -710,6 +716,11 @@ impl State {
         // Blocks closed while we were away.
         self.prune();
         self.dirty = Dirty { view: true, blocks: true, sessions: true };
+        for block in had {
+            if let Some(session) = self.session_of(&block) {
+                self.open_stream(session, block);
+            }
+        }
     }
 
     /// Claim the shown terminals again and send their sizes, after a reconnect.

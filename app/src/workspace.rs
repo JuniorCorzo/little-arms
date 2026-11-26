@@ -337,8 +337,11 @@ struct State {
     next_stream: u64,
     /// Counts connections, so a stream of an old one can't touch the new one.
     connection: u64,
-    /// The blocks we own, each with the session that holds it.
+    /// The blocks we own, each with the session that holds it. Another
+    /// client can take one; `refresh_view` notices and drops it here.
     owned: HashMap<String, String>,
+    /// This connection's client id, learned from our first claim.
+    me: String,
     sizes: HashMap<String, (i32, i32, i32, i32)>,
     theme: Option<Value>,
     /// Every terminal block in any attached session, to notice ones that go.
@@ -550,6 +553,7 @@ impl State {
                 self.views.insert(session.to_string(), view);
             }
         }
+        self.note_owners(session);
         self.prune();
         if session == self.current {
             self.show_current().await;
@@ -802,10 +806,12 @@ impl State {
                 }
             }
             Command::Key(block, key) => {
+                self.reclaim(&block).await;
                 let s = session_of(self, &block);
                 self.control.send("client.key", json!({"session_id": s, "block_id": block, "key": key}));
             }
             Command::Write(block, text) => {
+                self.reclaim(&block).await;
                 // Committed input-method text goes down the same ordered path as
                 // keys, so it can't overtake (or be overtaken by) typing.
                 let s = session_of(self, &block);
@@ -814,6 +820,7 @@ impl State {
                 self.control.send("client.key", json!({"session_id": s, "block_id": block, "key": key}));
             }
             Command::Paste(block, text) => {
+                self.reclaim(&block).await;
                 let s = session_of(self, &block);
                 self.control.send(
                     "block.event",
@@ -821,6 +828,7 @@ impl State {
                 );
             }
             Command::BlockEvent(block, kind, payload) => {
+                self.reclaim(&block).await;
                 let s = session_of(self, &block);
                 self.control.send(
                     "block.event",
@@ -865,6 +873,45 @@ impl State {
         Ok(())
     }
 
+    /// Take a block back when we use it after another client took it, and
+    /// give it our size again.
+    async fn reclaim(&mut self, block: &str) {
+        if self.owned.contains_key(block) || !self.sizes.contains_key(block) {
+            return;
+        }
+        self.own(block).await;
+        if let Some(&(cols, rows, cw, ch)) = self.sizes.get(block) {
+            let s = self.session_of(block).unwrap_or_else(|| self.current.clone());
+            self.control.send(
+                "com.superlogical.terminal.resize",
+                json!({"session_id": s, "block_id": block,
+                       "args": {"columns": cols, "rows": rows, "cell_width_px": cw, "cell_height_px": ch}}),
+            );
+        }
+    }
+
+    /// Forget blocks another client now owns, so the next use takes them back.
+    fn note_owners(&mut self, session: &str) {
+        if self.me.is_empty() {
+            return;
+        }
+        let Some(view) = self.views.get(session) else { return };
+        let mut lost = Vec::new();
+        for window in view["windows"].as_array().into_iter().flatten() {
+            for layer in window["layers"].as_array().into_iter().flatten() {
+                for b in layer["blocks"].as_array().into_iter().flatten() {
+                    let (Some(id), Some(owner)) = (b["block_id"].as_str(), b["owner"].as_str()) else { continue };
+                    if owner != self.me && self.owned.contains_key(id) {
+                        lost.push(id.to_string());
+                    }
+                }
+            }
+        }
+        for id in lost {
+            self.owned.remove(&id);
+        }
+    }
+
     /// Claim a block so it takes its size and colors from us.
     async fn own(&mut self, block: &str) {
         if self.owned.contains_key(block) {
@@ -875,6 +922,14 @@ impl State {
             .control
             .call("session.own_block", json!({"session_id": session, "block_ids": [block], "mode": "take"}))
             .await;
+        if let Ok(result) = &claimed
+            && self.me.is_empty()
+        {
+            let entry = result["blocks"].as_array().and_then(|b| b.iter().find(|e| e["block_id"] == block));
+            if let Some(owner) = entry.and_then(|e| e["owner"].as_str()) {
+                self.me = owner.to_string();
+            }
+        }
         if claimed.is_ok() {
             if let Some(theme) = &self.theme {
                 self.control.send(
