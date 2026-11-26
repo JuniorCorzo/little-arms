@@ -4,6 +4,8 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+
+#include <optional>
 #include <QtQml/qqmlregistration.h>
 
 class QQmlEngine;
@@ -28,6 +30,7 @@ class Notifier : public QObject
 
 public:
     explicit Notifier(QObject *parent = nullptr);
+    ~Notifier() override;
     static Notifier *instance();
     static Notifier *create(QQmlEngine *, QJSEngine *);
 
@@ -43,10 +46,17 @@ signals:
     void terminalNotified(const QString &blockId, const QString &title, const QString &body);
 
 private:
+    struct Next {
+        QString title, body, sessionId, windowId;
+    };
     struct Pending {
         QObject *proc = nullptr;
         QString id; // the notification id notify-send printed, for replacing it
+        // A newer notification for the tab, held until `id` arrives so it
+        // can replace this one instead of showing beside it.
+        std::optional<Next> next;
     };
+    void sendQueued(const QString &key);
     QHash<QString, Pending> m_pending; // by tab
     QList<QString> m_order;            // tabs, oldest first
 };

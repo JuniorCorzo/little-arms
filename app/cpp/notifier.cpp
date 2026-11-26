@@ -6,26 +6,39 @@
 #include <QQmlEngine>
 #include <QStandardPaths>
 
-#include <atomic>
+#include <mutex>
 
 namespace {
-// Read from the network thread, so atomic. The notifier lives as long as
-// the app.
-std::atomic<Notifier *> g_notifier{nullptr};
+// Terminal callbacks on the network thread post to the notifier. The mutex
+// spans the post and the destructor's reset, so a post never reaches a
+// notifier that's being destroyed (Qt drops events still queued for it).
+std::mutex g_mutex;
+Notifier *g_notifier = nullptr;
 }
 
 Notifier::Notifier(QObject *parent) : QObject(parent)
 {
     // However QML makes the singleton, terminals reach this one.
-    Notifier *none = nullptr;
-    g_notifier.compare_exchange_strong(none, this);
+    std::lock_guard lock(g_mutex);
+    if (!g_notifier)
+        g_notifier = this;
+}
+
+Notifier::~Notifier()
+{
+    std::lock_guard lock(g_mutex);
+    if (g_notifier == this)
+        g_notifier = nullptr;
 }
 
 Notifier *Notifier::instance()
 {
-    if (!g_notifier.load())
-        new Notifier(QCoreApplication::instance());
-    return g_notifier.load();
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_notifier)
+            return g_notifier;
+    }
+    return new Notifier(QCoreApplication::instance());
 }
 
 Notifier *Notifier::create(QQmlEngine *, QJSEngine *)
@@ -47,8 +60,13 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
     const QString key = sessionId + QLatin1Char('/') + windowId;
 
     // Replace this tab's notification instead of stacking another, and stop
-    // waiting on the old one.
+    // waiting on the old one. Until the old one's id is known there's
+    // nothing to replace yet, so the newest waits for it.
     QString replaceId;
+    if (auto it = m_pending.find(key); it != m_pending.end() && it->id.isEmpty()) {
+        it->next = Next{title, body, sessionId, windowId};
+        return;
+    }
     if (auto it = m_pending.find(key); it != m_pending.end()) {
         replaceId = it->id;
         if (auto *old = qobject_cast<QProcess *>(it->proc)) {
@@ -80,7 +98,7 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
     args << QStringLiteral("--") << (title.isEmpty() ? QStringLiteral("Little Arms") : title) << body;
     proc->setProgram(QStringLiteral("notify-send"));
     proc->setArguments(args);
-    m_pending.insert(key, {proc, QString()});
+    m_pending.insert(key, Pending{proc, QString(), std::nullopt});
     m_order.append(key);
 
     connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc, key] {
@@ -89,13 +107,20 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
         if (it == m_pending.end() || it->proc != proc || !it->id.isEmpty() || !proc->canReadLine())
             return;
         it->id = QString::fromUtf8(proc->readLine()).trimmed();
+        if (it->next)
+            sendQueued(key);
     });
     auto finish = [this, proc, key] {
+        std::optional<Next> next;
         if (auto it = m_pending.find(key); it != m_pending.end() && it->proc == proc) {
+            next = it->next;
             m_pending.erase(it);
             m_order.removeAll(key);
         }
         proc->deleteLater();
+        // It ended before its id came (or failed): show the held one fresh.
+        if (next)
+            send(next->title, next->body, next->sessionId, next->windowId);
     };
     connect(proc, &QProcess::finished, this, [this, proc, sessionId, windowId, finish](int, QProcess::ExitStatus) {
         const QList<QByteArray> lines = proc->readAllStandardOutput().split('\n');
@@ -110,10 +135,21 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
     proc->start();
 }
 
+void Notifier::sendQueued(const QString &key)
+{
+    auto it = m_pending.find(key);
+    if (it == m_pending.end() || !it->next)
+        return;
+    const Next next = *it->next;
+    it->next.reset();
+    send(next.title, next.body, next.sessionId, next.windowId);
+}
+
 void Notifier::terminalNotification(const QString &blockId, const QString &title, const QString &body)
 {
     // Created by QML on the GUI thread at startup; never create it here.
-    Notifier *n = g_notifier.load();
+    std::lock_guard lock(g_mutex);
+    Notifier *n = g_notifier;
     if (!n)
         return;
     QMetaObject::invokeMethod(n, [n, blockId, title, body] { emit n->terminalNotified(blockId, title, body); },
