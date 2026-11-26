@@ -99,6 +99,15 @@ Item {
         }
         const wanted = {};
         for (const item of items) wanted[item.blockId] = item;
+        // A dragged pane that leaves (another tab shown, or it closed) takes
+        // its drag with it, as if the drag were cancelled.
+        if (dragBlockId && !wanted[dragBlockId]) {
+            const wasDragging = dragging;
+            dragging = false;
+            dragBlockId = "";
+            drop = null;
+            if (wasDragging) area.paneDragEnded();
+        }
         for (let i = panes.count - 1; i >= 0; i--)
             if (!wanted[panes.get(i).blockId]) panes.remove(i);
         for (const item of items) {
@@ -402,6 +411,7 @@ Item {
                 width: Math.min(implicitWidth, 190)
                 elide: Text.ElideRight
                 text: Actions.displayTitle(ghost.info) || "shell"
+                textFormat: Text.PlainText
                 color: Style.t.text
                 font.family: Style.uiFont
                 font.pixelSize: 13
@@ -455,6 +465,7 @@ Item {
                         width: Math.min(implicitWidth, 170)
                         elide: Text.ElideRight
                         text: Actions.displayTitle(chip.info) || "shell"
+                        textFormat: Text.PlainText
                         color: Style.t.text
                         font.family: Style.uiFont
                         font.pixelSize: 13
