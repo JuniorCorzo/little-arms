@@ -58,4 +58,6 @@ package() {
   # Licenses for libghostty-vt and the code it links, which are in the binary.
   install -d "$pkgdir/usr/share/licenses/$pkgname"
   cp -r third_party/libghostty-vt/share/licenses/libghostty-vt "$pkgdir/usr/share/licenses/$pkgname/"
+  # The interface icons come from Lucide.
+  install -Dm644 LICENSES/lucide-ISC.txt "$pkgdir/usr/share/licenses/$pkgname/lucide-ISC.txt"
 }

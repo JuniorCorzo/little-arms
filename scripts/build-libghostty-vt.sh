@@ -20,7 +20,8 @@ case "$zig" in
   *) echo "libghostty-vt $version needs zig 0.17 or newer (found $zig)" >&2; exit 1 ;;
 esac
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+# The physical path: Zig can't find its generated files through a symlink.
+root=$(cd "$(dirname "$0")/.." && pwd -P)
 prefix=${1:-$root/third_party/libghostty-vt}
 work=$root/third_party/build
 src=libghostty-vt-$version.tar.gz
@@ -76,5 +77,9 @@ for pair in \
   done
   [ "$found" = 1 ] || { echo "no license found for $name in $dir" >&2; exit 1; }
 done
+
+# uucode's license refers to notices its archive leaves out; they're kept
+# in LICENSES/uucode.
+cp "$root/LICENSES/uucode/LICENSE_unicode" "$root/LICENSES/uucode/LICENSE_Bjoern_Hoehrmann" "$licenses/uucode/"
 
 echo "libghostty-vt $version is in $prefix"
