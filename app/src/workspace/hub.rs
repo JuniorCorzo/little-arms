@@ -56,6 +56,8 @@ pub(super) enum HostCmd {
     NewSession { token: u64, label: Option<String> },
     Command(Command),
     Theme(Value),
+    /// The app is quitting: hang up cleanly and stay down.
+    Quit,
 }
 
 /// What changed on a host since its last update. `None` fields didn't.
@@ -437,6 +439,14 @@ impl HostTask {
                     st.control.close();
                 }
             }
+            HostCmd::Quit => {
+                // A close frame, not a dropped socket, so the server forgets
+                // this client instead of keeping it as "connection lost".
+                self.parked = true;
+                if let Some(st) = self.state.take() {
+                    st.control.close();
+                }
+            }
             HostCmd::Theme(theme) => {
                 self.theme = Some(theme.clone());
                 if let Some(st) = self.state.as_mut() {
@@ -762,6 +772,11 @@ impl Hub {
             }
             Command::CallHost(host, method, params) => self.send(&host, HostCmd::Command(Command::Call(method, params))),
             Command::ProbeHost(id, address) => self.probe(id, address),
+            Command::Quit => {
+                for slot in &self.slots {
+                    slot.send(HostCmd::Quit);
+                }
+            }
             Command::RetryHost(host) => {
                 if let Some(slot) = self.slot(&host) {
                     slot.wake.notify_one();

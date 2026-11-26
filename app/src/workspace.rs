@@ -139,6 +139,8 @@ enum Command {
     RequestHost(String, String, String, Value),
     ProbeHost(String, String),
     RetryHost(String),
+    /// The app is quitting; close every connection.
+    Quit,
 }
 
 impl qobject::Workspace {
@@ -173,7 +175,8 @@ impl qobject::Workspace {
                 let _ = done_tx.send(());
             })
             .expect("spawn rex thread");
-        *RUNTIME.lock().unwrap() = Some(Runtime { stop, done });
+        let commands = self.rust().commands.clone().expect("commands");
+        *RUNTIME.lock().unwrap() = Some(Runtime { commands, stop, done });
     }
 
     fn command(&self, cmd: Command) {
@@ -244,6 +247,7 @@ impl qobject::Workspace {
 
 /// The running tokio runtime, for `shutdown`.
 struct Runtime {
+    commands: mpsc::UnboundedSender<Command>,
     stop: oneshot::Sender<()>,
     done: std::sync::mpsc::Receiver<()>,
 }
@@ -256,6 +260,12 @@ static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
 /// which die with the engine and the app.
 pub fn shutdown(timeout: Duration) {
     let Some(runtime) = RUNTIME.lock().unwrap().take() else { return };
+    // Hang up properly first, so each server drops this client at once
+    // rather than listing it as "connection lost". The close frames need a
+    // moment on the network thread.
+    if runtime.commands.send(Command::Quit).is_ok() {
+        std::thread::sleep(Duration::from_millis(150));
+    }
     let _ = runtime.stop.send(());
     if runtime.done.recv_timeout(timeout).is_err() {
         eprintln!("little-arms: network thread didn't stop in {timeout:?}");
@@ -805,7 +815,8 @@ impl State {
             | Command::CallHost(..)
             | Command::RequestHost(..)
             | Command::ProbeHost(..)
-            | Command::RetryHost(..) => {}
+            | Command::RetryHost(..)
+            | Command::Quit => {}
             Command::Theme(theme) => {
                 self.theme = Some(theme.clone());
                 // Each block belongs to its own session; naming another one
