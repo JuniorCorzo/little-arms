@@ -51,7 +51,7 @@ Item {
         // Every button and the wheel stop here, so nothing reaches the
         // terminals underneath while Settings is open.
         MouseArea { anchors.fill: parent; enabled: settings.open; acceptedButtons: Qt.AllButtons
-            onClicked: settings.hide(); onWheel: wheel => wheel.accepted = true }
+            onClicked: mouse => { if (mouse.button === Qt.LeftButton) settings.hide(); }; onWheel: wheel => wheel.accepted = true }
     }
 
     Rectangle {

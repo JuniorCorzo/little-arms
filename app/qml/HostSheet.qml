@@ -163,7 +163,8 @@ Item {
     }
 
     // Clicking outside dismisses.
-    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: sheet.hide()
+    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons
+        onClicked: mouse => { if (mouse.button === Qt.LeftButton) sheet.hide(); }
         onWheel: wheel => wheel.accepted = true }
 
     Rectangle {

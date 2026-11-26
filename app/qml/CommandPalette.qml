@@ -198,7 +198,8 @@ Item {
     ListModel { id: results }
 
     // Clicking outside dismisses, with no dimming: Rex doesn't dim.
-    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: cmd.hide()
+    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons
+        onClicked: mouse => { if (mouse.button === Qt.LeftButton) cmd.hide(); }
         onWheel: wheel => wheel.accepted = true }
 
     Rectangle {
