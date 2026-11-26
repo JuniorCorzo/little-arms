@@ -12,7 +12,8 @@ struct TextLink {
 
 // The URL in `text` that covers index `at`, if there is one. It finds
 // http://, https:// and file:// URLs, and a bare localhost:PORT or
-// 127.0.0.1:PORT, which comes back as http://. Punctuation that ends a
+// 127.0.0.1:PORT (with any path, query or fragment), which comes back as
+// http://. A scheme must start a word. Punctuation that ends a
 // sentence, and a closing bracket with no opening one in the URL, are left
 // out, so "(see https://example.com)." gives "https://example.com".
 TextLink findLinkAt(const QString &text, qsizetype at);

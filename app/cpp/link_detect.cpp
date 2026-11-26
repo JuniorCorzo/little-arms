@@ -28,9 +28,11 @@ qsizetype trimmedEnd(const QString &text, qsizetype start, qsizetype end)
 
 TextLink findLinkAt(const QString &text, qsizetype at)
 {
+    // A scheme starts a word, so "abchttps://x" isn't a link. A bare port
+    // can go straight into a path, a query or a fragment.
     static const QRegularExpression re(
-        QStringLiteral(R"((?:https?|file)://[^\s<>"'`]+)"
-                       R"(|(?<![\w.@/:-])(?:localhost|127\.0\.0\.1):\d{1,5}\b(?:/[^\s<>"'`]*)?)"),
+        QStringLiteral(R"((?<!\w)(?:https?|file)://[^\s<>"'`]+)"
+                       R"(|(?<![\w.@/:-])(?:localhost|127\.0\.0\.1):\d{1,5}\b(?:[/?#][^\s<>"'`]*)?)"),
         QRegularExpression::CaseInsensitiveOption);
     if (at < 0 || at >= text.size())
         return {};

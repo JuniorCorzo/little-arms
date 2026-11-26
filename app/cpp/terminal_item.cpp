@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 using namespace Qt::StringLiterals;
 
@@ -492,8 +493,8 @@ void TerminalItem::onOutput()
 {
     if (m_core)
         m_core->notified();
-    // Output can move or rewrite the link under the pointer.
-    if (!m_linkUrl.isEmpty())
+    // Output can move, rewrite or bring a link under the pointer.
+    if (m_hovering && m_ctrlHeld)
         updateHoverLink();
     update();
 }
@@ -501,12 +502,15 @@ void TerminalItem::onOutput()
 void TerminalItem::scrollToBottom()
 {
     if (!m_core) return;
-    std::lock_guard lock(m_core->mutex);
-    if (m_core->terminal) {
-        GhosttyTerminalScrollViewport bottom{};
-        bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
-        ghostty_terminal_scroll_viewport(m_core->terminal, bottom);
+    {
+        std::lock_guard lock(m_core->mutex);
+        if (m_core->terminal) {
+            GhosttyTerminalScrollViewport bottom{};
+            bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
+            ghostty_terminal_scroll_viewport(m_core->terminal, bottom);
+        }
     }
+    updateHoverLink();
     update();
 }
 
@@ -1255,13 +1259,17 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
         payload[u"mods"] = modsString(event->modifiers());
         emit wheelInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
     } else {
-        std::lock_guard lock(m_core->mutex);
-        if (m_core->terminal) {
-            GhosttyTerminalScrollViewport delta{};
-            delta.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
-            delta.value.delta = whole;
-            ghostty_terminal_scroll_viewport(m_core->terminal, delta);
+        {
+            std::lock_guard lock(m_core->mutex);
+            if (m_core->terminal) {
+                GhosttyTerminalScrollViewport delta{};
+                delta.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
+                delta.value.delta = whole;
+                ghostty_terminal_scroll_viewport(m_core->terminal, delta);
+            }
         }
+        // A different line is under the pointer now.
+        updateHoverLink();
     }
     update();
     event->accept();
@@ -1564,7 +1572,8 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
     // even while a program is tracking it.
     if (!(event->modifiers() & Qt::ShiftModifier) && mouseMode() != 0) {
         m_reportedButtons |= event->button();
-        sendMouse("press", event->button(), event->buttons(), event->position(), event->modifiers());
+        sendMouse("press", event->button(), event->buttons() & m_reportedButtons, event->position(),
+                  event->modifiers());
         // The program has the mouse, so no click sequence carries on past it.
         if (m_core) {
             std::lock_guard lock(m_core->mutex);
@@ -1590,7 +1599,8 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
 {
     if (m_reportedButtons & event->button()) {
         m_reportedButtons &= ~event->button();
-        sendMouse("release", event->button(), event->buttons(), event->position(), event->modifiers());
+        sendMouse("release", event->button(), event->buttons() & m_reportedButtons, event->position(),
+                  event->modifiers());
     } else if (event->button() == Qt::LeftButton && m_selectDrag != SelectDrag::None) {
         selectRelease(event->position(), boundingRect().contains(event->position()));
     }
@@ -1600,11 +1610,13 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
 void TerminalItem::mouseMoveEvent(QMouseEvent *event)
 {
     // A drag: button-event (1002) and any-event (1003) tracking report it,
-    // once per cell.
-    if (m_reportedButtons && !(event->modifiers() & Qt::ShiftModifier) && mouseMode() >= 1002) {
+    // once per cell, with only the buttons the program saw pressed. One
+    // that opened a link, or made a selection, stays ours.
+    const Qt::MouseButtons reported = event->buttons() & m_reportedButtons;
+    if (reported && !(event->modifiers() & Qt::ShiftModifier) && mouseMode() >= 1002) {
         const QPoint cell(int(event->position().x() / m_cellWidth), int(event->position().y() / m_cellHeight));
         if (cell != m_lastMouseCell)
-            sendMouse("motion", Qt::NoButton, event->buttons(), event->position(), event->modifiers());
+            sendMouse("motion", Qt::NoButton, reported, event->position(), event->modifiers());
     } else if (m_selectDrag != SelectDrag::None && (event->buttons() & Qt::LeftButton)) {
         selectDrag(event->position());
     }
@@ -1664,13 +1676,27 @@ static QByteArray hyperlinkAt(GhosttyTerminal t, GhosttyPointCoordinate cell)
     return uri;
 }
 
-static bool rowWraps(GhosttyTerminal t, uint32_t row)
+// A cell by screen coordinates: scrollback and the active area, whatever
+// the viewport shows.
+static bool screenRef(GhosttyTerminal t, GhosttyPointCoordinate cell, GhosttyGridRef &out)
+{
+    GhosttyPoint p{};
+    p.tag = GHOSTTY_POINT_TAG_SCREEN;
+    p.value.coordinate = cell;
+    out = {};
+    return ghostty_terminal_grid_ref(t, p, &out) == GHOSTTY_SUCCESS;
+}
+
+// Whether screen row `row` soft-wraps onto the next. Nullopt if it can't be read.
+static std::optional<bool> rowWraps(GhosttyTerminal t, uint32_t row)
 {
     GhosttyGridRef ref{};
     GhosttyRow raw = 0;
     bool wraps = false;
-    return viewportRef(t, {0, row}, ref) && ghostty_grid_ref_row(&ref, &raw) == GHOSTTY_SUCCESS
-        && ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &wraps) == GHOSTTY_SUCCESS && wraps;
+    if (!screenRef(t, {0, row}, ref) || ghostty_grid_ref_row(&ref, &raw) != GHOSTTY_SUCCESS
+        || ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &wraps) != GHOSTTY_SUCCESS)
+        return std::nullopt;
+    return wraps;
 }
 
 QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
@@ -1702,27 +1728,59 @@ QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
     }
 
     // A URL in the text: search the whole line, across soft wraps, so a long
-    // URL that wrapped is found from any of its rows.
+    // URL that wrapped is found from any of its rows. The line is read in
+    // screen rows, so the part of it scrolled out of view still counts.
+    GhosttyGridRef hereRef{};
+    GhosttyPointCoordinate hereScreen{};
+    size_t totalRows = 0;
+    if (!viewportRef(t, here, hereRef)
+        || ghostty_terminal_point_from_grid_ref(t, &hereRef, GHOSTTY_POINT_TAG_SCREEN, &hereScreen) != GHOSTTY_SUCCESS
+        || ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, &totalRows) != GHOSTTY_SUCCESS)
+        return {};
+    const int64_t screenRow = hereScreen.y;
+    const int64_t viewTop = screenRow - row; // the screen row at the top of the viewport
     constexpr int kMaxWrappedRows = 16;
-    int top = row, bottom = row;
-    while (top > 0 && row - top < kMaxWrappedRows && rowWraps(t, uint32_t(top - 1)))
+    // Whether the line may go on past what was read, above or below.
+    bool openAbove = false, openBelow = false;
+    int64_t top = screenRow, bottom = screenRow;
+    while (top > 0) {
+        const std::optional<bool> wraps = rowWraps(t, uint32_t(top - 1));
+        if (!wraps || !*wraps) {
+            openAbove = !wraps;
+            break;
+        }
+        if (screenRow - top >= kMaxWrappedRows) {
+            openAbove = true;
+            break;
+        }
         --top;
-    while (bottom + 1 < grid.rows && bottom - row < kMaxWrappedRows && rowWraps(t, uint32_t(bottom)))
+    }
+    while (true) {
+        const std::optional<bool> wraps = rowWraps(t, uint32_t(bottom));
+        if (!wraps || !*wraps) {
+            openBelow = !wraps;
+            break;
+        }
+        if (bottom + 1 >= int64_t(totalRows) || bottom - screenRow >= kMaxWrappedRows) {
+            openBelow = true;
+            break;
+        }
         ++bottom;
+    }
     QString text;
-    std::vector<QPoint> cellOf; // the cell each UTF-16 unit of `text` came from
+    std::vector<QPoint> cellOf; // the cell each UTF-16 unit of `text` came from, in screen rows
     qsizetype at = -1;
     uint32_t cps[16];
-    for (int r = top; r <= bottom; ++r) {
+    for (int64_t r = top; r <= bottom; ++r) {
         for (int c = 0; c < grid.cols; ++c) {
             GhosttyGridRef ref{};
             GhosttyCell raw = 0;
             GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
-            if (!viewportRef(t, {uint16_t(c), uint32_t(r)}, ref) || ghostty_grid_ref_cell(&ref, &raw) != GHOSTTY_SUCCESS)
-                continue;
+            if (!screenRef(t, {uint16_t(c), uint32_t(r)}, ref) || ghostty_grid_ref_cell(&ref, &raw) != GHOSTTY_SUCCESS)
+                return {};
             ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
             if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) {
-                if (r == row && c == col)
+                if (r == screenRow && c == col)
                     at = text.size() - 1;
                 continue;
             }
@@ -1731,18 +1789,24 @@ QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
             const QString glyph = got == GHOSTTY_SUCCESS && n > 0
                 ? QString::fromUcs4(reinterpret_cast<const char32_t *>(cps), qsizetype(n))
                 : QStringLiteral(" ");
-            if (r == row && c == col)
+            if (r == screenRow && c == col)
                 at = text.size();
             text += glyph;
-            cellOf.insert(cellOf.end(), size_t(glyph.size()), QPoint(c, r));
+            cellOf.insert(cellOf.end(), size_t(glyph.size()), QPoint(c, int(r - viewTop)));
         }
     }
     const TextLink link = findLinkAt(text, at);
     if (!link.isValid())
         return {};
+    // A link running into a line we couldn't read to its end would open cut
+    // short, so it doesn't open at all.
+    if ((openAbove && link.start == 0) || (openBelow && link.end == text.size()))
+        return {};
     if (spans) {
         for (qsizetype i = link.start; i < link.end; ++i) {
             const QPoint cell = cellOf[size_t(i)];
+            if (cell.y() < 0 || cell.y() >= grid.rows)
+                continue; // out of view
             if (spans->empty() || spans->back().row != cell.y())
                 spans->push_back({cell.y(), cell.x(), cell.x()});
             else
