@@ -933,7 +933,9 @@ impl State {
     /// Take a block back when we use it after another client took it, and
     /// give it our size again.
     async fn reclaim(&mut self, block: &str) {
-        if self.owned.contains_key(block) || !self.sizes.contains_key(block) {
+        // A click can come before the pane's first size; take it anyway, and
+        // the size follows when the pane reports one.
+        if self.owned.contains_key(block) {
             return;
         }
         self.own(block, true).await;
@@ -1019,8 +1021,8 @@ impl State {
             "pane.focus_previous", "pane.minimize_all_floating", "pane.minimize_floating", "pane.move.down",
             "pane.move.left", "pane.move.right", "pane.move.up", "pane.new_floating", "pane.reset",
             "pane.split.auto", "pane.split.down", "pane.split.left", "pane.split.right", "pane.split.up",
-            "pane.zoom", "session.close", "session.move_down", "session.move_up", "session.new", "session.next",
-            "session.previous", "session.rename", "session.undo_close",
+            "pane.zoom", "session.close", "session.move_down", "session.move_up", "session.rename",
+            "session.undo_close",
         ];
         let direction = args["direction"].as_str().unwrap_or_default();
         let name = match name {
@@ -1080,6 +1082,9 @@ impl State {
         let c = self.control.clone();
         let mut ops: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = rex_client::Result<Value>> + Send>>> = Vec::new();
         let mut send = |method: &str, payload: Value| ops.push(Box::pin(c.start(method, payload)));
+        // Set when the action's target doesn't exist, so a caller hears so
+        // instead of a success that did nothing.
+        let mut missing: Option<String> = None;
         match name.as_str() {
             "client.tab.new" => send("session.new_window", json!({"session_id": s, "layout": new_block, "focus": true})),
             "pane.split.right" | "pane.split.auto" => send("session.new_split", split("horizontal", "after")),
@@ -1173,12 +1178,22 @@ impl State {
                     send("session.swap_blocks", json!({"session_id": s, "block_id": block, "other_block_id": other}));
                 }
             }
+            // A request naming a pane starts from that pane: focus it first,
+            // in the same ordered batch, then move.
             "pane.focus.left" | "pane.focus.right" | "pane.focus.up" | "pane.focus.down" => {
+                if let Some(block) = args["block_id"].as_str() {
+                    send("session.focus_block", json!({"session_id": s, "block_id": block}));
+                }
                 let dir = name.rsplit('.').next().unwrap_or("right");
                 send("session.focus_direction", json!({"session_id": s, "direction": dir, "wrap": false}));
             }
-            "pane.focus_next" => send("session.focus_next_pane", json!({"session_id": s, "wrap": true})),
-            "pane.focus_previous" => send("session.focus_previous_pane", json!({"session_id": s, "wrap": true})),
+            "pane.focus_next" | "pane.focus_previous" => {
+                if let Some(block) = args["block_id"].as_str() {
+                    send("session.focus_block", json!({"session_id": s, "block_id": block}));
+                }
+                let method = if name == "pane.focus_next" { "session.focus_next_pane" } else { "session.focus_previous_pane" };
+                send(method, json!({"session_id": s, "wrap": true}));
+            }
             "pane.reset" => {
                 if let Some(block) = focused {
                     send("com.superlogical.terminal.reset", json!({"session_id": s, "block_id": block, "args": {}}));
@@ -1195,8 +1210,9 @@ impl State {
                 } else {
                     windows.get((index.max(1) - 1) as usize)
                 };
-                if let Some(w) = pick {
-                    send("session.focus_window", json!({"session_id": s, "window_id": w["window_id"]}));
+                match pick {
+                    Some(w) => send("session.focus_window", json!({"session_id": s, "window_id": w["window_id"]})),
+                    None => missing = Some(format!("there's no tab {index}")),
                 }
             }
             "client.tab.close" => {
@@ -1257,8 +1273,19 @@ impl State {
             }
         }
         drop(send);
+        // Every request already went out, so wait for all of them before
+        // answering, and report the first that failed.
+        let mut failed = None;
         for op in ops {
-            op.await?;
+            if let Err(e) = op.await {
+                failed.get_or_insert(e);
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        if let Some(what) = missing {
+            return Err(rex_client::Error::Protocol(what));
         }
         Ok(())
     }
