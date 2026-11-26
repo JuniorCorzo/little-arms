@@ -28,14 +28,38 @@ pub(super) const LOCAL: &str = "local";
 
 /// Every live control connection, so quitting can hang them all up at once
 /// instead of waiting behind a host's queued work.
-static LIVE: std::sync::Mutex<Vec<Control>> = std::sync::Mutex::new(Vec::new());
+static LIVE: std::sync::Mutex<Vec<rex_client::Hangup>> = std::sync::Mutex::new(Vec::new());
 /// Set while quitting, so no host starts a new connection.
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Register a connection the moment its handshake finishes. One that opens
+/// while the app is quitting is closed at once; `hang_up_all` still waits
+/// for its close frame.
 fn track(control: &Control) {
     let mut live = LIVE.lock().unwrap();
     live.retain(|c| !c.is_hung_up());
-    live.push(control.clone());
+    live.push(control.hangup());
+    if quitting() {
+        control.close();
+    }
+}
+
+/// Closes a tracked connection that's dropped before it's handed on: a
+/// bootstrap that failed or timed out mustn't stay open in `LIVE`.
+struct CloseUnlessKept(Option<Control>);
+
+impl CloseUnlessKept {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CloseUnlessKept {
+    fn drop(&mut self) {
+        if let Some(control) = self.0.take() {
+            control.close();
+        }
+    }
 }
 
 fn quitting() -> bool {
@@ -46,13 +70,23 @@ fn quitting() -> bool {
 /// `deadline`) for each writer to send its close frame. A server then drops
 /// this client at once instead of listing it as "connection lost".
 pub(super) fn hang_up_all(deadline: Duration) {
-    QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
-    let live = std::mem::take(&mut *LIVE.lock().unwrap());
-    for control in &live {
-        control.close();
+    {
+        // Under the lock, so a connection registering now either lands in
+        // the list below or sees the flag and closes itself.
+        let _live = LIVE.lock().unwrap();
+        QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     let until = std::time::Instant::now() + deadline;
-    while std::time::Instant::now() < until && live.iter().any(|c| !c.is_hung_up()) {
+    let mut closing: Vec<rex_client::Hangup> = Vec::new();
+    loop {
+        for control in std::mem::take(&mut *LIVE.lock().unwrap()) {
+            control.close();
+            closing.push(control);
+        }
+        closing.retain(|c| !c.is_hung_up());
+        if closing.is_empty() || std::time::Instant::now() >= until {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -251,6 +285,8 @@ async fn connect(local: bool, endpoints: &[String], info: ClientInfo) -> rex_cli
     for endpoint in candidates {
         let attempt = async {
             let (control, _welcome, events) = Control::connect(&endpoint, info.clone()).await?;
+            track(&control);
+            let guard = CloseUnlessKept(Some(control.clone()));
             let listed = control.call("session.list", json!({})).await?;
             let ids: Vec<Value> = listed["sessions"]
                 .as_array()
@@ -265,6 +301,7 @@ async fn connect(local: bool, endpoints: &[String], info: ClientInfo) -> rex_cli
                 Some(s) => s.clone(),
                 None => control.call("server.status", json!({})).await.unwrap_or(Value::Null),
             };
+            guard.keep();
             Ok::<_, rex_client::Error>((control, events, boot, status))
         };
         let timeout = if local { Duration::from_secs(10) } else { Duration::from_secs(20) };
@@ -339,7 +376,6 @@ impl HostTask {
 
             match result {
                 Ok((control, endpoint, mut events, boot, status)) => {
-                    track(&control);
                     if quitting() {
                         control.close();
                         return;
@@ -924,6 +960,9 @@ impl Hub {
                 for endpoint in endpoints {
                     let attempt = async {
                         let (control, _w, _events) = Control::connect(&endpoint, info.clone()).await?;
+                        track(&control);
+                        // Closed however this ends, timeout included.
+                        let _guard = CloseUnlessKept(Some(control.clone()));
                         control.call("server.status", json!({})).await
                     };
                     match tokio::time::timeout(Duration::from_secs(15), attempt).await {

@@ -76,6 +76,25 @@ fn close_pending(pending: &Pending) {
     }
 }
 
+/// See [`Control::hangup`].
+#[derive(Clone)]
+pub struct Hangup {
+    out: mpsc::WeakUnboundedSender<Message>,
+    stop: Arc<watch::Sender<bool>>,
+}
+
+impl Hangup {
+    /// Close the connection, as [`Control::close`] does.
+    pub fn close(&self) {
+        let _ = self.stop.send(true);
+    }
+
+    /// Whether the writer has finished (or the connection is gone).
+    pub fn is_hung_up(&self) -> bool {
+        self.out.upgrade().is_none_or(|out| out.is_closed())
+    }
+}
+
 /// A `rex.control.v1` connection. Cheap to clone; every clone shares the
 /// one WebSocket.
 #[derive(Clone)]
@@ -279,6 +298,12 @@ impl Control {
     /// close frame after `close()`.
     pub fn is_hung_up(&self) -> bool {
         self.out.is_closed()
+    }
+
+    /// A handle that can hang this connection up later without keeping it
+    /// open: once every `Control` is dropped the connection closes as usual.
+    pub fn hangup(&self) -> Hangup {
+        Hangup { out: self.out.downgrade(), stop: self.stop.clone() }
     }
 
     /// Whether the connection has gone away.
