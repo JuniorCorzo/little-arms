@@ -9,7 +9,6 @@
 
 #include <chrono>
 #include <cstring>
-#include <optional>
 
 namespace {
 
@@ -57,149 +56,6 @@ qsizetype partialSuffix(const QByteArray &data, const QByteArray &pattern)
     }
     return 0;
 }
-
-// A screen row's text, one entry per cell, to tell rows apart.
-QString rowText(GhosttyTerminal t, uint32_t row, uint16_t cols)
-{
-    QString text;
-    uint32_t cps[16];
-    for (uint16_t x = 0; x < cols; ++x) {
-        GhosttyPoint p{};
-        p.tag = GHOSTTY_POINT_TAG_SCREEN;
-        p.value.coordinate = {x, row};
-        GhosttyGridRef ref{};
-        size_t n = 0;
-        if (ghostty_terminal_grid_ref(t, p, &ref) == GHOSTTY_SUCCESS
-            && ghostty_grid_ref_graphemes(&ref, cps, 16, &n) == GHOSTTY_SUCCESS && n > 0)
-            text += QString::fromUcs4(reinterpret_cast<const char32_t *>(cps), qsizetype(n));
-        text += QChar(0); // cell boundary
-    }
-    return text;
-}
-
-// Clears a selection whose row a write scrolls off the screen.
-//
-// libghostty-vt 1.0.2 doesn't mark a selection's tracked pins when a scroll
-// pushes their row off a screen that keeps no scrollback (the alternate
-// screen, or a scroll region). Depending on the path, the pin is clamped to
-// the first column of the top row, moved onto the row above the region, or
-// left where it is while the next row slides under it. Each way, the
-// selection lands on other text.
-//
-// So for each end of the selection, a write runs with tracked witnesses in
-// the last column: on the end's row, and on the rows above and below it.
-// The end's row was evicted if afterwards its witness has left the last
-// column (only erasing, pruning or a resize moves a pin across), or it
-// shares a row with a neighbor's witness and that row no longer reads as
-// the end's row did. The text check matters because a region scrolling
-// under a fixed row, and SU on the alternate screen, leave the same
-// witnesses behind with the opposite row evicted.
-class SelectionGuard
-{
-public:
-    explicit SelectionGuard(GhosttyTerminal t)
-        : m_terminal(t)
-    {
-        GhosttySelection sel{};
-        size_t total = 0;
-        if (!t || ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) != GHOSTTY_SUCCESS
-            || ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_COLS, &m_cols) != GHOSTTY_SUCCESS || m_cols < 2
-            || ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &m_screen) != GHOSTTY_SUCCESS
-            || ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, &total) != GHOSTTY_SUCCESS)
-            return;
-        const GhosttyGridRef ends[2] = {sel.start, sel.end};
-        for (int i = 0; i < 2; ++i) {
-            GhosttyPointCoordinate at{};
-            if (ghostty_terminal_point_from_grid_ref(t, &ends[i], GHOSTTY_POINT_TAG_SCREEN, &at) != GHOSTTY_SUCCESS)
-                return;
-            End &end = m_ends[i];
-            end.row = track(at.y);
-            if (!end.row)
-                return;
-            if (at.y > 0)
-                end.above = track(at.y - 1);
-            if (at.y + 1 < total)
-                end.below = track(at.y + 1);
-            end.text = rowText(t, at.y, m_cols);
-        }
-        m_armed = true;
-    }
-
-    ~SelectionGuard()
-    {
-        for (End &end : m_ends) {
-            ghostty_tracked_grid_ref_free(end.row);
-            ghostty_tracked_grid_ref_free(end.above);
-            ghostty_tracked_grid_ref_free(end.below);
-        }
-    }
-
-    SelectionGuard(const SelectionGuard &) = delete;
-    SelectionGuard &operator=(const SelectionGuard &) = delete;
-
-    // After the write: drop the selection if either end's row is gone.
-    void check()
-    {
-        GhosttySelection sel{};
-        GhosttyTerminalScreen screen{};
-        uint16_t cols = 0;
-        // A switch of screens, or a new width, leaves the witnesses meaning nothing.
-        if (!m_armed || ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) != GHOSTTY_SUCCESS
-            || ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) != GHOSTTY_SUCCESS
-            || screen != m_screen || ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols) != GHOSTTY_SUCCESS
-            || cols != m_cols)
-            return;
-        for (const End &end : m_ends) {
-            if (evicted(end)) {
-                ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
-                return;
-            }
-        }
-    }
-
-private:
-    struct End {
-        GhosttyTrackedGridRef row = nullptr;
-        GhosttyTrackedGridRef above = nullptr;
-        GhosttyTrackedGridRef below = nullptr;
-        QString text;
-    };
-
-    GhosttyTrackedGridRef track(uint32_t y) const
-    {
-        GhosttyPoint p{};
-        p.tag = GHOSTTY_POINT_TAG_SCREEN;
-        p.value.coordinate = {uint16_t(m_cols - 1), y};
-        GhosttyTrackedGridRef ref = nullptr;
-        return ghostty_terminal_grid_ref_track(m_terminal, p, &ref) == GHOSTTY_SUCCESS ? ref : nullptr;
-    }
-
-    // Where a witness is now, if it's still in the last column.
-    std::optional<uint32_t> rowOf(GhosttyTrackedGridRef ref) const
-    {
-        GhosttyPointCoordinate at{};
-        if (!ref || ghostty_tracked_grid_ref_point(ref, GHOSTTY_POINT_TAG_SCREEN, &at) != GHOSTTY_SUCCESS
-            || at.x != m_cols - 1)
-            return std::nullopt;
-        return at.y;
-    }
-
-    bool evicted(const End &end) const
-    {
-        const std::optional<uint32_t> row = rowOf(end.row);
-        if (!row)
-            return true;
-        const std::optional<uint32_t> above = rowOf(end.above), below = rowOf(end.below);
-        const bool met = (above && *above >= *row) || (below && *below <= *row);
-        return met && rowText(m_terminal, *row, m_cols) != end.text;
-    }
-
-    GhosttyTerminal m_terminal;
-    uint16_t m_cols = 0;
-    GhosttyTerminalScreen m_screen{};
-    End m_ends[2];
-    bool m_armed = false;
-};
 
 } // namespace
 
@@ -441,11 +297,11 @@ void TerminalCore::writeVt(const char *data, size_t len)
     }
 }
 
+// A selection whose row the output scrolls or erases away is cleared by
+// libghostty-vt itself; scripts/patches has the fix for 1.0.2.
 void TerminalCore::vtWrite(const char *data, size_t len)
 {
-    SelectionGuard guard(terminal);
     ghostty_terminal_vt_write(terminal, reinterpret_cast<const uint8_t *>(data), len);
-    guard.check();
 }
 
 void TerminalCore::handleRexMessage(const QByteArray &json)

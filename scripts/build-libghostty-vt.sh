@@ -3,6 +3,8 @@
 # release into third_party/libghostty-vt, where the app's build links it in
 # statically. Needs zig 0.17 or newer. Downloads are checked against the
 # pinned hashes, and the build runs offline from the bundled dependencies.
+# Fixes in scripts/patches/libghostty-vt-<version>-*.patch go on top of the
+# release before it's built.
 #
 #   scripts/build-libghostty-vt.sh [PREFIX]
 #
@@ -45,6 +47,11 @@ tar -xzf "$src" -C src
 tar -xzf "$deps" -C deps
 
 cd "src/libghostty-vt-$version"
+for p in "$root/scripts/patches/libghostty-vt-$version-"*.patch; do
+  [ -f "$p" ] || continue
+  patch -p1 --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet <"$p" \
+    || { echo "couldn't apply $p to libghostty-vt $version" >&2; exit 1; }
+done
 # Start the default prefix clean; a prefix you name is left as it is.
 [ $# -eq 0 ] && rm -rf "$prefix"
 zig build \

@@ -15,7 +15,8 @@ provides=("$_pkgname")
 conflicts=("$_pkgname")
 # libghostty-vt is built from Ghostty's own release and linked in statically,
 # so the package doesn't need Ghostty installed. Keep the version and hashes
-# in step with scripts/build-libghostty-vt.sh.
+# in step with scripts/build-libghostty-vt.sh, which applies the fixes in the
+# checkout's scripts/patches on top.
 _vt=1.0.2
 source=("git+$url.git"
         "https://release.files.ghostty.org/libghostty-vt/$_vt/libghostty-vt-$_vt.tar.gz"

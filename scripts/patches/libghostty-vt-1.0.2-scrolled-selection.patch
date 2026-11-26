@@ -1,0 +1,250 @@
+libghostty-vt 1.0.2: drop a selection whose rows scroll or resize away
+
+A tracked pin whose row is erased should be marked garbage: it has no
+sensible place left to point. Page pruning and erasing history already do
+this, but a scroll on a screen or region that keeps no scrollback doesn't.
+There the pin gets moved onto other text instead: left in place as the next
+row slides under it (SU on the alternate screen), moved to the row above
+the region or to column 0 (a region scroll), or left where it was while
+the cells around it shift (IL, DL, RI, SD, and scrolls inside left/right
+margins, which move cell contents rather than rows). A selection riding on
+such a pin then highlights and copies text the user never selected.
+
+This patch:
+
+- marks pins on the erased row garbage in PageList.eraseRow,
+  PageList.eraseRowBounded and Screen.cursorScrollRegionUp, and on the
+  cleared row of a one-row screen in Screen.cursorDownScroll;
+- moves pins along with their text in Terminal.insertLines and
+  Terminal.deleteLines, inside the margins, and marks garbage the ones
+  whose text leaves the region. Kitty placements are left as they were;
+- clears a screen's selection when either end is garbage, after each
+  ghostty_terminal_vt_write, ghostty_terminal_vt_write_until and
+  ghostty_terminal_resize, so the C API reads it as gone. That also covers
+  a resize that drops the alternate screen's top rows, which already
+  marked the pins garbage but kept the selection.
+
+The cursor and viewport pins are never garbage, as elsewhere in PageList.
+
+diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
+index 122a3e6..590bfda 100644
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -5989,12 +5989,14 @@ pub fn eraseRow(
+     fastmem.rotateOnce(Row, rows[pn.y..node.rows()]);
+ 
+     // We adjust the tracked pins in this page, moving up any that were below
+-    // the removed row.
++    // the removed row. Pins on the removed row have nowhere to go.
+     {
+         const pin_keys = self.tracked_pins.keys();
+         for (pin_keys) |p| {
+-            if (p.node == node and p.y > pn.y) p.y -= 1;
++            if (p.node != node) continue;
++            if (p.y > pn.y) p.y -= 1 else if (p.y == pn.y) p.garbage = true;
+         }
++        self.viewport_pin.garbage = false;
+     }
+ 
+     // If we have a pinned viewport, we need to adjust for active area.
+@@ -6138,6 +6140,7 @@ pub fn eraseRowBounded(
+                 p.y >= pn.y and
+                 p.y <= pn.y + limit)
+             {
++                if (p.y == pn.y) p.garbage = true;
+                 if (p.y == 0) {
+                     p.x = 0;
+                 } else {
+@@ -6145,6 +6148,7 @@ pub fn eraseRowBounded(
+                 }
+             }
+         }
++        self.viewport_pin.garbage = false;
+ 
+         return;
+     }
+@@ -6181,6 +6185,7 @@ pub fn eraseRowBounded(
+         const pin_keys = self.tracked_pins.keys();
+         for (pin_keys) |p| {
+             if (p.node == node and p.y >= pn.y) {
++                if (p.y == pn.y) p.garbage = true;
+                 if (p.y == 0) {
+                     p.x = 0;
+                 } else {
+@@ -6188,6 +6193,7 @@ pub fn eraseRowBounded(
+                 }
+             }
+         }
++        self.viewport_pin.garbage = false;
+     }
+ 
+     while (node.next) |next| {
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+index a6f8469..d2692c0 100644
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -1007,6 +1007,14 @@ pub fn cursorDownScroll(self: *Screen) !void {
+             // discarded content.
+             self.cursor.page_row.reset();
+ 
++            // Pins on the row lost what they pointed at.
++            for (self.pages.tracked_pins.keys()) |p| {
++                if (p.node == self.cursor.page_pin.node and
++                    p.y == self.cursor.page_pin.y) p.garbage = true;
++            }
++            self.cursor.page_pin.garbage = false;
++            self.pages.viewport_pin.garbage = false;
++
+             self.cursorMarkDirty();
+         } else {
+             // The call to `eraseRow` will move the tracked cursor pin up by one
+@@ -1399,15 +1407,18 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
+ 
+     // Update tracked pins within the region since their rows moved up
+     // by one. The cursor's own pin is skipped because the cursor stays
+-    // at the region bottom (the new blank row).
++    // at the region bottom (the new blank row). Pins on the erased top
++    // row have nowhere to go.
+     const pin_keys = self.pages.tracked_pins.keys();
+     for (pin_keys) |p| {
+         if (p.node != pin.node or
+             p == pin or
+             p.y < pin.y - limit or
+             p.y > pin.y) continue;
++        if (p.y == pin.y - limit) p.garbage = true;
+         if (p.y == 0) p.x = 0 else p.y -= 1;
+     }
++    self.pages.viewport_pin.garbage = false;
+ 
+     // The cursor pin is unchanged, but the Row structure at the pin
+     // position now contains the blank row, so we need to refresh our
+@@ -3008,6 +3019,13 @@ pub fn clearSelection(self: *Screen) void {
+     self.selection = null;
+ }
+ 
++/// Clear the selection if an end's pin is garbage: the row it was on was
++/// scrolled away, erased or pruned, so it no longer selects what it did.
++pub fn clearGarbageSelection(self: *Screen) void {
++    const sel = self.selection orelse return;
++    if (sel.start().garbage or sel.end().garbage) self.clearSelection();
++}
++
+ pub const SelectionString = struct {
+     /// The selection to convert to a string.
+     sel: Selection,
+diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
+index 2862273..9310070 100644
+--- a/src/terminal/Terminal.zig
++++ b/src/terminal/Terminal.zig
+@@ -3784,6 +3784,7 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+         @panic("insertLines trackPin OOM");
+     };
+     defer self.screens.active.pages.untrackPin(cur_p);
++    self.shiftRegionPins(cur_p, rem, @intCast(adjusted_count));
+ 
+     // Partial-width margins edit cells in stable rows; full-width moves rows.
+     if (!left_right) self.invalidateFullWidthRowRange(
+@@ -3903,6 +3904,57 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+     }
+ }
+ 
++/// insertLines and deleteLines move cell contents between rows rather than
++/// rows themselves, so tracked pins would stay put as other text moves under
++/// them. This moves each pin in the `rem` rows from the cursor's down, and
++/// inside the margins, `delta` rows along with its text, and marks it
++/// garbage if its text leaves the region. Kitty placements stay put: kitty
++/// leaves images alone for IL and DL, and SD and SU place them afterward.
++fn shiftRegionPins(
++    self: *Terminal,
++    skip: *const PageList.Pin,
++    rem: usize,
++    delta: isize,
++) void {
++    const screen: *Screen = self.screens.active;
++    const top = screen.cursor.page_pin.*;
++
++    // Walk from the end the text moves toward, so a moved pin isn't seen again.
++    var row = if (delta > 0) top.down(rem - 1).? else top;
++    var i: usize = 0;
++    while (i < rem) : (i += 1) {
++        const y: isize = @intCast(if (delta > 0) rem - 1 - i else i);
++        for (screen.pages.tracked_pins.keys()) |p| {
++            if (p.node != row.node or p.y != row.y or
++                p.x < self.scrolling_region.left or
++                p.x > self.scrolling_region.right or
++                p == skip or
++                p == screen.cursor.page_pin or
++                p == screen.pages.viewport_pin or
++                isKittyPin(screen, p)) continue;
++            const to = y + delta;
++            if (to < 0 or to >= @as(isize, @intCast(rem))) {
++                p.garbage = true;
++                continue;
++            }
++            const dest = top.down(@intCast(to)).?;
++            p.node = dest.node;
++            p.y = dest.y;
++        }
++        if (i + 1 < rem) row = (if (delta > 0) row.up(1) else row.down(1)).?;
++    }
++}
++
++fn isKittyPin(screen: *Screen, pin: *const PageList.Pin) bool {
++    if (comptime !build_options.kitty_graphics) return false;
++    var it = screen.kitty_images.placements.iterator();
++    while (it.next()) |entry| switch (entry.value_ptr.location) {
++        .pin => |p| if (p == pin) return true,
++        else => {},
++    };
++    return false;
++}
++
+ /// Removes amount lines from the current cursor row down. The remaining lines
+ /// to the bottom margin are shifted up and space from the bottom margin up is
+ /// filled with empty lines.
+@@ -3964,6 +4016,7 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
+         @panic("deleteLines trackPin OOM");
+     };
+     defer self.screens.active.pages.untrackPin(cur_p);
++    self.shiftRegionPins(cur_p, rem, -@as(isize, @intCast(adjusted_count)));
+ 
+     // Partial-width margins edit cells in stable rows; full-width moves rows.
+     if (!left_right) self.invalidateFullWidthRowRange(
+diff --git a/src/terminal/c/terminal.zig b/src/terminal/c/terminal.zig
+index 035b0cf..f3838a9 100644
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -1071,6 +1071,14 @@ pub fn vt_write(
+     const wrapper = terminal_ orelse return;
+     const ptr = ptr_ orelse return;
+     wrapper.stream.nextSlice(ptr[0..len]);
++    clearGarbageSelections(wrapper.terminal);
++}
++
++/// Output and resizes can erase the rows a selection was on; the selection
++/// goes with them rather than reading other text.
++fn clearGarbageSelections(t: *ZigTerminal) void {
++    if (t.screens.get(.primary)) |s| s.clearGarbageSelection();
++    if (t.screens.get(.alternate)) |s| s.clearGarbageSelection();
+ }
+ 
+ /// A boundary as a C bit flag. The C API takes and reports boundaries as a
+@@ -1178,7 +1186,9 @@ pub fn vt_write_until(
+     const requested = Boundary.setFromBits(boundaries) orelse
+         return .invalid_value;
+ 
+-    const stop = wrapper.stream.nextSliceUntil(input, requested) orelse {
++    const stop_ = wrapper.stream.nextSliceUntil(input, requested);
++    clearGarbageSelections(wrapper.terminal);
++    const stop = stop_ orelse {
+         lib.sizedSet(out, "consumed", len);
+         return .no_value;
+     };
+@@ -1857,6 +1867,7 @@ pub fn resize(
+         error.InvalidValue => .invalid_value,
+         error.OutOfMemory => .out_of_memory,
+     };
++    clearGarbageSelections(wrapper.terminal);
+ 
+     return .success;
+ }

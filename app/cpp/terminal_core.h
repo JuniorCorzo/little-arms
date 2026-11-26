@@ -65,7 +65,6 @@ public:
 private:
     void tryDecodeSnapshot();
     void writeVt(const char *data, size_t len);
-    // Hand VT bytes to the terminal, dropping a selection they scroll away.
     void vtWrite(const char *data, size_t len);
     void handleRexMessage(const QByteArray &json);
     void notify();
