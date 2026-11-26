@@ -846,11 +846,17 @@ impl State {
                 // Float a tiled pane, or put a floating one back into the layout.
                 let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
                 match focused.as_deref().and_then(|b| layer_of(&view, b)) {
-                    Some((window, layer)) if layer["kind"] != "tiled" => {
-                        if let Some(anchor) = tiled_anchor(&window) {
-                            c.send("session.move_block", json!({"session_id": s, "block_id": focused,
-                                   "anchor_block_id": anchor, "direction": "horizontal", "side": "after"}));
-                        }
+                    Some((window, layer)) if layer["kind"] != "tiled" => match tiled_anchor(&window) {
+                        Some(anchor) => c.send("session.move_block", json!({"session_id": s, "block_id": focused,
+                               "anchor_block_id": anchor, "direction": "horizontal", "side": "after"})),
+                        // Rex can only dock beside another block (move_block
+                        // needs an anchor), so an empty layout stays empty.
+                        None => eprintln!("little-arms: pane.float: the tab has no tiled pane to dock beside"),
+                    },
+                    // Floating the only tiled pane would strand it: nothing
+                    // could put it back.
+                    Some((_, layer)) if layer["blocks"].as_array().map_or(0, Vec::len) <= 1 => {
+                        eprintln!("little-arms: pane.float: not floating the tab's only tiled pane");
                     }
                     _ => c.send(
                         "session.float_block",
