@@ -211,7 +211,7 @@ Item {
             clip: true
             onTextChanged: sidebar.filter = text
             Keys.onEscapePressed: { text = ""; sidebar.filtering = false; }
-            Text { visible: !filterInput.text; text: "Filter tabs"; color: Style.t.textTertiary; font: filterInput.font }
+            Text { visible: !filterInput.text; text: "Filter tabs"; color: Style.t.textPlaceholder; font: filterInput.font }
         }
     }
 

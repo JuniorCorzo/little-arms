@@ -410,7 +410,9 @@ Window {
     // Ghostty-style splits, Alt and Ctrl+Alt from Omarchy's tmux config, and
     // Ctrl+Space as the leader. A binding in init.lua will replace these once
     // the client reads its keymap from the server.
-    Shortcut { sequence: "Ctrl+Space"; enabled: !root.modalOpen; onActivated: root.startLeader() }
+    // Off while the leader waits, so a second Ctrl+Space reaches leaderKey,
+    // which sends it through to the program.
+    Shortcut { sequence: "Ctrl+Space"; enabled: !root.modalOpen && !root.leaderActive; onActivated: root.startLeader() }
     // The host sheet sits above both; it keeps the keyboard until it closes.
     Shortcut { sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open; onActivated: root.run("client.palette.toggle") }
     Shortcut { sequence: "Ctrl+,"; enabled: !hostSheet.open; onActivated: root.run("client.settings") }

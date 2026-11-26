@@ -308,7 +308,7 @@ Item {
                             validator: RegularExpressionValidator { regularExpression: /[A-Za-z0-9-]{0,63}/ }
                             text: page.ts && page.ts.dns_name ? page.ts.dns_name.split(".")[0] : ""
                             onAccepted: if (page.tsOn && text) page.tsCall("server.tailscale.rename", { hostname: text }, "rename")
-                            Text { visible: !hostnameField.text; text: "rex"; color: Style.t.textTertiary; font: hostnameField.font
+                            Text { visible: !hostnameField.text; text: "rex"; color: Style.t.textPlaceholder; font: hostnameField.font
                                    anchors.verticalCenter: parent.verticalCenter }
                         }
                     }

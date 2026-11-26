@@ -101,6 +101,9 @@ Item {
         for (const item of items) wanted[item.blockId] = item;
         // A dragged pane that leaves (another tab shown, or it closed) takes
         // its drag with it, as if the drag were cancelled.
+        // The layout changed under a still pointer: find its target again
+        // once the panes have moved.
+        if (dragging && wanted[dragBlockId]) Qt.callLater(() => { if (area.dragging) area.drop = area.dropFor(area.dragPoint); });
         if (dragBlockId && !wanted[dragBlockId]) {
             const wasDragging = dragging;
             dragging = false;
@@ -208,7 +211,9 @@ Item {
             card.commitBounds();
             return;
         }
-        const target = drop;
+        // Hit-test again: the pane under the pointer may have closed or
+        // moved since the last pointer move.
+        const target = dropFor(p);
         drop = null;
         if (!target) {
             if (p.x < 0 || p.y < 0 || p.x > width || p.y > height) area.paneDroppedOutside(card.blockId, p);

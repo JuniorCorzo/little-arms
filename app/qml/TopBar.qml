@@ -62,6 +62,9 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     text: bar.sessionLabel
                     textFormat: Text.PlainText
+                    // A long name mustn't push the tabs out: cap it and elide.
+                    width: Math.min(implicitWidth, Math.max(60, Math.min(220, bar.width * 0.16)))
+                    elide: Text.ElideRight
                     color: Style.t.text
                     font.family: Style.uiFont
                     font.pixelSize: 13
@@ -83,7 +86,7 @@ Item {
     Rectangle {
         id: strip
         readonly property var windows: bar.view && bar.view.windows ? bar.view.windows : []
-        readonly property real available: trailing.x - leading.x - leading.width - 16
+        readonly property real available: Math.max(0, trailing.x - leading.x - leading.width - 16)
         readonly property real tabWidth: windows.length ? Math.min(238, available / windows.length) : 0
         anchors.left: leading.right
         anchors.leftMargin: 8

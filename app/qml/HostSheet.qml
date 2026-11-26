@@ -124,7 +124,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: !input.text
                 text: fieldBox.placeholder
-                color: Style.t.textTertiary
+                color: Style.t.textPlaceholder
                 font: input.font
                 elide: Text.ElideRight
                 width: parent.width
@@ -235,7 +235,7 @@ Item {
                     width: parent.width
                     wrapMode: Text.WordWrap
                     text: "Enter an HTTP or HTTPS URL, an ssh:// address, a bare hostname and port, or an absolute socket path."
-                    color: Style.t.textTertiary
+                    color: Style.t.textSecondary
                     font.family: Style.uiFont
                     font.pixelSize: 11
                     renderType: Text.NativeRendering

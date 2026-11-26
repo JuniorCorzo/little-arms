@@ -257,7 +257,7 @@ Item {
                                 : cmd.page === "rename-tab" ? "Tab name"
                                 : cmd.choicePage ? cmd.choicePage.title
                                 : "Search commands, sessions, and tabs…"
-                            color: Style.t.textTertiary
+                            color: Style.t.textPlaceholder
                             font: query.font
                             renderType: Text.NativeRendering
                         }

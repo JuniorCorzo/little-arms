@@ -76,7 +76,7 @@ Flickable {
                     font.pixelSize: 12
                     clip: true
                     onTextChanged: page.filter = text
-                    Text { visible: !filterInput.text; text: "Filter shortcuts"; color: Style.t.textTertiary; font: filterInput.font }
+                    Text { visible: !filterInput.text; text: "Filter shortcuts"; color: Style.t.textPlaceholder; font: filterInput.font }
                 }
             }
         }

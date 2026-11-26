@@ -77,7 +77,7 @@ C.Popup {
                 font.pixelSize: 13
                 clip: true
                 onTextChanged: picker.current = 0
-                Text { visible: !field.text; text: "Filter or create…"; color: Style.t.textTertiary; font: field.font }
+                Text { visible: !field.text; text: "Filter or create…"; color: Style.t.textPlaceholder; font: field.font }
                 Keys.onPressed: event => {
                     if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }

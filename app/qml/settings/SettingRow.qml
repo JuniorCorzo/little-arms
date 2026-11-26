@@ -169,7 +169,7 @@ Item {
                     visible: !input.text && !input.activeFocus
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.spec.placeholder || ""
-                    color: Style.t.textTertiary
+                    color: Style.t.textPlaceholder
                     font: input.font
                 }
             }

@@ -390,6 +390,9 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
         // Rex's dark theme, so light themes read as well as Rex does.
         ("textSecondary", readable_mix(&fg, &card, 0.42, &mix(&card, &fg, 0.075), 5.0)),
         ("textTertiary", readable_mix(&fg, &card, 0.6, &mix(&card, &fg, 0.075), 2.85)),
+        // Placeholders sit on input fields, a shade lighter than containers,
+        // so they get their own floor against the field.
+        ("textPlaceholder", readable_mix(&fg, &card, 0.6, &mix(&card, &fg, 0.175), 3.0)),
         ("onAccent", on_color(&accent, &chrome, &fg)),
     ];
     for (k, v) in surfaces {
@@ -445,6 +448,8 @@ mod tests {
         let container = t["container"].as_str().unwrap();
         assert!(contrast(t["textSecondary"].as_str().unwrap(), container) >= 5.0);
         assert!(contrast(t["textTertiary"].as_str().unwrap(), container) >= 2.85);
+        let field = mix("#FFFCF0", "#100F0F", 0.175);
+        assert!(contrast(t["textPlaceholder"].as_str().unwrap(), &field) >= 3.0);
         // A light yellow tile gets the dark glyph; deep red keeps white.
         let on = t["onPalette"].as_array().unwrap();
         assert_eq!(on[0], "#ffffff");

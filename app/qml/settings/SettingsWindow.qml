@@ -153,7 +153,7 @@ Item {
                     Text {
                         visible: !search.text
                         text: "Search"
-                        color: Style.t.textTertiary
+                        color: Style.t.textPlaceholder
                         font: search.font
                     }
                 }
