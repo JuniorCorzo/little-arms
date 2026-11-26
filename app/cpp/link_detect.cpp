@@ -29,10 +29,11 @@ qsizetype trimmedEnd(const QString &text, qsizetype start, qsizetype end)
 TextLink findLinkAt(const QString &text, qsizetype at)
 {
     // A scheme starts a word, so "abchttps://x" isn't a link. A bare port
-    // can go straight into a path, a query or a fragment.
+    // can go straight into a path, a query or a fragment, and localhost
+    // can end in the root's dot.
     static const QRegularExpression re(
-        QStringLiteral(R"((?<!\w)(?:https?|file)://[^\s<>"'`]+)"
-                       R"(|(?<![\w.@/:-])(?:localhost|127\.0\.0\.1):\d{1,5}\b(?:[/?#][^\s<>"'`]*)?)"),
+        QStringLiteral(R"((?<scheme>(?<!\w)(?:https?|file)://)[^\s<>"'`]+)"
+                       R"(|(?<![\w.@/:-])(?:localhost\.?|127\.0\.0\.1):\d{1,5}\b(?:[/?#][^\s<>"'`]*)?)"),
         QRegularExpression::CaseInsensitiveOption);
     if (at < 0 || at >= text.size())
         return {};
@@ -45,13 +46,15 @@ TextLink findLinkAt(const QString &text, qsizetype at)
         const qsizetype end = trimmedEnd(text, start, m.capturedEnd());
         if (at >= end)
             continue;
-        QString url = text.mid(start, end - start);
-        const qsizetype scheme = url.indexOf(QStringLiteral("://"));
-        if (scheme < 0)
-            url.prepend(QStringLiteral("http://"));
-        else if (scheme + 3 >= url.size())
+        // Which branch matched, not whether "://" shows up: a bare link's
+        // query can hold a whole URL.
+        const qsizetype scheme = m.capturedLength(u"scheme");
+        if (scheme > 0 && end - start <= scheme)
             continue;
-        return {start, end, url};
+        QString url = text.mid(start, end - start);
+        if (scheme == 0)
+            url.prepend(QStringLiteral("http://"));
+        return {start, end, url, m.capturedEnd()};
     }
     return {};
 }

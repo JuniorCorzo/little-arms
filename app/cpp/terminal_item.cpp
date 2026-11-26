@@ -1811,8 +1811,10 @@ QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
     if (!link.isValid())
         return {};
     // A link running into a line we couldn't read to its end would open cut
-    // short, so it doesn't open at all.
-    if ((openAbove && link.start == 0) || (openBelow && link.end == text.size()))
+    // short, so it doesn't open at all. The match is checked before its
+    // trailing punctuation is trimmed: a period that happens to fall at the
+    // limit would hide that the URL goes on.
+    if ((openAbove && link.start == 0) || (openBelow && link.matchEnd == text.size()))
         return {};
     if (spans) {
         for (qsizetype i = link.start; i < link.end; ++i) {
