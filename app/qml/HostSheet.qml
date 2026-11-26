@@ -179,7 +179,9 @@ Item {
         border.color: Style.t.popoverBorder
         scale: sheet.open ? 1 : 0.98
         Behavior on scale { NumberAnimation { duration: Style.ms(120); easing.type: Easing.OutCubic } }
-        layer.enabled: true
+        // No layer effects under the software renderer, which can't draw them
+        // (the card would vanish); it goes without its shadow instead.
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect { shadowEnabled: true; shadowOpacity: 0.45; shadowBlur: 0.8; shadowVerticalOffset: 8 }
 
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }

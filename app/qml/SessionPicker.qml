@@ -90,7 +90,9 @@ C.Popup {
         radius: Style.r(12)
         border.width: 1
         border.color: Style.t.popoverBorder
-        layer.enabled: true
+        // No layer effects under the software renderer, which can't draw them
+        // (the card would vanish); it goes without its shadow instead.
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect { shadowEnabled: true; shadowOpacity: 0.5; shadowBlur: 0.7; shadowVerticalOffset: 6 }
     }
 

@@ -70,6 +70,7 @@ function entries(sessions, blocks, includeIdle, isUnread) {
                 windowId: windows[j].window_id,
                 blockId: top.blockId,
                 state: top.record.state,
+                unread: !!top.unread,
                 kind: top.record.kind || "",
                 progress: top.record.progress === undefined ? null : top.record.progress,
                 message: top.record.msg || top.record.title || "",
@@ -80,7 +81,10 @@ function entries(sessions, blocks, includeIdle, isUnread) {
             });
         }
     }
+    // Unread rows first, then by state, then newest.
     out.sort(function (a, b) {
+        if (a.unread !== b.unread)
+            return a.unread ? -1 : 1;
         var r = rank(a.state) - rank(b.state);
         return r !== 0 ? r : (a.updatedAt < b.updatedAt ? 1 : -1);
     });

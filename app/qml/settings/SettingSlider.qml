@@ -28,7 +28,11 @@ Row {
         return Math.round(v) + (unit ? " " + unit : "");
     }
 
+    // Too narrow for the number and a usable track: the track keeps the
+    // room, and the number goes.
+    readonly property bool showsValue: maxWidth <= 0 || maxWidth >= 48 + spacing + 60
     Text {
+        visible: control.showsValue
         anchors.verticalCenter: parent.verticalCenter
         width: 48
         horizontalAlignment: Text.AlignRight
@@ -42,7 +46,9 @@ Row {
 
     Item {
         id: track
-        width: control.maxWidth > 0 ? Math.max(60, Math.min(150, control.maxWidth - 48 - control.spacing)) : 150
+        width: control.maxWidth <= 0 ? 150
+             : control.showsValue ? Math.min(150, control.maxWidth - 48 - control.spacing)
+             : Math.max(24, Math.min(150, control.maxWidth))
         height: 20
         anchors.verticalCenter: parent.verticalCenter
         readonly property real fraction: (control.value - control.from) / Math.max(1e-9, control.to - control.from)

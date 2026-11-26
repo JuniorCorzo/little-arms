@@ -69,7 +69,9 @@ Item {
         Behavior on opacity { NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
         Behavior on scale { NumberAnimation { duration: Style.ms(160); easing.type: Easing.OutCubic } }
 
-        layer.enabled: true
+        // No layer effects under the software renderer, which can't draw them
+        // (the card would vanish); it goes without its shadow instead.
+        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: "#000000"

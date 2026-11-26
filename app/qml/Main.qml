@@ -216,6 +216,10 @@ Window {
         }
     }
 
+    // The window's own color as an item too, so a grab of the content (the
+    // --screenshot hook) shows it rather than black.
+    Rectangle { anchors.fill: parent; color: root.color; z: -1 }
+
     // Actions the client performs itself; everything else goes to the server.
     function run(name, args) {
         switch (name) {
@@ -509,10 +513,17 @@ Window {
         }
         running: path !== ""
         interval: delay
-        onTriggered: root.contentItem.grabToImage(result => {
-            console.log("little-arms: screenshot " + (result.saveToFile(path) ? "saved to " : "failed: ") + path);
-            Qt.quit();
-        })
+        onTriggered: {
+            const ok = root.contentItem.grabToImage(result => {
+                const saved = result.saveToFile(path);
+                console.log("little-arms: screenshot " + (saved ? "saved to " : "couldn't be saved to ") + path);
+                Qt.exit(saved ? 0 : 1);
+            });
+            if (!ok) {
+                console.log("little-arms: couldn't grab the window for a screenshot");
+                Qt.exit(1);
+            }
+        }
     }
 
     // App shortcuts: Rex's defaults with Ctrl+Shift where Rex uses Cmd, the

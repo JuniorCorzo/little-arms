@@ -9,7 +9,9 @@ Item {
     property alias color: label.color
     property alias font: label.font
     property real fadeWidth: 28
-    readonly property bool overflowing: label.implicitWidth > width
+    // The software renderer can't run the mask; it clips without the fade.
+    readonly property bool canFade: GraphicsInfo.api !== GraphicsInfo.Software
+    readonly property bool overflowing: label.implicitWidth > width && canFade
 
     implicitHeight: label.implicitHeight
     clip: true
