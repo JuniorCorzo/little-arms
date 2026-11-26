@@ -505,7 +505,17 @@ impl HostTask {
                 let _ = self.hub.send(HostMsg::HostsChanged);
             }
             "client_perform_requested" => {
-                let _ = self.hub.send(HostMsg::Perform { key: self.key.clone(), request: event.payload.clone() });
+                // Pane, tab and session actions run here and reply when the
+                // server has answered; the rest (Settings, the palette,
+                // switching sessions across hosts) belong to the UI.
+                let name = event.payload["action"].as_str().unwrap_or_default();
+                let args = event.payload.get("args").cloned().unwrap_or(Value::Null);
+                match self.state.as_mut() {
+                    Some(st) if State::runs_action(name, &args) => st.perform(&event.payload).await,
+                    _ => {
+                        let _ = self.hub.send(HostMsg::Perform { key: self.key.clone(), request: event.payload.clone() });
+                    }
+                }
             }
             "tailscale_status_changed" => {
                 let status = event.payload.get("tailscale").cloned().unwrap_or(event.payload.clone());

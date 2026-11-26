@@ -56,6 +56,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "focusBlock"]
         fn focus_block(self: Pin<&mut Workspace>, block_id: &QString);
+        /// A click in a terminal: take it from another client, as typing does.
+        #[qinvokable]
+        #[cxx_name = "claimBlock"]
+        fn claim_block(self: Pin<&mut Workspace>, block_id: &QString);
         #[qinvokable]
         #[cxx_name = "focusWindow"]
         fn focus_window(self: Pin<&mut Workspace>, session_id: &QString, window_id: &QString);
@@ -131,6 +135,7 @@ pub struct WorkspaceRust {
 enum Command {
     Action(String, Value),
     FocusBlock(String),
+    Claim(String),
     FocusWindow(String, String),
     SwitchSession(String),
     Key(String, Value),
@@ -197,6 +202,9 @@ impl qobject::Workspace {
     pub fn run_action(self: Pin<&mut Self>, name: &QString, args_json: &QString) {
         let args = serde_json::from_str(&args_json.to_string()).unwrap_or(Value::Null);
         self.command(Command::Action(name.to_string(), args));
+    }
+    pub fn claim_block(self: Pin<&mut Self>, block_id: &QString) {
+        self.command(Command::Claim(block_id.to_string()));
     }
     pub fn focus_block(self: Pin<&mut Self>, block_id: &QString) {
         self.command(Command::FocusBlock(block_id.to_string()));
@@ -498,8 +506,9 @@ impl State {
         self.views.get(&self.current).unwrap_or(&Value::Null)
     }
 
-    fn focused_block(&self) -> Option<String> {
-        let view = self.view();
+
+    fn focused_block_in(&self, session: &str) -> Option<String> {
+        let view = self.views.get(session)?;
         let active = view["active_window_id"].as_str()?;
         view["windows"]
             .as_array()?
@@ -823,6 +832,7 @@ impl State {
         let session_of = |st: &State, block: &str| st.session_of(block).unwrap_or_else(|| st.current.clone());
         match cmd {
             Command::Action(name, args) => self.action(&name, args).await?,
+            Command::Claim(block) => self.reclaim(&block).await,
             Command::FocusBlock(block) => {
                 let s = session_of(self, &block);
                 self.control.send("session.focus_block", json!({"session_id": s, "block_id": block}));
@@ -901,9 +911,15 @@ impl State {
             | Command::Quit => {}
             Command::Theme(theme) => {
                 self.theme = Some(theme.clone());
-                // Each block belongs to its own session; naming another one
-                // gets "block not found" and leaves the old colors.
-                for (block, session) in &self.owned {
+                // Every terminal we show, owned or waiting in line: Rex keeps
+                // each client's wish, so the colors are right the moment one
+                // passes to us. Each block names its own session; another
+                // one gets "block not found" and leaves the old colors.
+                let blocks: Vec<String> = self.sizes.keys().cloned().collect();
+                for block in blocks {
+                    let Some(session) = self.owned.get(&block).cloned().or_else(|| self.session_of(&block)) else {
+                        continue;
+                    };
                     self.control.send(
                         "com.superlogical.terminal.set_theme",
                         json!({"session_id": session, "block_id": block, "args": theme}),
@@ -979,23 +995,70 @@ impl State {
         if self.me.is_empty() && take {
             self.me = owner.clone();
         }
-        if owner.is_empty() || owner != self.me {
-            return;
-        }
+        // Our colors go in whether or not we own it yet, like our size.
         if let Some(theme) = &self.theme {
             self.control.send(
                 "com.superlogical.terminal.set_theme",
                 json!({"session_id": session, "block_id": block, "args": theme}),
             );
         }
+        if owner.is_empty() || owner != self.me {
+            return;
+        }
         self.owned.insert(block.to_string(), session);
+    }
+
+    /// Actions `action` runs itself, for answering client.perform. Anything
+    /// else it hands to the server as a config action, which a perform
+    /// request mustn't do (the server could ask us again).
+    fn runs_action(name: &str, args: &Value) -> bool {
+        const ACTIONS: &[&str] = &[
+            "client.close", "client.tab.close", "client.tab.goto", "client.tab.new", "client.tab.next",
+            "client.tab.previous", "client.tab.rename", "client.undo_close", "pane.close", "pane.float",
+            "pane.focus.down", "pane.focus.left", "pane.focus.right", "pane.focus.up", "pane.focus_next",
+            "pane.focus_previous", "pane.minimize_all_floating", "pane.minimize_floating", "pane.move.down",
+            "pane.move.left", "pane.move.right", "pane.move.up", "pane.new_floating", "pane.reset",
+            "pane.split.auto", "pane.split.down", "pane.split.left", "pane.split.right", "pane.split.up",
+            "pane.zoom", "session.close", "session.move_down", "session.move_up", "session.new", "session.next",
+            "session.previous", "session.rename", "session.undo_close",
+        ];
+        let direction = args["direction"].as_str().unwrap_or_default();
+        let name = match name {
+            "pane.split" | "pane.focus" if !direction.is_empty() => format!("{name}.{direction}"),
+            _ => name.to_string(),
+        };
+        ACTIONS.contains(&name.as_str())
+    }
+
+    /// Answer a client.perform: run the action, then reply with its result.
+    async fn perform(&mut self, request: &Value) {
+        let call_id = request["call_id"].clone();
+        let name = request["action"].as_str().unwrap_or_default().to_string();
+        let mut args = request.get("args").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
+        for key in ["session_id", "block_id"] {
+            if args.get(key).is_none() && request[key].is_string() {
+                args[key] = request[key].clone();
+            }
+        }
+        let outcome = if Self::runs_action(&name, &args) {
+            self.action(&name, args).await.map_err(|e| ("failed", e.to_string()))
+        } else {
+            Err(("not_supported", format!("Little Arms has no action {name}")))
+        };
+        let reply = match outcome {
+            Ok(()) => json!({"call_id": call_id, "result": null}),
+            Err((code, message)) => json!({"call_id": call_id, "error": {"code": code, "message": message}}),
+        };
+        self.control.send("client.reply", reply);
     }
 
     async fn action(&mut self, name: &str, args: Value) -> rex_client::Result<()> {
         // Menus name their own session, window or pane; keys and the palette
         // act on what's focused in the session being shown.
         let s = args["session_id"].as_str().map(str::to_string).unwrap_or_else(|| self.current.clone());
-        let focused = args["block_id"].as_str().map(str::to_string).or_else(|| self.focused_block());
+        // The focused pane of the session the action names, which may not be
+        // the one on screen (a `rex do` for another session).
+        let focused = args["block_id"].as_str().map(str::to_string).or_else(|| self.focused_block_in(&s));
         let active_window = args["window_id"]
             .as_str()
             .map(str::to_string)
@@ -1011,25 +1074,30 @@ impl State {
             ("pane.focus", d) if !d.is_empty() => format!("pane.focus.{d}"),
             _ => name.to_string(),
         };
-        let c = &self.control;
+        // Every request goes out in order now; the action finishes when the
+        // server has answered them all, so a caller (client.perform) hears
+        // about a refusal instead of a false success.
+        let c = self.control.clone();
+        let mut ops: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = rex_client::Result<Value>> + Send>>> = Vec::new();
+        let mut send = |method: &str, payload: Value| ops.push(Box::pin(c.start(method, payload)));
         match name.as_str() {
-            "client.tab.new" => c.send("session.new_window", json!({"session_id": s, "layout": new_block, "focus": true})),
-            "pane.split.right" | "pane.split.auto" => c.send("session.new_split", split("horizontal", "after")),
-            "pane.split.left" => c.send("session.new_split", split("horizontal", "before")),
-            "pane.split.down" => c.send("session.new_split", split("vertical", "after")),
-            "pane.split.up" => c.send("session.new_split", split("vertical", "before")),
+            "client.tab.new" => send("session.new_window", json!({"session_id": s, "layout": new_block, "focus": true})),
+            "pane.split.right" | "pane.split.auto" => send("session.new_split", split("horizontal", "after")),
+            "pane.split.left" => send("session.new_split", split("horizontal", "before")),
+            "pane.split.down" => send("session.new_split", split("vertical", "after")),
+            "pane.split.up" => send("session.new_split", split("vertical", "before")),
             "pane.close" | "client.close" => {
                 if let Some(block) = focused {
-                    c.send("block.close", json!({"session_id": s, "block_id": block, "undoable": true}));
+                    send("block.close", json!({"session_id": s, "block_id": block, "undoable": true}));
                 }
             }
-            "pane.zoom" => c.send("session.zoom_block", json!({"session_id": s, "block_id": focused})),
+            "pane.zoom" => send("session.zoom_block", json!({"session_id": s, "block_id": focused})),
             "pane.float" => {
                 // Float a tiled pane, or put a floating one back into the layout.
                 let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
                 match focused.as_deref().and_then(|b| layer_of(&view, b)) {
                     Some((window, layer)) if layer["kind"] != "tiled" => match tiled_anchor(&window) {
-                        Some(anchor) => c.send("session.move_block", json!({"session_id": s, "block_id": focused,
+                        Some(anchor) => send("session.move_block", json!({"session_id": s, "block_id": focused,
                                "anchor_block_id": anchor, "direction": "horizontal", "side": "after"})),
                         // Rex can only dock beside another block (move_block
                         // needs an anchor), so an empty layout stays empty.
@@ -1040,13 +1108,13 @@ impl State {
                     Some((_, layer)) if layer["blocks"].as_array().map_or(0, Vec::len) <= 1 => {
                         eprintln!("little-arms: pane.float: not floating the tab's only tiled pane");
                     }
-                    _ => c.send(
+                    _ => send(
                         "session.float_block",
                         json!({"session_id": s, "block_id": focused, "bounds": [0.2, 0.15, 0.6, 0.6]}),
                     ),
                 }
             }
-            "pane.new_floating" => c.send(
+            "pane.new_floating" => send(
                 "session.new_layer",
                 json!({"session_id": s, "window_id": active_window, "bounds": [0.2, 0.15, 0.6, 0.6],
                        "layout": new_block, "focus": true}),
@@ -1056,7 +1124,7 @@ impl State {
                 // recently minimized one when nothing floating has focus.
                 let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
                 match focused.as_deref().and_then(|b| layer_of(&view, b)) {
-                    Some((_, layer)) if layer["kind"] != "tiled" && layer["state"] != "minimized" => c.send(
+                    Some((_, layer)) if layer["kind"] != "tiled" && layer["state"] != "minimized" => send(
                         "session.set_layer_state",
                         json!({"session_id": s, "layer_id": layer["layer_id"], "state": "minimized"}),
                     ),
@@ -1070,7 +1138,7 @@ impl State {
                             .rev()
                             .find(|l| l["state"] == "minimized");
                         if let Some(layer) = minimized {
-                            c.send("session.set_layer_state", json!({"session_id": s, "layer_id": layer["layer_id"],
+                            send("session.set_layer_state", json!({"session_id": s, "layer_id": layer["layer_id"],
                                    "state": "normal", "focus": true}));
                         }
                     }
@@ -1091,7 +1159,7 @@ impl State {
                 let all_minimized = layers.iter().all(|l| l["state"] == "minimized");
                 let state = if all_minimized { "normal" } else { "minimized" };
                 for layer in layers {
-                    c.send("session.set_layer_state",
+                    send("session.set_layer_state",
                            json!({"session_id": s, "layer_id": layer["layer_id"], "state": state}));
                 }
             }
@@ -1102,22 +1170,22 @@ impl State {
                 if let Some(block) = focused.as_deref()
                     && let Some(other) = neighbour(&view, block, &dir)
                 {
-                    c.send("session.swap_blocks", json!({"session_id": s, "block_id": block, "other_block_id": other}));
+                    send("session.swap_blocks", json!({"session_id": s, "block_id": block, "other_block_id": other}));
                 }
             }
             "pane.focus.left" | "pane.focus.right" | "pane.focus.up" | "pane.focus.down" => {
                 let dir = name.rsplit('.').next().unwrap_or("right");
-                c.send("session.focus_direction", json!({"session_id": s, "direction": dir, "wrap": false}));
+                send("session.focus_direction", json!({"session_id": s, "direction": dir, "wrap": false}));
             }
-            "pane.focus_next" => c.send("session.focus_next_pane", json!({"session_id": s, "wrap": true})),
-            "pane.focus_previous" => c.send("session.focus_previous_pane", json!({"session_id": s, "wrap": true})),
+            "pane.focus_next" => send("session.focus_next_pane", json!({"session_id": s, "wrap": true})),
+            "pane.focus_previous" => send("session.focus_previous_pane", json!({"session_id": s, "wrap": true})),
             "pane.reset" => {
                 if let Some(block) = focused {
-                    c.send("com.superlogical.terminal.reset", json!({"session_id": s, "block_id": block, "args": {}}));
+                    send("com.superlogical.terminal.reset", json!({"session_id": s, "block_id": block, "args": {}}));
                 }
             }
-            "client.tab.next" => c.send("session.focus_next_window", json!({"session_id": s, "wrap": true})),
-            "client.tab.previous" => c.send("session.focus_previous_window", json!({"session_id": s, "wrap": true})),
+            "client.tab.next" => send("session.focus_next_window", json!({"session_id": s, "wrap": true})),
+            "client.tab.previous" => send("session.focus_previous_window", json!({"session_id": s, "wrap": true})),
             "client.tab.goto" => {
                 let windows = self.views.get(&s).and_then(|v| v["windows"].as_array().cloned()).unwrap_or_default();
                 let index = args["index"].as_i64().unwrap_or(1);
@@ -1128,28 +1196,28 @@ impl State {
                     windows.get((index.max(1) - 1) as usize)
                 };
                 if let Some(w) = pick {
-                    c.send("session.focus_window", json!({"session_id": s, "window_id": w["window_id"]}));
+                    send("session.focus_window", json!({"session_id": s, "window_id": w["window_id"]}));
                 }
             }
             "client.tab.close" => {
                 if let Some(w) = active_window {
-                    c.send("session.close_window", json!({"session_id": s, "window_id": w, "undoable": true}));
+                    send("session.close_window", json!({"session_id": s, "window_id": w, "undoable": true}));
                 }
             }
             "client.tab.rename" => {
                 if let (Some(w), Some(label)) = (active_window, args["label"].as_str()) {
-                    c.send("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}));
+                    send("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}));
                 }
             }
-            "client.undo_close" | "session.undo_close" => c.send("client.undo_close", json!({})),
+            "client.undo_close" | "session.undo_close" => send("client.undo_close", json!({})),
             "session.new" => {
                 let label = args["label"].as_str().map(str::to_string);
                 self.new_session(label.as_deref()).await?
             }
-            "session.close" => c.send("session.destroy", json!({"session_id": s, "undoable": true})),
+            "session.close" => send("session.destroy", json!({"session_id": s, "undoable": true})),
             "session.rename" => {
                 if let Some(label) = args["label"].as_str() {
-                    c.send("session.set_label", json!({"session_id": s, "label": label}));
+                    send("session.set_label", json!({"session_id": s, "label": label}));
                 }
             }
             "session.move_up" | "session.move_down" => {
@@ -1165,7 +1233,7 @@ impl State {
                         None
                     };
                     if let Some(before) = before {
-                        c.send("session.move", json!({"session_id": s, "before_session_id": before}));
+                        send("session.move", json!({"session_id": s, "before_session_id": before}));
                     }
                 }
             }
@@ -1182,11 +1250,15 @@ impl State {
             }
             _ => {
                 // Anything else may be a config action from init.lua.
-                c.send(
+                send(
                     "client.action",
                     json!({"action": name, "args": args, "origin": "palette", "session_id": s, "block_id": focused}),
                 );
             }
+        }
+        drop(send);
+        for op in ops {
+            op.await?;
         }
         Ok(())
     }

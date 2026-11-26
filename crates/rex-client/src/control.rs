@@ -266,6 +266,18 @@ impl Control {
     }
 
     /// Call a method and wait for its result.
+    /// Queue a request now, in call order like `send`, and return a future
+    /// for its result, to await once a batch of them is queued.
+    pub fn start(&self, method: &str, payload: Value) -> impl std::future::Future<Output = Result<Value>> + Send + 'static {
+        let this = self.clone();
+        let method = method.to_string();
+        let queued = self.enqueue(&method, payload);
+        async move {
+            let (id, rx) = queued?;
+            this.wait(&method, id, rx).await.map(|(_, v)| v)
+        }
+    }
+
     pub async fn call(&self, method: &str, payload: Value) -> Result<Value> {
         self.call_with_seq(method, payload).await.map(|(_, v)| v)
     }
