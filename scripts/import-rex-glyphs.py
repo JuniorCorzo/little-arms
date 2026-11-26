@@ -103,9 +103,15 @@ def main():
         svg = re.sub(r'\s*<title>[^<]*</title>', '', svg)
         fills = set(re.findall(r'(?:fill|stroke|stop-color)="([^"]*)"', svg)) - {'none'}
         fills |= set(re.findall(r'(?:fill|stroke|stop-color):\s*([^;"]+)', svg))
-        if '<image' not in svg and fills <= {'#000000', 'currentColor'}:
-            # One color: keep it as a template the app tints.
-            template = re.sub(r'="(#000000|currentColor)"', '="{{c}}"', svg)
+        # Gradients count by their stops, which are in the set already.
+        fills = {f.lower().strip() for f in fills if not f.startswith('url(')} - {'none'}
+        one = fills <= {'#000000', 'currentcolor'} or fills <= {'#ffffff', '#fff', 'white'}
+        if '<image' not in svg and one:
+            # One color: keep it as a template the app tints. Rex draws some
+            # marks in white only, which would vanish on a light theme's
+            # tiles, so those become templates too.
+            template = re.sub(r'(?i)="(#000000|currentColor|#ffffff|#fff|white)"', '="{{c}}"', svg)
+            template = re.sub(r'(?i)(fill|stroke|stop-color):\s*(#000000|currentColor|#ffffff|#fff|white)', r'\1:{{c}}', template)
             mono[name] = re.sub(r'>\s+<', '><', template).strip()
         else:
             color.append(name)
