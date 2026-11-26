@@ -87,6 +87,12 @@ pub mod qobject {
         fn request(self: Pin<&mut Workspace>, id: &QString, method: &QString, params_json: &QString);
         #[qsignal]
         fn reply(self: Pin<&mut Workspace>, id: QString, ok: bool, result_json: QString);
+        /// Another client asked us to perform one of our actions
+        /// (`client.perform`, e.g. `rex do` aimed at this client's label).
+        /// Answer with `client.reply` on the same host.
+        #[qsignal]
+        #[cxx_name = "performRequested"]
+        fn perform_requested(self: Pin<&mut Workspace>, host_key: QString, request_json: QString);
         /// `call` on a given host ("local" or a host list id).
         #[qinvokable]
         #[cxx_name = "callHost"]
@@ -877,7 +883,7 @@ impl State {
                     return Ok(());
                 }
                 self.sizes.insert(block.clone(), (cols, rows, cw, ch));
-                self.own(&block).await;
+                self.own(&block, false).await;
                 let s = session_of(self, &block);
                 self.control.send(
                     "com.superlogical.terminal.resize",
@@ -914,7 +920,7 @@ impl State {
         if self.owned.contains_key(block) || !self.sizes.contains_key(block) {
             return;
         }
-        self.own(block).await;
+        self.own(block, true).await;
         if let Some(&(cols, rows, cw, ch)) = self.sizes.get(block) {
             let s = self.session_of(block).unwrap_or_else(|| self.current.clone());
             self.control.send(
@@ -947,33 +953,42 @@ impl State {
         }
     }
 
-    /// Claim a block so it takes its size and colors from us.
-    async fn own(&mut self, block: &str) {
+    /// Claim a block so it takes its size and colors from us. `take` makes
+    /// us the owner now (you typed or clicked in it); otherwise we only get
+    /// in line, so merely showing a pane doesn't pull it away from another
+    /// client someone is using.
+    async fn own(&mut self, block: &str, take: bool) {
         if self.owned.contains_key(block) {
             return;
         }
         let session = self.session_of(block).unwrap_or_else(|| self.current.clone());
-        let claimed = self
+        let mode = if take { "take" } else { "request" };
+        let Ok(result) = self
             .control
-            .call("session.own_block", json!({"session_id": session, "block_ids": [block], "mode": "take"}))
-            .await;
-        if let Ok(result) = &claimed
-            && self.me.is_empty()
-        {
-            let entry = result["blocks"].as_array().and_then(|b| b.iter().find(|e| e["block_id"] == block));
-            if let Some(owner) = entry.and_then(|e| e["owner"].as_str()) {
-                self.me = owner.to_string();
-            }
+            .call("session.own_block", json!({"session_id": session, "block_ids": [block], "mode": mode}))
+            .await
+        else {
+            return;
+        };
+        let owner = result["blocks"]
+            .as_array()
+            .and_then(|b| b.iter().find(|e| e["block_id"] == block))
+            .and_then(|e| e["owner"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        if self.me.is_empty() && take {
+            self.me = owner.clone();
         }
-        if claimed.is_ok() {
-            if let Some(theme) = &self.theme {
-                self.control.send(
-                    "com.superlogical.terminal.set_theme",
-                    json!({"session_id": session, "block_id": block, "args": theme}),
-                );
-            }
-            self.owned.insert(block.to_string(), session);
+        if owner.is_empty() || owner != self.me {
+            return;
         }
+        if let Some(theme) = &self.theme {
+            self.control.send(
+                "com.superlogical.terminal.set_theme",
+                json!({"session_id": session, "block_id": block, "args": theme}),
+            );
+        }
+        self.owned.insert(block.to_string(), session);
     }
 
     async fn action(&mut self, name: &str, args: Value) -> rex_client::Result<()> {

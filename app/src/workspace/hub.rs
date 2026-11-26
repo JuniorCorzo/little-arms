@@ -178,6 +178,8 @@ enum HostMsg {
     Tailscale { key: String, generation: u64, status: Value },
     HostsChanged,
     HostList(Vec<Value>),
+    /// A client_perform_requested event, for the UI to answer.
+    Perform { key: String, request: Value },
 }
 
 /// The hub's copy of what a listed host last published.
@@ -316,7 +318,7 @@ async fn connect(local: bool, endpoints: &[String], info: ClientInfo) -> rex_cli
     let mut last = rex_client::Error::Protocol("no addresses".into());
     for endpoint in candidates {
         let attempt = async {
-            let (control, _welcome, events) = handshake(&endpoint, info.clone()).await?;
+            let (control, welcome, events) = handshake(&endpoint, info.clone()).await?;
             let guard = CloseUnlessKept(Some(control.clone()));
             let listed = control.call("session.list", json!({})).await?;
             let ids: Vec<Value> = listed["sessions"]
@@ -325,9 +327,14 @@ async fn connect(local: bool, endpoints: &[String], info: ClientInfo) -> rex_cli
                 .flatten()
                 .map(|s| s["session_id"].clone())
                 .collect();
-            let boot = control
+            let mut boot = control
                 .call("session.bootstrap", json!({"event_scope": "session", "attach_session_ids": ids}))
                 .await?;
+            // Our client id, so we can tell which blocks we own. Carried
+            // along with the bootstrap for `State::rebind`.
+            if let Some(id) = welcome.client.as_ref().and_then(|c| c["id"].as_str()) {
+                boot["little_arms_client_id"] = id.into();
+            }
             let status = match boot.get("server_status").filter(|v| v.is_object()) {
                 Some(s) => s.clone(),
                 None => control.call("server.status", json!({})).await.unwrap_or(Value::Null),
@@ -496,6 +503,9 @@ impl HostTask {
         match event.kind.as_str() {
             "hosts_changed" if self.local => {
                 let _ = self.hub.send(HostMsg::HostsChanged);
+            }
+            "client_perform_requested" => {
+                let _ = self.hub.send(HostMsg::Perform { key: self.key.clone(), request: event.payload.clone() });
             }
             "tailscale_status_changed" => {
                 let status = event.payload.get("tailscale").cloned().unwrap_or(event.payload.clone());
@@ -706,7 +716,7 @@ impl State {
         self.retries.clear();
         self.retry_pending.clear();
         self.owned.clear();
-        self.me.clear();
+        self.me = boot["little_arms_client_id"].as_str().unwrap_or_default().to_string();
         // Titles and programs may have changed while we were away (a server
         // restart resumes programs), so look them up again.
         self.blocks.clear();
@@ -727,13 +737,14 @@ impl State {
         }
     }
 
-    /// Claim the shown terminals again and send their sizes, after a reconnect.
+    /// Get back in line for the shown terminals and send their sizes, after
+    /// a reconnect. Typing in one takes it.
     async fn resync_sizes(&mut self) {
         let blocks = Self::terminal_blocks(self.view());
         let current = self.current.clone();
         for block in blocks {
             if let Some(&(cols, rows, cw, ch)) = self.sizes.get(&block) {
-                self.own(&block).await;
+                self.own(&block, false).await;
                 self.control.send(
                     "com.superlogical.terminal.resize",
                     json!({"session_id": current, "block_id": block,
@@ -1098,6 +1109,11 @@ impl Hub {
             }
             HostMsg::HostsChanged => self.sync_hosts(),
             HostMsg::HostList(hosts) => self.apply_hosts(hosts),
+            HostMsg::Perform { key, request } => {
+                let key = QString::from(&key);
+                let request = QString::from(&request.to_string());
+                let _ = self.qt.queue(move |ws| ws.perform_requested(key, request));
+            }
         }
     }
 
