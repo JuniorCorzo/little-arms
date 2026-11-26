@@ -431,6 +431,7 @@ impl HostTask {
                     }
                     if let Some(st) = self.state.as_mut() {
                         st.theme = self.theme.clone().or(st.theme.take());
+                        st.attach_missing().await;
                     }
                     let ready = HostMsg::Ready { key: self.key.clone(), generation: self.generation, control, endpoint, status };
                     if self.hub.send(ready).is_err() {
@@ -700,6 +701,7 @@ impl State {
             current: String::new(),
             order: Vec::new(),
             views: HashMap::new(),
+            attached: HashSet::new(),
             blocks: HashMap::new(),
             streams: HashMap::new(),
             wanted: HashSet::new(),
@@ -739,9 +741,11 @@ impl State {
         // restart resumes programs), so look them up again.
         self.blocks.clear();
         self.views.clear();
+        self.attached.clear();
         for attached in boot["attached_sessions"].as_array().into_iter().flatten() {
             if let Some(id) = attached["session"]["session_id"].as_str() {
                 self.views.insert(id.to_string(), attached["view"].clone());
+                self.attached.insert(id.to_string());
             }
         }
         self.order = order_from(&boot["attach_all"]["sessions"]);

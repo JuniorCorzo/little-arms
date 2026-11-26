@@ -349,6 +349,8 @@ struct State {
     order: Vec<(String, String)>,
     /// The latest view of each attached session.
     views: HashMap<String, Value>,
+    /// The sessions this connection is attached to.
+    attached: HashSet<String>,
     blocks: HashMap<String, Value>,
     /// Terminal streams by block, for this connection.
     streams: HashMap<String, Stream>,
@@ -545,8 +547,22 @@ impl State {
         let attached = self.control.call("session.attach", json!({"session_id": session})).await?;
         let view = attached.get("view").cloned().unwrap_or(attached);
         self.views.insert(session.to_string(), view);
+        self.attached.insert(session.to_string());
         self.prune();
         Ok(())
+    }
+
+    /// Attach sessions the bootstrap listed but didn't attach: one created
+    /// between our session.list and session.bootstrap.
+    pub(super) async fn attach_missing(&mut self) {
+        let missing: Vec<String> =
+            self.order.iter().map(|(id, _)| id.clone()).filter(|id| !self.attached.contains(id)).collect();
+        for id in missing {
+            let _ = self.attach(&id).await;
+        }
+        if !self.current.is_empty() {
+            self.publish_sessions();
+        }
     }
 
     /// The session that holds a block, if any attached one does.
@@ -786,7 +802,9 @@ impl State {
     }
 
     async fn switch_to(&mut self, session: &str) -> rex_client::Result<()> {
-        if !self.views.contains_key(session) {
+        // Attached, not just seen: a view can arrive through a session event
+        // without the attachment that block events and streams need.
+        if !self.attached.contains(session) {
             self.attach(session).await?;
         }
         self.current = session.to_string();
@@ -809,6 +827,7 @@ impl State {
                     .unwrap_or_default()
                     .to_string();
                 self.views.remove(&id);
+                self.attached.remove(&id);
                 self.prune();
                 self.refresh_order().await;
                 if id == self.current {
@@ -1155,6 +1174,12 @@ impl State {
             .as_str()
             .and_then(|b| self.views.get(&s).and_then(|v| layer_of(v, b)))
             .and_then(|(w, _)| w["window_id"].as_str().map(str::to_string));
+        // A named tab has to exist too.
+        if let Some(w) = args["window_id"].as_str()
+            && self.views.get(&s).and_then(|v| window_of(v, w)).is_none()
+        {
+            return Err(rex_client::Error::Protocol(format!("there's no tab {w}")));
+        }
         if let (Some(w), Some(bw)) = (args["window_id"].as_str(), block_window.as_deref())
             && w != bw
         {
@@ -1301,8 +1326,13 @@ impl State {
                     send("com.superlogical.terminal.reset", json!({"session_id": s, "block_id": block, "args": {}}));
                 }
             }
-            // From the named pane's tab when there is one, else the active tab.
-            "client.tab.next" | "client.tab.previous" => match args["block_id"].as_str().and(active_window.clone()) {
+            // From the named pane's or tab's tab when there is one, else the
+            // server moves from the active tab.
+            "client.tab.next" | "client.tab.previous" => match (args["block_id"].is_string()
+                || args["window_id"].is_string())
+            .then(|| active_window.clone())
+            .flatten()
+            {
                 Some(from) => {
                     let windows = self.views.get(&s).and_then(|v| v["windows"].as_array().cloned()).unwrap_or_default();
                     if let Some(pos) = windows.iter().position(|w| w["window_id"] == from.as_str()) {
