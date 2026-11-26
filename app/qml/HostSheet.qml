@@ -163,7 +163,8 @@ Item {
     }
 
     // Clicking outside dismisses.
-    MouseArea { anchors.fill: parent; onClicked: sheet.hide() }
+    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: sheet.hide()
+        onWheel: wheel => wheel.accepted = true }
 
     Rectangle {
         id: card
@@ -180,7 +181,7 @@ Item {
         layer.enabled: true
         layer.effect: MultiEffect { shadowEnabled: true; shadowOpacity: 0.45; shadowBlur: 0.8; shadowVerticalOffset: 8 }
 
-        MouseArea { anchors.fill: parent }
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
         Keys.onEscapePressed: sheet.hide()
 
         Column {

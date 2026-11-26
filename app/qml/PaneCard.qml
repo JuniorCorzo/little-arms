@@ -17,6 +17,9 @@ Item {
     property bool leaderActive: false
     // Focus follows the mouse only while nothing else owns the keyboard.
     property bool hoverFocus: true
+    // A floating pane can dock only when its tab has a layout to dock into.
+    property bool canDock: true
+    property bool canFloat: true
     property real fontSize: 13
     readonly property string blockId: paneBlockId
     signal leaderKey(string text, int key, int modifiers)
@@ -84,7 +87,7 @@ Item {
             }
             onPositionChanged: mouse => card.headerDragged(mapToItem(card.parent, mouse.x, mouse.y))
             onReleased: mouse => card.headerReleased(mapToItem(card.parent, mouse.x, mouse.y))
-            onDoubleClicked: card.act(card.floatingPane ? "pane.float" : "pane.zoom")
+            onDoubleClicked: if (!card.floatingPane || card.canDock) card.act(card.floatingPane ? "pane.float" : "pane.zoom")
         }
 
         // The glyph and title are the pane's handle. Hovering them shows a
@@ -160,6 +163,7 @@ Item {
                 visible: card.floatingPane
                 onClicked: card.act("pane.minimize_floating") }
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "copy"; restOpacity: 0.45
+                visible: card.floatingPane ? card.canDock : card.canFloat
                 onClicked: card.act("pane.float") }
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "maximize-2"; restOpacity: 0.45
                 visible: !card.floatingPane
@@ -209,8 +213,8 @@ Item {
                 { title: "Split Down", icon: "rows-2", shortcut: "Ctrl+Shift+E", run: () => card.act("pane.split.down") },
                 { title: "Split Up", icon: "rows-2", run: () => card.act("pane.split.up") },
                 card.floatingPane
-                    ? { title: "Dock Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", run: () => card.act("pane.float") }
-                    : { title: "Float Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", run: () => card.act("pane.float") },
+                    ? { title: "Dock Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", enabled: card.canDock, run: () => card.act("pane.float") }
+                    : { title: "Float Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", enabled: card.canFloat, run: () => card.act("pane.float") },
                 card.floatingPane
                     ? { title: "Minimize", icon: "minus", shortcut: "Ctrl+Alt+M", run: () => card.act("pane.minimize_floating") }
                     : { title: "Zoom Pane", icon: "maximize-2", shortcut: "Ctrl+Shift+Enter", run: () => card.act("pane.zoom") },

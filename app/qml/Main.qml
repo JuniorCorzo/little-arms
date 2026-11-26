@@ -36,6 +36,8 @@ Window {
     // While an overlay owns the keyboard, panes don't take focus from the
     // pointer and the workspace shortcuts stay quiet.
     readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.opened
+    // The full-window overlays also take the pointer off the panes.
+    readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open
     function refocus() {
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();
@@ -83,6 +85,7 @@ Window {
         return null;
     }
     function notifyFor(blockId, title, body) {
+        if (!Notifier.available) return;
         const tab = tabOf(blockId);
         Notifier.send(title, body, tab ? tab.session.session_id : "", tab ? tab.window.window_id : "");
     }
@@ -185,8 +188,23 @@ Window {
         if (ids.indexOf(win.focused_block_id) >= 0) return win.focused_block_id;
         return ids.length ? ids[0] : "";
     }
+    // Moving the last tiled pane out of a tab that still has floating panes
+    // would leave them with no layout to dock into, and Rex has no call to
+    // dock into an empty one.
+    function strandsFloats(blockId) {
+        const win = activeTab();
+        if (!win) return false;
+        const tiled = (win.layers || []).find(l => l.kind === "tiled");
+        const ids = tiled ? (tiled.blocks || []).map(b => b.block_id) : [];
+        const floats = (win.layers || []).some(l => l.kind !== "tiled" && (l.blocks || []).length > 0);
+        return floats && ids.length === 1 && ids[0] === blockId;
+    }
+    function activeTab() {
+        return view && view.windows ? view.windows.find(w => w.window_id === view.active_window_id) : null;
+    }
+    property string dragSource: ""
     function acceptsDrop(sessionId, windowId) {
-        return sessionId === Workspace.sessionId && !!view
+        return sessionId === Workspace.sessionId && !!view && !!dragSource && !strandsFloats(dragSource)
                && windowId !== view.active_window_id && tiledAnchor(windowId) !== "";
     }
 
@@ -266,10 +284,12 @@ Window {
         fontSize: root.fontSize
         leaderActive: root.leaderActive
         inputBlocked: root.modalOpen
+        enabled: !root.overlayOpen
         onLeaderKey: (text, key, modifiers) => root.leaderKey(text, key, modifiers)
 
         // Dragging a pane over the sidebar or tab strip targets that tab.
         onPaneDragMoved: (blockId, p) => {
+            root.dragSource = blockId;
             sidebar.dragPoint = sidebar.visible ? mapToItem(sidebar, p.x, p.y) : Qt.point(-1, -1);
             topBar.dragPoint = topBar.visible ? mapToItem(topBar, p.x, p.y) : Qt.point(-1, -1);
         }
@@ -285,6 +305,7 @@ Window {
             Workspace.focusWindow(Workspace.sessionId, target.window_id);
         }
         onPaneDragEnded: {
+            root.dragSource = "";
             sidebar.dragPoint = Qt.point(-1, -1);
             topBar.dragPoint = Qt.point(-1, -1);
             sidebar.dropTarget = null;

@@ -48,7 +48,10 @@ Item {
         color: "#000000"
         opacity: settings.open ? 0.42 : 0
         Behavior on opacity { NumberAnimation { duration: Style.ms(140) } }
-        MouseArea { anchors.fill: parent; enabled: settings.open; onClicked: settings.hide() }
+        // Every button and the wheel stop here, so nothing reaches the
+        // terminals underneath while Settings is open.
+        MouseArea { anchors.fill: parent; enabled: settings.open; acceptedButtons: Qt.AllButtons
+            onClicked: settings.hide(); onWheel: wheel => wheel.accepted = true }
     }
 
     Rectangle {
@@ -86,7 +89,8 @@ Item {
         }
 
         // Swallow clicks so they don't reach the backdrop.
-        MouseArea { anchors.fill: parent; onClicked: card.forceActiveFocus() }
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: card.forceActiveFocus()
+            onWheel: wheel => wheel.accepted = false }
 
         // Sidebar: darker, with the card's left corners.
         Rectangle {

@@ -198,7 +198,8 @@ Item {
     ListModel { id: results }
 
     // Clicking outside dismisses, with no dimming: Rex doesn't dim.
-    MouseArea { anchors.fill: parent; onClicked: cmd.hide() }
+    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: cmd.hide()
+        onWheel: wheel => wheel.accepted = true }
 
     Rectangle {
         id: card
@@ -215,7 +216,7 @@ Item {
         layer.enabled: true
         layer.effect: MultiEffect { shadowEnabled: true; shadowOpacity: 0.55; shadowBlur: 0.9; shadowVerticalOffset: 10 }
 
-        MouseArea { anchors.fill: parent }
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
 
         Column {
             id: column

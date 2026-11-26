@@ -34,6 +34,14 @@ Item {
             if (view.windows[i].window_id === view.active_window_id) return view.windows[i];
         return null;
     }
+    // Whether a floating pane has a layout to dock into. Rex can't dock into
+    // an empty one, which another client can leave behind.
+    readonly property int tiledCount: {
+        const win = activeWindow;
+        const tiled = win ? (win.layers || []).find(l => l.kind === "tiled") : null;
+        return tiled ? (tiled.blocks || []).length : 0;
+    }
+    readonly property bool canDock: tiledCount > 0
     readonly property string focusedBlockId: activeWindow && activeWindow.focused_block_id ? activeWindow.focused_block_id : ""
     readonly property var minimized: {
         const out = [];
@@ -276,6 +284,9 @@ Item {
             fontSize: area.fontSize
             leaderActive: area.leaderActive
             hoverFocus: !area.inputBlocked && !area.dragging
+            canDock: area.canDock
+            // Floating the only tiled pane would leave nothing to dock back into.
+            canFloat: area.tiledCount > 1
             onLeaderKey: (text, key, modifiers) => area.leaderKey(text, key, modifiers)
 
             x: area.px(rx, area.width) + dx
