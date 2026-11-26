@@ -549,8 +549,12 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 }
                 if (style.faint)
                     fg.setAlphaF(0.55);
-                if (style.invisible)
+                if (style.invisible) {
+                    // Concealed: draw nothing, and keep it out of the text the
+                    // block cursor redraws on top.
                     fg = cell.bg;
+                    cell.text.clear();
+                }
             }
             cell.style.fg = fg;
             cells.push_back(std::move(cell));
