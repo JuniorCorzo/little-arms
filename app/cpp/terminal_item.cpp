@@ -1,4 +1,5 @@
 #include "terminal_item.h"
+#include "link_detect.h"
 
 #include <QClipboard>
 #include <QFontMetricsF>
@@ -292,10 +293,12 @@ struct CellStyle {
     }
 };
 
-// Root layout: [0] background, [1] rows container, [2] cursor container.
+// Root layout: [0] background, [1] rows container, [2] link underline
+// container, [3] cursor container.
 struct RootNode : QSGNode {
     QSGRectangleNode *background = nullptr;
     QSGNode *rows = nullptr;
+    QSGNode *links = nullptr;
     QSGNode *cursor = nullptr;
     std::vector<QSGNode *> rowNodes;
     std::vector<std::vector<QString>> cellText;
@@ -489,6 +492,9 @@ void TerminalItem::onOutput()
 {
     if (m_core)
         m_core->notified();
+    // Output can move or rewrite the link under the pointer.
+    if (!m_linkUrl.isEmpty())
+        updateHoverLink();
     update();
 }
 
@@ -563,9 +569,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         root = new RootNode;
         root->background = window()->createRectangleNode();
         root->rows = new QSGNode;
+        root->links = new QSGNode;
         root->cursor = new QSGNode;
         root->appendChildNode(root->background);
         root->appendChildNode(root->rows);
+        root->appendChildNode(root->links);
         root->appendChildNode(root->cursor);
         m_rebuildAll = true;
     }
@@ -622,6 +630,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     if (!haveTerminal) {
         root->background->setColor(m_background);
         deleteChildren(root->rows);
+        deleteChildren(root->links);
         deleteChildren(root->cursor);
         root->rowNodes.clear();
         root->cellText.clear();
@@ -970,6 +979,28 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     ghostty_render_state_clean(m_renderState);
     m_rebuildAll = false;
 
+    // The link under the pointer while Ctrl is held, underlined in its own
+    // text color.
+    deleteChildren(root->links);
+    if (!m_linkSpans.empty()) {
+        const QFontMetricsF fm(m_font);
+        const qreal lineW = std::max<qreal>(1.0, fm.lineWidth());
+        for (const LinkSpan &span : m_linkSpans) {
+            if (span.row < 0 || span.row >= int(termRows))
+                continue;
+            const auto &fgs = root->cellFg[size_t(span.row)];
+            QColor color = size_t(span.first) < fgs.size() && fgs[size_t(span.first)].isValid()
+                ? fgs[size_t(span.first)] : defaultFg;
+            color.setAlphaF(1.0);
+            auto *rect = window()->createRectangleNode();
+            rect->setRect(QRectF(span.first * m_cellWidth,
+                                 span.row * m_cellHeight + textTop + fm.ascent() + fm.underlinePos(),
+                                 (span.last - span.first + 1) * m_cellWidth, lineW));
+            rect->setColor(color);
+            root->links->appendChildNode(rect);
+        }
+    }
+
     // Cursor.
     deleteChildren(root->cursor);
     bool inViewport = false, visible = false;
@@ -1067,6 +1098,10 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     if (debugInput())
         qInfo("key press scan=%u key=0x%x text=%s mods=0x%x repeat=%d", evdev, event->key(),
               qPrintable(event->text()), uint(event->modifiers()), event->isAutoRepeat());
+    if (event->key() == Qt::Key_Control && !m_ctrlHeld) {
+        m_ctrlHeld = true;
+        updateHoverLink();
+    }
     if (m_interceptKeys) {
         emit interceptedKey(event->text(), event->key(), int(event->modifiers()));
         event->accept();
@@ -1137,6 +1172,10 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
 
 void TerminalItem::keyReleaseEvent(QKeyEvent *event)
 {
+    if (event->key() == Qt::Key_Control && m_ctrlHeld) {
+        m_ctrlHeld = false;
+        updateHoverLink();
+    }
     event->accept();
 }
 
@@ -1484,6 +1523,14 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
     emit pressed();
+    // Ctrl+click opens a link, and never reaches a program tracking the mouse.
+    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
+        if (const QString url = linkAt(event->position(), nullptr); !url.isEmpty()) {
+            emit linkActivated(url);
+            event->accept();
+            return;
+        }
+    }
     // Like other terminals, Shift keeps the mouse for us (and the menu)
     // even while a program is tracking it.
     if (!(event->modifiers() & Qt::ShiftModifier) && mouseMode() != 0) {
@@ -1543,8 +1590,28 @@ void TerminalItem::mouseUngrabEvent()
     QQuickItem::mouseUngrabEvent();
 }
 
+void TerminalItem::hoverEnterEvent(QHoverEvent *event)
+{
+    m_hovering = true;
+    m_hoverPos = event->position();
+    m_ctrlHeld = event->modifiers() & Qt::ControlModifier;
+    updateHoverLink();
+    QQuickItem::hoverEnterEvent(event);
+}
+
+void TerminalItem::hoverLeaveEvent(QHoverEvent *event)
+{
+    m_hovering = false;
+    updateHoverLink();
+    QQuickItem::hoverLeaveEvent(event);
+}
+
 void TerminalItem::hoverMoveEvent(QHoverEvent *event)
 {
+    m_hovering = true;
+    m_hoverPos = event->position();
+    m_ctrlHeld = event->modifiers() & Qt::ControlModifier;
+    updateHoverLink();
     // Motion with nothing held goes only to any-event (1003) tracking.
     if (!(event->modifiers() & Qt::ShiftModifier) && mouseMode() == 1003) {
         const QPoint cell(int(event->position().x() / m_cellWidth), int(event->position().y() / m_cellHeight));
@@ -1552,6 +1619,126 @@ void TerminalItem::hoverMoveEvent(QHoverEvent *event)
             sendMouse("motion", Qt::NoButton, Qt::NoButton, event->position(), event->modifiers());
     }
     QQuickItem::hoverMoveEvent(event);
+}
+
+static QByteArray hyperlinkAt(GhosttyTerminal t, GhosttyPointCoordinate cell)
+{
+    GhosttyGridRef ref{};
+    size_t len = 0;
+    if (!viewportRef(t, cell, ref)
+        || ghostty_grid_ref_hyperlink_uri(&ref, nullptr, 0, &len) != GHOSTTY_OUT_OF_SPACE || len == 0)
+        return {};
+    QByteArray uri(qsizetype(len), Qt::Uninitialized);
+    if (ghostty_grid_ref_hyperlink_uri(&ref, reinterpret_cast<uint8_t *>(uri.data()), len, &len) != GHOSTTY_SUCCESS)
+        return {};
+    uri.truncate(qsizetype(len));
+    return uri;
+}
+
+static bool rowWraps(GhosttyTerminal t, uint32_t row)
+{
+    GhosttyGridRef ref{};
+    GhosttyRow raw = 0;
+    bool wraps = false;
+    return viewportRef(t, {0, row}, ref) && ghostty_grid_ref_row(&ref, &raw) == GHOSTTY_SUCCESS
+        && ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &wraps) == GHOSTTY_SUCCESS && wraps;
+}
+
+QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
+{
+    if (spans)
+        spans->clear();
+    if (!m_core || !boundingRect().contains(pos))
+        return {};
+    const int col = int(pos.x() / m_cellWidth), row = int(pos.y() / m_cellHeight);
+    std::lock_guard lock(m_core->mutex);
+    GhosttyTerminal t = m_core->terminal;
+    if (!t)
+        return {};
+    const GridSize grid = gridSize(t);
+    if (col >= grid.cols || row >= grid.rows)
+        return {};
+
+    // An OSC 8 hyperlink: the run of cells on this row with the same URI.
+    const GhosttyPointCoordinate here{uint16_t(col), uint32_t(row)};
+    if (const QByteArray uri = hyperlinkAt(t, here); !uri.isEmpty()) {
+        int first = col, last = col;
+        while (first > 0 && hyperlinkAt(t, {uint16_t(first - 1), uint32_t(row)}) == uri)
+            --first;
+        while (last + 1 < grid.cols && hyperlinkAt(t, {uint16_t(last + 1), uint32_t(row)}) == uri)
+            ++last;
+        if (spans)
+            spans->push_back({row, first, last});
+        return QString::fromUtf8(uri);
+    }
+
+    // A URL in the text: search the whole line, across soft wraps, so a long
+    // URL that wrapped is found from any of its rows.
+    constexpr int kMaxWrappedRows = 16;
+    int top = row, bottom = row;
+    while (top > 0 && row - top < kMaxWrappedRows && rowWraps(t, uint32_t(top - 1)))
+        --top;
+    while (bottom + 1 < grid.rows && bottom - row < kMaxWrappedRows && rowWraps(t, uint32_t(bottom)))
+        ++bottom;
+    QString text;
+    std::vector<QPoint> cellOf; // the cell each UTF-16 unit of `text` came from
+    qsizetype at = -1;
+    uint32_t cps[16];
+    for (int r = top; r <= bottom; ++r) {
+        for (int c = 0; c < grid.cols; ++c) {
+            GhosttyGridRef ref{};
+            GhosttyCell raw = 0;
+            GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+            if (!viewportRef(t, {uint16_t(c), uint32_t(r)}, ref) || ghostty_grid_ref_cell(&ref, &raw) != GHOSTTY_SUCCESS)
+                continue;
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+            if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) {
+                if (r == row && c == col)
+                    at = text.size() - 1;
+                continue;
+            }
+            size_t n = 0;
+            const GhosttyResult got = ghostty_grid_ref_graphemes(&ref, cps, 16, &n);
+            const QString glyph = got == GHOSTTY_SUCCESS && n > 0
+                ? QString::fromUcs4(reinterpret_cast<const char32_t *>(cps), qsizetype(n))
+                : QStringLiteral(" ");
+            if (r == row && c == col)
+                at = text.size();
+            text += glyph;
+            cellOf.insert(cellOf.end(), size_t(glyph.size()), QPoint(c, r));
+        }
+    }
+    const TextLink link = findLinkAt(text, at);
+    if (!link.isValid())
+        return {};
+    if (spans) {
+        for (qsizetype i = link.start; i < link.end; ++i) {
+            const QPoint cell = cellOf[size_t(i)];
+            if (spans->empty() || spans->back().row != cell.y())
+                spans->push_back({cell.y(), cell.x(), cell.x()});
+            else
+                spans->back().last = cell.x();
+        }
+    }
+    return link.url;
+}
+
+void TerminalItem::updateHoverLink()
+{
+    std::vector<LinkSpan> spans;
+    const QString url = m_hovering && m_ctrlHeld && m_selectDrag == SelectDrag::None ? linkAt(m_hoverPos, &spans)
+                                                                                      : QString();
+    if (url == m_linkUrl && spans == m_linkSpans)
+        return;
+    if (url.isEmpty() != m_linkUrl.isEmpty()) {
+        if (url.isEmpty())
+            unsetCursor();
+        else
+            setCursor(Qt::PointingHandCursor);
+    }
+    m_linkUrl = url;
+    m_linkSpans = std::move(spans);
+    update();
 }
 
 void TerminalItem::focusInEvent(QFocusEvent *event)

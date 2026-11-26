@@ -111,6 +111,8 @@ signals:
     void contextMenuRequested(qreal x, qreal y);
     // A middle click: paste this (the primary selection) into the terminal.
     void pasteRequested(const QString &text);
+    // Ctrl+click on a link: an OSC 8 hyperlink, or a URL in the text.
+    void linkActivated(const QString &url);
 
 public slots:
     void onOutput();
@@ -127,7 +129,9 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseUngrabEvent() override;
+    void hoverEnterEvent(QHoverEvent *event) override;
     void hoverMoveEvent(QHoverEvent *event) override;
+    void hoverLeaveEvent(QHoverEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
 
@@ -154,6 +158,16 @@ private:
     // The gesture for the current terminal, made fresh if the terminal was
     // replaced. Call with core->mutex held and a terminal present.
     GhosttySelectionGesture gestureLocked();
+
+    // Links. A span is one row's part of a link, in viewport cells.
+    struct LinkSpan {
+        int row, first, last;
+        bool operator==(const LinkSpan &o) const { return row == o.row && first == o.first && last == o.last; }
+    };
+    // The link at `pos` (item coordinates), and the cells it covers.
+    QString linkAt(QPointF pos, std::vector<LinkSpan> *spans) const;
+    // Underline the link under the pointer while Ctrl is held.
+    void updateHoverLink();
 
     QString m_blockId;
     std::shared_ptr<TerminalCore> m_core;
@@ -194,4 +208,10 @@ private:
     QPointF m_selectPos;
     // Ticks while a drag holds the pointer above or below the terminal.
     QTimer m_autoscroll;
+
+    bool m_hovering = false;
+    bool m_ctrlHeld = false;
+    QPointF m_hoverPos;
+    QString m_linkUrl;
+    std::vector<LinkSpan> m_linkSpans;
 };

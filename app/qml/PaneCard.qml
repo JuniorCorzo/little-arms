@@ -210,6 +210,7 @@ Item {
         onPressed: Workspace.claimBlock(card.blockId)
         onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)
         onPasteRequested: text => Workspace.paste(card.blockId, text)
+        onLinkActivated: url => Workspace.openLink(card.blockId, url)
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
         onActiveFocusChanged: if (activeFocus && !card.focused) Workspace.focusBlock(card.blockId)
         onGridChanged: resizeTimer.restart()
