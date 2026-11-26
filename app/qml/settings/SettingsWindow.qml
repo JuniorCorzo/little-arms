@@ -27,6 +27,8 @@ Item {
         closed();
     }
     function toggle(p) { open ? hide() : show(p); }
+    // Back from a sheet Settings opened: give it the keyboard again.
+    function refocus() { if (open) card.forceActiveFocus(); }
     function go(p) {
         search.text = "";
         pageId = p;
@@ -193,7 +195,8 @@ Item {
                             width: 20
                             height: 20
                             radius: Style.r(5)
-                            color: entry.terminal ? Qt.darker(Style.t.field, 1.3) : Style.t.palette[entry.modelData.tint]
+                            // The terminal tile stays dark, like a terminal, so its green prompt reads.
+                            color: entry.terminal ? (Style.t.mode === "light" ? Style.t.text : Qt.darker(Style.t.field, 1.3)) : Style.t.palette[entry.modelData.tint]
                             border.width: entry.terminal ? 1 : 0
                             border.color: Style.t.popoverBorder
                             Icon {
@@ -201,7 +204,7 @@ Item {
                                 name: entry.modelData.icon
                                 size: 13
                                 stroke: 2
-                                color: entry.terminal ? Style.t.palette[2] : "#ffffff"
+                                color: entry.terminal ? Style.t.palette[2] : (Style.t.onPalette ? Style.t.onPalette[entry.modelData.tint] : "#ffffff")
                             }
                         }
                         Text {

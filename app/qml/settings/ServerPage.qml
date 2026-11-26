@@ -357,7 +357,7 @@ Item {
                 wrapMode: Text.WordWrap
                 topPadding: 4
                 text: "Tailscale changes apply until the server restarts. Start it with --tailscale to keep serving."
-                color: Style.t.textTertiary
+                color: Style.t.textSecondary
                 font.family: Style.uiFont
                 font.pixelSize: 11
             }

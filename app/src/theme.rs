@@ -301,6 +301,41 @@ fn luminance(hex: &str) -> f64 {
     parse_rgb(hex).map(|(r, g, b)| (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0).unwrap_or(0.0)
 }
 
+/// WCAG contrast between two colors, 1 to 21.
+fn contrast(a: &str, b: &str) -> f64 {
+    let lin = |c: f64| {
+        let c = c / 255.0;
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let rel = |hex: &str| {
+        parse_rgb(hex).map(|(r, g, b)| 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)).unwrap_or(0.0)
+    };
+    let (x, y) = (rel(a), rel(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// What to draw on a filled color: white, as Rex does, unless the fill is
+/// light enough that the theme's darkest color reads better.
+fn on_color(fill: &str, chrome: &str, fg: &str) -> String {
+    let dark = if luminance(chrome) < luminance(fg) { chrome } else { fg };
+    let white = contrast(fill, "#ffffff");
+    if white >= 3.0 || white >= contrast(fill, dark) { "#ffffff".into() } else { dark.into() }
+}
+
+/// `fg` mixed toward `bg` by `t`, backed off toward `fg` until it reads at
+/// `min` contrast against `on`. Rex's ratios hold on dark themes; light
+/// themes need the floor.
+fn readable_mix(fg: &str, bg: &str, t: f64, on: &str, min: f64) -> String {
+    let mut t = t;
+    loop {
+        let c = mix(fg, bg, t);
+        if t <= 0.0 || contrast(&c, on) >= min {
+            return c;
+        }
+        t = (t - 0.02).max(0.0);
+    }
+}
+
 /// Every surface Rex draws, as a mix of the pane color toward the text color.
 /// The ratios come from measuring Rex for Mac's dark theme, so a theme with
 /// Rex's colors comes out with Rex's surfaces, and any other theme (light
@@ -321,13 +356,22 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
         ("divider", mix(&card, &fg, 0.24)),
         ("windowBorder", mix(&chrome, &fg, 0.22)),
         ("text", fg.clone()),
-        ("textSecondary", mix(&fg, &card, 0.42)),
-        ("textTertiary", mix(&fg, &card, 0.6)),
-        ("onAccent", if luminance(&accent) > 0.6 { chrome.clone() } else { "#ffffff".to_string() }),
+        // Secondary and tertiary text also sit on the containers inside
+        // cards (Settings groups). The floors are the contrast they have in
+        // Rex's dark theme, so light themes read as well as Rex does.
+        ("textSecondary", readable_mix(&fg, &card, 0.42, &mix(&card, &fg, 0.075), 5.0)),
+        ("textTertiary", readable_mix(&fg, &card, 0.6, &mix(&card, &fg, 0.075), 2.85)),
+        ("onAccent", on_color(&accent, &chrome, &fg)),
     ];
     for (k, v) in surfaces {
         obj.insert(k.into(), v.into());
     }
+    // A glyph color for each palette tile, the way onAccent is for accent.
+    let on_palette: Vec<Value> = obj["palette"]
+        .as_array()
+        .map(|p| p.iter().map(|c| Value::from(on_color(c.as_str().unwrap_or("#000000"), &chrome, &fg))).collect())
+        .unwrap_or_default();
+    obj.insert("onPalette".into(), on_palette.into());
 }
 
 /// The `com.superlogical.terminal.set_theme` arguments for these tokens.
@@ -348,4 +392,41 @@ fn terminal_theme_args(obj: &Map<String, Value>) -> Value {
         "palette": palette,
         "scheme": obj["mode"],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn surfaces(card: &str, chrome: &str, fg: &str, accent: &str, palette: &[&str]) -> Map<String, Value> {
+        let mut obj = Map::new();
+        obj.insert("background".into(), card.into());
+        obj.insert("darkBackground".into(), chrome.into());
+        obj.insert("foreground".into(), fg.into());
+        obj.insert("accent".into(), accent.into());
+        obj.insert("palette".into(), palette.iter().map(|c| Value::from(*c)).collect::<Vec<_>>().into());
+        derive_surfaces(&mut obj);
+        obj
+    }
+
+    #[test]
+    fn light_theme_text_reads_on_containers() {
+        // Flexoki Light.
+        let t = surfaces("#FFFCF0", "#F2F0E5", "#100F0F", "#205EA6", &["#AF3029", "#66800B", "#D0A215"]);
+        let container = t["container"].as_str().unwrap();
+        assert!(contrast(t["textSecondary"].as_str().unwrap(), container) >= 5.0);
+        assert!(contrast(t["textTertiary"].as_str().unwrap(), container) >= 2.85);
+        // A light yellow tile gets the dark glyph; deep red keeps white.
+        let on = t["onPalette"].as_array().unwrap();
+        assert_eq!(on[0], "#ffffff");
+        assert_eq!(on[2], "#100F0F");
+    }
+
+    #[test]
+    fn dark_theme_keeps_rex_ratios() {
+        let t = surfaces("#0e1116", "#0a0d12", "#e7edf3", "#3262c0", &[]);
+        assert_eq!(t["textSecondary"], mix("#e7edf3", "#0e1116", 0.42));
+        assert_eq!(t["textTertiary"], mix("#e7edf3", "#0e1116", 0.6));
+        assert_eq!(t["onAccent"], "#ffffff");
+    }
 }

@@ -84,7 +84,7 @@ Flickable {
         Text {
             width: parent.width
             text: "These are Little Arms' defaults. Bindings in init.lua will take their place once the client reads its keymap from the server."
-            color: Style.t.textTertiary
+            color: Style.t.textSecondary
             font.family: Style.uiFont
             font.pixelSize: 12
             wrapMode: Text.Wrap

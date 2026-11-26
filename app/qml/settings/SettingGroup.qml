@@ -43,7 +43,7 @@ Column {
         leftPadding: 4
         rightPadding: 4
         text: group.note
-        color: Style.t.textTertiary
+        color: Style.t.textSecondary
         font.family: Style.uiFont
         font.pixelSize: 11
         wrapMode: Text.Wrap

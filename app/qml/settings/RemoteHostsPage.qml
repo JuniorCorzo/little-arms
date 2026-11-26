@@ -177,6 +177,8 @@ Item {
                 Pill {
                     id: addButton
                     anchors.right: parent.right
+                    // Clear of Settings' close button in the card's corner.
+                    anchors.rightMargin: page.showTitle ? 28 : 0
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Add Host…"
                     icon: "plus"

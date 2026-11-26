@@ -56,7 +56,7 @@ Item {
             visible: !!row.desc
             width: parent.width
             text: row.desc
-            color: Style.t.textTertiary
+            color: Style.t.textSecondary
             font.family: Style.uiFont
             font.pixelSize: 11
             lineHeight: 1.1

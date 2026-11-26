@@ -26,7 +26,7 @@ Item {
             radius: width / 2
             y: 2
             x: control.checked ? parent.width - width - 2 : 2
-            color: control.checked ? "#ffffff" : Qt.alpha(Style.t.text, 0.85)
+            color: control.checked ? Style.t.onAccent : Qt.alpha(Style.t.text, 0.85)
             Behavior on x { NumberAnimation { duration: Style.ms(120); easing.type: Easing.OutCubic } }
         }
     }
