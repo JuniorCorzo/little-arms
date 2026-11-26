@@ -119,7 +119,8 @@ Flickable {
                         SettingButton { text: "Open"; onClicked: Qt.openUrlExternally("file://" + page.configPath) }
                         SettingButton {
                             text: "Reload"
-                            onClicked: Workspace.request("settings-config-reload", "server.config_reload", "{}")
+                            // The path shown is this machine's init.lua, so reload the local server.
+                            onClicked: Workspace.requestHost("settings-config-reload", "local", "server.config_reload", "{}")
                         }
                     }
                 }
