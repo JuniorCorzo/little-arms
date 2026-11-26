@@ -14,7 +14,10 @@ Column {
     property real rowWidth: width
     signal picked()
 
-    readonly property var entries: Activity.entries(sessions, blocks, includeIdle)
+    // (blockId, statusId, record) => unread, from Main; picks which pane a
+    // tab's row leads to.
+    property var isUnread: null
+    readonly property var entries: Activity.entries(sessions, blocks, includeIdle, isUnread)
     readonly property var sections: {
         const out = [];
         const index = {};

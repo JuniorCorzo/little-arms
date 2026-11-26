@@ -154,6 +154,10 @@ Window {
         }
         return out;
     }
+    function isUnread(blockId, statusId, r) {
+        if (!r || (r.state !== "blocked" && r.state !== "error")) return false;
+        return !seenActivity[blockId + "|" + statusId + "|" + r.state + "|" + (r.updated_at || "")];
+    }
     function markSeen() {
         if (!root.active || !view) return;
         let changed = false;
@@ -338,6 +342,7 @@ Window {
         onSettingsRequested: page => root.run("client.settings", { page: page })
         acceptsDrop: root.acceptsDrop
         attention: root.unseenAttention
+        isUnread: root.isUnread
     }
 
     TopBar {
@@ -356,6 +361,7 @@ Window {
         onShowSidebarRequested: Prefs.sidebarVisible = true
         acceptsDrop: root.acceptsDrop
         attention: root.unseenAttention
+        isUnread: root.isUnread
     }
 
     PaneArea {

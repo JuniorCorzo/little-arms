@@ -9,8 +9,30 @@ Rectangle {
     property string value: ""
     signal picked(string id)
 
+    // 0: as wide as its labels. Otherwise the segments share this width and
+    // their labels elide.
+    property real maxWidth: 0
+    readonly property real naturalWidth: natural.width + 4
     implicitHeight: 26
-    implicitWidth: segments.implicitWidth + 4
+    implicitWidth: naturalWidth
+    width: maxWidth > 0 ? Math.min(naturalWidth, maxWidth) : naturalWidth
+
+    // The labels at full size, to measure the natural width.
+    Row {
+        id: natural
+        visible: false
+        Repeater {
+            model: control.choices
+            delegate: Text {
+                required property var modelData
+                width: implicitWidth + 22
+                text: modelData.title
+                font.family: Style.uiFont
+                font.pixelSize: 12
+                font.weight: Font.Medium
+            }
+        }
+    }
     radius: Style.capsule(height)
     color: Style.t.field
     border.width: 1
@@ -27,7 +49,8 @@ Rectangle {
                 required property var modelData
                 required property int index
                 readonly property bool chosen: modelData.id === control.value
-                width: label.implicitWidth + 22
+                width: control.maxWidth > 0 && control.naturalWidth > control.maxWidth
+                       ? (control.maxWidth - 4) / Math.max(1, control.choices.length) : label.implicitWidth + 22
                 height: control.height - 4
                 radius: Style.capsule(height)
                 color: chosen ? Style.t.containerActive : mouse.containsMouse ? Qt.alpha(Style.t.text, 0.06) : "transparent"
@@ -38,6 +61,9 @@ Rectangle {
                 Text {
                     id: label
                     anchors.centerIn: parent
+                    width: Math.min(implicitWidth, seg.width - 12)
+                    elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignHCenter
                     text: seg.modelData.title
                     color: seg.chosen ? Style.t.text : Style.t.textSecondary
                     font.family: Style.uiFont

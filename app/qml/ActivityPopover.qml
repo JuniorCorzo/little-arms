@@ -8,6 +8,7 @@ C.Popup {
     id: pop
     property var sessions: []
     property var blocks: ({})
+    property var isUnread: null
 
     // Narrower than its usual 340 when the window is.
     width: Math.min(340, (parent && parent.Window.width ? parent.Window.width : 400) - 16)
@@ -125,6 +126,7 @@ C.Popup {
                 width: parent.width
                 sessions: pop.sessions
                 blocks: pop.blocks
+                isUnread: pop.isUnread
                 onPicked: pop.close()
             }
         }

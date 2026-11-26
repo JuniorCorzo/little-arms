@@ -22,6 +22,7 @@ Item {
     readonly property bool showingActivity: Prefs.sidebarShowsActivity
     // Blocked or failed tabs not yet seen, from Main; the eye's dot.
     property var attention: []
+    property var isUnread: null
 
     // A pane being dragged over the sidebar, in sidebar coordinates, and the
     // tab under it.
@@ -256,6 +257,7 @@ Item {
             width: list.width - 16
             sessions: sidebar.sessions
             blocks: sidebar.blocks
+            isUnread: sidebar.isUnread
         }
 
         Column {

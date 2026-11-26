@@ -20,9 +20,12 @@ function rank(state) {
     return i < 0 ? order.length - 1 : i;
 }
 
-// The most pressing record across some blocks, or null.
-function topRecord(blockIds, blocks) {
+// The most pressing record across some blocks, or null. Among records of
+// the same state, an unread one (isUnread, optional) beats a newer read one,
+// so a tab's row leads to the pane that still needs looking at.
+function topRecord(blockIds, blocks, isUnread) {
     var best = null;
+    var unread = function (b, id, r) { return isUnread ? !!isUnread(b, id, r) : false; };
     for (var i = 0; i < blockIds.length; i++) {
         var info = blocks[blockIds[i]];
         var statuses = info && info.statuses ? info.statuses : {};
@@ -30,26 +33,33 @@ function topRecord(blockIds, blocks) {
             var r = statuses[id];
             if (!r || !r.state)
                 continue;
-            if (!best || rank(r.state) < rank(best.record.state)
-                    || (rank(r.state) === rank(best.record.state) && (r.updated_at || "") > (best.record.updated_at || "")))
-                best = { record: r, blockId: blockIds[i] };
+            var u = unread(blockIds[i], id, r);
+            var better = !best || rank(r.state) < rank(best.record.state);
+            if (!better && rank(r.state) === rank(best.record.state)) {
+                if (u !== best.unread)
+                    better = u;
+                else
+                    better = (r.updated_at || "") > (best.record.updated_at || "");
+            }
+            if (better)
+                best = { record: r, blockId: blockIds[i], unread: u };
         }
     }
     return best;
 }
 
-function tabStatus(window, blocks) {
-    return topRecord(Programs.windowBlockIds(window), blocks || {});
+function tabStatus(window, blocks, isUnread) {
+    return topRecord(Programs.windowBlockIds(window), blocks || {}, isUnread);
 }
 
 // Every tab with activity, newest first within each state.
-function entries(sessions, blocks, includeIdle) {
+function entries(sessions, blocks, includeIdle, isUnread) {
     var out = [];
     for (var i = 0; i < sessions.length; i++) {
         var s = sessions[i];
         var windows = s.windows || [];
         for (var j = 0; j < windows.length; j++) {
-            var top = tabStatus(windows[j], blocks);
+            var top = tabStatus(windows[j], blocks, isUnread);
             if (!top || (top.record.state === "idle" && !includeIdle))
                 continue;
             out.push({

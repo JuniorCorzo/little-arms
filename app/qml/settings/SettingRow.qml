@@ -47,13 +47,11 @@ Item {
 
     Column {
         id: texts
-        anchors.left: parent.left
-        anchors.leftMargin: 14
-        anchors.right: row.stacked ? parent.right : slot.left
-        anchors.rightMargin: row.stacked ? 14 : 18
-        anchors.verticalCenter: row.stacked ? undefined : parent.verticalCenter
-        anchors.top: row.stacked ? parent.top : undefined
-        anchors.topMargin: 10
+        // Placed by x/y, not anchors: switching anchors between layouts
+        // left stale geometry behind.
+        x: 14
+        width: row.stacked ? row.width - 28 : Math.max(0, row.width - 14 - 18 - slot.width - 12)
+        y: row.stacked ? 10 : (row.height - height) / 2
         spacing: 2
         Text {
             width: parent.width
@@ -90,16 +88,18 @@ Item {
 
     Item {
         id: slot
-        anchors.right: row.stacked ? undefined : parent.right
-        anchors.rightMargin: 12
-        anchors.left: row.stacked ? parent.left : undefined
-        anchors.leftMargin: 14
-        anchors.verticalCenter: row.stacked ? undefined : parent.verticalCenter
-        anchors.top: row.stacked ? texts.bottom : undefined
-        anchors.topMargin: 8
+        x: row.stacked ? 14 : row.width - 12 - width
+        y: row.stacked ? texts.y + texts.height + 8 : (row.height - height) / 2
         width: Math.max(childrenRect.width, 1)
         height: childrenRect.height
 
+        // A control that can narrow (segmented) fits the stacked row.
+        Binding {
+            target: control.item
+            property: "maxWidth"
+            value: row.stacked ? row.width - 28 : 0
+            when: !!control.item && control.item.maxWidth !== undefined
+        }
         Loader {
             id: control
             active: !!row.spec && !!row.spec.control

@@ -23,6 +23,7 @@ Item {
     property var acceptsDrop: (sessionId, windowId) => false
     // Blocked or failed tabs not yet seen, from Main; the eye's dot.
     property var attention: []
+    property var isUnread: null
 
     implicitHeight: 44
 
@@ -297,6 +298,7 @@ Item {
 
     ActivityPopover {
         id: activityPopover
+        isUnread: bar.isUnread
         sessions: bar.sessions
         blocks: bar.blocks
     }
