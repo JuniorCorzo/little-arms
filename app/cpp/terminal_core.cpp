@@ -118,6 +118,13 @@ std::shared_ptr<TerminalCore> TerminalCore::forStream(const QString &blockId, ui
         core = std::make_shared<TerminalCore>();
         core->m_blockId = blockId;
     }
+    // Claim the generation now, under the registry lock, so the last view
+    // letting go between here and begin() can't take this core for unused.
+    {
+        std::lock_guard state(core->mutex);
+        if (generation > core->m_generation)
+            core->m_generation = generation;
+    }
     return core;
 }
 

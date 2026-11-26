@@ -173,12 +173,13 @@ struct CellStyle {
     QColor fg;
     bool bold = false;
     bool italic = false;
-    bool underline = false;
+    int underline = 0; // a GHOSTTY_SGR_UNDERLINE_* style
+    QColor underlineColor; // invalid: the text color
     bool strike = false;
     bool operator==(const CellStyle &o) const
     {
         return fg == o.fg && bold == o.bold && italic == o.italic && underline == o.underline
-            && strike == o.strike;
+            && underlineColor == o.underlineColor && strike == o.strike;
     }
 };
 
@@ -396,7 +397,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     bool haveTerminal = false;
     bool haveStreamBg = false;
     bool hasBg = true, hasFg = true, reverse = false;
-    QColor streamBg, effectiveBg, effectiveFg;
+    QColor streamBg, streamFg, effectiveBg, effectiveFg;
+    bool haveStreamFg = false;
     if (m_core) {
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
@@ -408,6 +410,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 == GHOSTTY_SUCCESS) {
                 streamBg = toQColor(rgb);
                 haveStreamBg = true;
+            }
+            if (ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT, &rgb)
+                == GHOSTTY_SUCCESS) {
+                streamFg = toQColor(rgb);
+                haveStreamFg = true;
             }
             // A fresh block's first snapshot can arrive before its theme, with
             // no colors at all. Until it has some (a theme or a program's own
@@ -446,9 +453,15 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     // `themeBackground` already names the new one.
     const bool streamDefault = haveStreamBg && defaultBg.rgb() == streamBg.rgb();
     const bool themeDefault = m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb();
-    if (streamDefault || themeDefault)
-        defaultBg = m_background;
     QColor defaultFg = toQColor(colors.foreground);
+    if (streamDefault || themeDefault) {
+        defaultBg = m_background;
+        // The stream's colors are its owner's theme, which may be another
+        // client's. Our card goes with our text color, unless the program
+        // set its own.
+        if (!haveStreamFg || defaultFg.rgb() == streamFg.rgb())
+            defaultFg = m_foreground;
+    }
     if (!hasBg || !hasFg) {
         // The render state falls back to white on black for whichever color
         // is missing, so build the pair from what the terminal has and the
@@ -506,7 +519,9 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         std::vector<Cell> cells;
         uint32_t cps[16];
         while (ghostty_render_state_row_cells_next(m_rowCells)) {
-            Cell cell{QString(), defaultBg, false, CellStyle{defaultFg}, 1};
+            CellStyle plain;
+            plain.fg = defaultFg;
+            Cell cell{QString(), defaultBg, false, plain, 1};
             GhosttyCell raw = 0;
             ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
             GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
@@ -540,7 +555,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
                 cell.style.bold = style.bold;
                 cell.style.italic = style.italic;
-                cell.style.underline = style.underline != 0;
+                cell.style.underline = style.underline;
+                if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB)
+                    cell.style.underlineColor = toQColor(style.underline_color.value.rgb);
+                else if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_PALETTE)
+                    cell.style.underlineColor = toQColor(colors.palette[style.underline_color.value.palette]);
                 cell.style.strike = style.strikethrough;
                 if (style.inverse) {
                     const QColor bg = cell.bg;
@@ -601,23 +620,63 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         const QFontMetricsF decoMetrics(m_font);
         const qreal baseline = top + textTop + decoMetrics.ascent();
         const qreal lineW = std::max<qreal>(1.0, decoMetrics.lineWidth());
+        // Underlines are drawn here rather than by the font, so every SGR 4
+        // style (single, double, curly, dotted, dashed) and SGR 58 color
+        // shows, on text and blank cells alike.
+        auto underline = [&](qreal x, qreal w, const CellStyle &st) {
+            if (st.underline <= GHOSTTY_SGR_UNDERLINE_NONE)
+                return;
+            QColor color = st.underlineColor.isValid() ? st.underlineColor : st.fg;
+            const qreal y = baseline + decoMetrics.underlinePos();
+            auto rect = [&](qreal rx, qreal ry, qreal rw, qreal rh) {
+                if (rw <= 0)
+                    return;
+                auto *node = window()->createRectangleNode();
+                node->setRect(QRectF(rx, ry, rw, rh));
+                node->setColor(color);
+                rowNode->appendChildNode(node);
+            };
+            switch (st.underline) {
+            case GHOSTTY_SGR_UNDERLINE_DOUBLE:
+                rect(x, y - lineW, w, lineW);
+                rect(x, y + lineW, w, lineW);
+                break;
+            case GHOSTTY_SGR_UNDERLINE_CURLY: {
+                // A small square wave, about four steps per cell.
+                const qreal step = std::max<qreal>(2.0, m_cellWidth / 4.0);
+                int k = 0;
+                for (qreal xx = x; xx < x + w; xx += step, ++k)
+                    rect(xx, y + ((k & 1) ? lineW : -lineW), std::min(step, x + w - xx), lineW);
+                break;
+            }
+            case GHOSTTY_SGR_UNDERLINE_DOTTED:
+                for (qreal xx = x; xx < x + w; xx += 2 * lineW + 1)
+                    rect(xx, y, std::min(lineW + 0.5, x + w - xx), lineW);
+                break;
+            case GHOSTTY_SGR_UNDERLINE_DASHED: {
+                const qreal dash = std::max<qreal>(3.0, m_cellWidth * 0.6), gap = std::max<qreal>(2.0, m_cellWidth * 0.4);
+                for (qreal xx = x; xx < x + w; xx += dash + gap)
+                    rect(xx, y, std::min(dash, x + w - xx), lineW);
+                break;
+            }
+            default:
+                rect(x, y, w, lineW);
+            }
+        };
         size_t i = 0;
         while (i < cells.size()) {
             texts[i] = cells[i].text;
             if (cells[i].text.isEmpty() || cells[i].text == u" " || cells[i].width == 0) {
                 const CellStyle &st = cells[i].style;
                 if (cells[i].width > 0 && (st.underline || st.strike)) {
-                    const qreal x = qreal(i) * m_cellWidth;
-                    auto line = [&](qreal y) {
+                    const qreal x = qreal(i) * m_cellWidth, w = m_cellWidth * cells[i].width;
+                    underline(x, w, st);
+                    if (st.strike) {
                         auto *rect = window()->createRectangleNode();
-                        rect->setRect(QRectF(x, y, m_cellWidth * cells[i].width, lineW));
+                        rect->setRect(QRectF(x, baseline - decoMetrics.strikeOutPos(), w, lineW));
                         rect->setColor(st.fg);
                         rowNode->appendChildNode(rect);
-                    };
-                    if (st.underline)
-                        line(baseline + decoMetrics.underlinePos());
-                    if (st.strike)
-                        line(baseline - decoMetrics.strikeOutPos());
+                    }
                 }
                 ++i;
                 continue;
@@ -642,8 +701,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             QFont font = m_font;
             font.setBold(style.bold);
             font.setItalic(style.italic);
-            font.setUnderline(style.underline);
             font.setStrikeOut(style.strike);
+            int span = 0;
+            for (size_t c = start; c < i; ++c)
+                span += std::max(cells[c].width, 1);
+            underline(qreal(start) * m_cellWidth, qreal(span) * m_cellWidth, style);
             QTextLayout layout(run, font);
             layout.setCacheEnabled(true);
             layout.beginLayout();
