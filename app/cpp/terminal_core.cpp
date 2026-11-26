@@ -77,9 +77,12 @@ TerminalCore::~TerminalCore()
         ghostty_terminal_free(terminal);
 }
 
-void TerminalCore::begin(uint64_t nonce)
+void TerminalCore::begin(uint64_t generation, uint64_t nonce)
 {
     std::lock_guard lock(mutex);
+    if (generation < m_generation)
+        return;
+    m_generation = generation;
     // Keep showing the current screen until the new snapshot decodes, so a
     // reconnect doesn't flash an empty pane.
     m_awaitingSnapshot = true;
@@ -90,11 +93,11 @@ void TerminalCore::begin(uint64_t nonce)
     childExited = false;
 }
 
-void TerminalCore::feed(uint64_t nonce, const uint8_t *data, size_t len)
+void TerminalCore::feed(uint64_t generation, const uint8_t *data, size_t len)
 {
     {
         std::lock_guard lock(mutex);
-        if (nonce != m_nonce)
+        if (generation != m_generation)
             return;
         if (m_awaitingSnapshot) {
             m_snapshot.append(reinterpret_cast<const char *>(data), static_cast<qsizetype>(len));
@@ -106,11 +109,11 @@ void TerminalCore::feed(uint64_t nonce, const uint8_t *data, size_t len)
     notify();
 }
 
-void TerminalCore::ended(uint64_t nonce)
+void TerminalCore::ended(uint64_t generation)
 {
     {
         std::lock_guard lock(mutex);
-        if (nonce != m_nonce)
+        if (generation != m_generation)
             return;
         childExited = true;
     }
@@ -311,21 +314,21 @@ void TerminalCore::notify()
         m_notifyPending = false;
 }
 
-void la_terminal_begin(rust::Str blockId, uint64_t nonce)
+void la_terminal_begin(rust::Str blockId, uint64_t generation, uint64_t nonce)
 {
-    TerminalCore::get(toQString(blockId))->begin(nonce);
+    TerminalCore::get(toQString(blockId))->begin(generation, nonce);
 }
 
-void la_terminal_feed(rust::Str blockId, uint64_t nonce, rust::Slice<const uint8_t> bytes)
+void la_terminal_feed(rust::Str blockId, uint64_t generation, rust::Slice<const uint8_t> bytes)
 {
     if (auto core = TerminalCore::find(toQString(blockId)))
-        core->feed(nonce, bytes.data(), bytes.size());
+        core->feed(generation, bytes.data(), bytes.size());
 }
 
-void la_terminal_ended(rust::Str blockId, uint64_t nonce)
+void la_terminal_ended(rust::Str blockId, uint64_t generation)
 {
     if (auto core = TerminalCore::find(toQString(blockId)))
-        core->ended(nonce);
+        core->ended(generation);
 }
 
 void la_terminal_release(rust::Str blockId)

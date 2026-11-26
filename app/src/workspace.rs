@@ -401,7 +401,12 @@ fn neighbour(view: &Value, block: &str, dir: &str) -> Option<String> {
 
 /// Open one terminal stream and feed it to the block's emulator until it
 /// ends. Says whether it opened at all.
-async fn run_stream(control: &Control, endpoint: &Endpoint, session: &str, block: &str) -> bool {
+/// Every terminal stream gets a generation, newer ones higher, taken before
+/// its task starts. A replaced stream's task can still be mid-call when the
+/// new one begins; the core ignores anything from an older generation.
+static STREAM_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+async fn run_stream(control: &Control, endpoint: &Endpoint, session: &str, block: &str, generation: u64) -> bool {
     let reply = control
         .call(
             "data.connect",
@@ -420,14 +425,14 @@ async fn run_stream(control: &Control, endpoint: &Endpoint, session: &str, block
     match opened {
         Ok(Ok(mut stream)) => {
             let debug = std::env::var_os("LITTLE_ARMS_DEBUG").is_some();
-            terminal_ffi::begin(block, stream.nonce);
+            terminal_ffi::begin(block, generation, stream.nonce);
             while let Some(chunk) = stream.chunks.recv().await {
                 if debug {
                     eprintln!("little-arms: stream {block} +{} bytes", chunk.len());
                 }
-                terminal_ffi::feed(block, stream.nonce, &chunk);
+                terminal_ffi::feed(block, generation, &chunk);
             }
-            terminal_ffi::ended(block, stream.nonce);
+            terminal_ffi::ended(block, generation);
             true
         }
         Ok(Err(e)) => {
@@ -593,9 +598,10 @@ impl State {
         let inbox = self.inbox.clone();
         let connection = self.connection;
         let key = block.clone();
+        let generation = STREAM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let task = tokio::spawn(async move {
             let started = Instant::now();
-            let opened = run_stream(&control, &endpoint, &session, &block).await;
+            let opened = run_stream(&control, &endpoint, &session, &block, generation).await;
             // One that ran a while was fine; retry it straight away.
             let healthy = opened && started.elapsed() >= Duration::from_secs(5);
             let _ = inbox.send(HostInput::StreamEnded { block, connection, stream: id, healthy });

@@ -34,10 +34,11 @@ public:
     ~TerminalCore();
 
     // Network thread.
-    void begin(uint64_t nonce);
-    // Both ignore a stream other than the one `begin` started.
-    void feed(uint64_t nonce, const uint8_t *data, size_t len);
-    void ended(uint64_t nonce);
+    // `generation` rises with each stream. `begin` ignores one older than the
+    // current stream's; `feed` and `ended` ignore any but the current one.
+    void begin(uint64_t generation, uint64_t nonce);
+    void feed(uint64_t generation, const uint8_t *data, size_t len);
+    void ended(uint64_t generation);
 
     // GUI thread. Items register to hear about new output.
     void attach(QObject *item);
@@ -61,6 +62,7 @@ private:
     QString m_blockId;
 
     uint64_t m_nonce = 0;
+    uint64_t m_generation = 0;
     QByteArray m_nonceText;
     QByteArray m_snapshot; // bytes collected until the snapshot decodes
     bool m_awaitingSnapshot = true;
@@ -72,9 +74,9 @@ private:
 };
 
 // Called from Rust (the data stream tasks).
-void la_terminal_begin(rust::Str blockId, uint64_t nonce);
-void la_terminal_feed(rust::Str blockId, uint64_t nonce, rust::Slice<const uint8_t> bytes);
-void la_terminal_ended(rust::Str blockId, uint64_t nonce);
+void la_terminal_begin(rust::Str blockId, uint64_t generation, uint64_t nonce);
+void la_terminal_feed(rust::Str blockId, uint64_t generation, rust::Slice<const uint8_t> bytes);
+void la_terminal_ended(rust::Str blockId, uint64_t generation);
 // The block is gone: forget its emulator. Panes still showing it keep their
 // own reference until they go too.
 void la_terminal_release(rust::Str blockId);
