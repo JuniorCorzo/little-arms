@@ -260,6 +260,7 @@ pub(super) async fn run(
     mut commands: mpsc::UnboundedReceiver<Command>,
     qt: CxxQtThread<qobject::Workspace>,
     preferred: String,
+    label: String,
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let host = std::fs::read_to_string("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_default();
@@ -270,7 +271,7 @@ pub(super) async fn run(
         active: LOCAL.into(),
         preferred,
         theme: None,
-        label: Label::default(),
+        label: Arc::new(Mutex::new((!label.is_empty()).then_some(label))),
         next_generation: 1,
         next_token: 1,
         dirty: Dirty::default(),
@@ -676,6 +677,7 @@ impl State {
             views: HashMap::new(),
             blocks: HashMap::new(),
             streams: HashMap::new(),
+            wanted: HashSet::new(),
             retries: HashMap::new(),
             next_stream: 1,
             connection: 0,
@@ -698,7 +700,7 @@ impl State {
         // Streams belong to the old connection; remember which blocks had
         // one, so background tabs keep streaming (and notifying) after a
         // reconnect, not only the one on screen.
-        let had: Vec<String> = self.streams.keys().cloned().collect();
+        let had: Vec<String> = self.wanted.iter().cloned().collect();
         self.streams.clear();
         self.retries.clear();
         self.owned.clear();

@@ -49,7 +49,7 @@ pub mod qobject {
         type Workspace = super::WorkspaceRust;
 
         #[qinvokable]
-        fn start(self: Pin<&mut Workspace>, preferred_session: &QString);
+        fn start(self: Pin<&mut Workspace>, preferred_session: &QString, client_label: &QString);
         #[qinvokable]
         #[cxx_name = "runAction"]
         fn run_action(self: Pin<&mut Workspace>, name: &QString, args_json: &QString);
@@ -144,7 +144,9 @@ enum Command {
 }
 
 impl qobject::Workspace {
-    pub fn start(mut self: Pin<&mut Self>, preferred_session: &QString) {
+    /// Start connecting. The client label goes in from the start, so even the
+    /// first hello to each host carries it.
+    pub fn start(mut self: Pin<&mut Self>, preferred_session: &QString, client_label: &QString) {
         if self.rust().commands.is_some() {
             return;
         }
@@ -153,6 +155,7 @@ impl qobject::Workspace {
         self.as_mut().set_status(QString::from("connecting"));
         let qt = self.qt_thread();
         let preferred = preferred_session.to_string();
+        let label = client_label.to_string().trim().to_string();
         let (stop, stopped) = oneshot::channel();
         let (done_tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -165,7 +168,7 @@ impl qobject::Workspace {
                     .expect("tokio runtime");
                 runtime.block_on(async {
                     tokio::select! {
-                        _ = hub::run(rx, qt, preferred) => {}
+                        _ = hub::run(rx, qt, preferred, label) => {}
                         _ = stopped => {}
                     }
                 });
@@ -332,6 +335,11 @@ struct State {
     blocks: HashMap<String, Value>,
     /// Terminal streams by block, for this connection.
     streams: HashMap<String, Stream>,
+    /// Blocks that should have a stream, whether or not one is running right
+    /// now: every block we've opened one for until the block goes. Retries
+    /// and reconnects reopen from this, so a background tab whose stream
+    /// dropped keeps streaming (and notifying).
+    wanted: HashSet<String>,
     /// Failed attempts in a row per block, for backing off.
     retries: HashMap<String, u32>,
     next_stream: u64,
@@ -541,6 +549,7 @@ impl State {
                 eprintln!("little-arms: released {gone}");
             }
             self.opened.lock().unwrap().blocks.remove(gone);
+            self.wanted.remove(gone);
             release_terminal(gone);
         }
         self.known = now;
@@ -624,6 +633,7 @@ impl State {
             opened.blocks.insert(block.clone());
             STREAM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         };
+        self.wanted.insert(block.clone());
         let id = self.next_stream;
         self.next_stream += 1;
         let control = self.control.clone();
@@ -662,14 +672,12 @@ impl State {
         });
     }
 
-    /// Reopen a stream whose pane is on screen. One in another session
-    /// opens when that session is shown again.
+    /// Reopen a block's stream, wherever its session is.
     fn retry_stream(&mut self, block: String, connection: u64) {
-        if connection != self.connection || self.streams.contains_key(&block) {
+        if connection != self.connection || self.streams.contains_key(&block) || !self.wanted.contains(&block) {
             return;
         }
-        if Self::terminal_blocks(self.view()).contains(&block) {
-            let session = self.current.clone();
+        if let Some(session) = self.session_of(&block) {
             self.open_stream(session, block);
         }
     }
@@ -828,7 +836,14 @@ impl State {
                 );
             }
             Command::BlockEvent(block, kind, payload) => {
-                self.reclaim(&block).await;
+                // Moving the pointer over a pane isn't using it; clicks,
+                // drags and the wheel are.
+                let passive = kind == "mouse"
+                    && payload["action"] == "motion"
+                    && payload["buttons"].as_object().is_none_or(|b| b.is_empty());
+                if !passive {
+                    self.reclaim(&block).await;
+                }
                 let s = session_of(self, &block);
                 self.control.send(
                     "block.event",
