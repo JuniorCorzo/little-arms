@@ -189,6 +189,9 @@ struct RootNode : QSGNode {
     QSGNode *cursor = nullptr;
     std::vector<QSGNode *> rowNodes;
     std::vector<std::vector<QString>> cellText;
+    // Each cell's drawn colors, for a cursor that must stand out on them.
+    std::vector<std::vector<QColor>> cellBg;
+    std::vector<std::vector<QColor>> cellFg;
 };
 
 } // namespace
@@ -427,6 +430,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         deleteChildren(root->cursor);
         root->rowNodes.clear();
         root->cellText.clear();
+        root->cellBg.clear();
+        root->cellFg.clear();
         return root;
     }
 
@@ -466,6 +471,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         deleteChildren(root->rows);
         root->rowNodes.assign(termRows, nullptr);
         root->cellText.assign(termRows, {});
+        root->cellBg.assign(termRows, {});
+        root->cellFg.assign(termRows, {});
         for (auto &node : root->rowNodes) {
             node = new QSGNode;
             root->rows->appendChildNode(node);
@@ -575,6 +582,14 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         // font. Wide cells and fallback glyphs get their own segment so the
         // grid never drifts.
         texts.resize(cells.size());
+        auto &bgs = root->cellBg[size_t(y)];
+        auto &fgs = root->cellFg[size_t(y)];
+        bgs.resize(cells.size());
+        fgs.resize(cells.size());
+        for (size_t c = 0; c < cells.size(); ++c) {
+            bgs[c] = cells[c].bg;
+            fgs[c] = cells[c].style.fg;
+        }
         size_t i = 0;
         while (i < cells.size()) {
             texts[i] = cells[i].text;
@@ -634,14 +649,19 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         GhosttyRenderStateCursorVisualStyle cstyle = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
         QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
-        // Reverse video (or a program's colors) can put the background on
-        // the cursor's own color; draw it in the text color then, so it
-        // never disappears.
+        // Reverse video or a program's colors can put the cell under the
+        // cursor on the cursor's own color; draw it in that cell's text color
+        // then, so it never disappears.
         const auto near = [](const QColor &a, const QColor &b) {
             return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) < 48;
         };
-        if (near(cursorColor, defaultBg))
-            cursorColor = near(defaultFg, defaultBg) ? (defaultBg.lightnessF() > 0.5 ? Qt::black : Qt::white) : defaultFg;
+        const auto at = [&](const std::vector<std::vector<QColor>> &grid, const QColor &fallback) {
+            return cy < grid.size() && cx < grid[cy].size() && grid[cy][cx].isValid() ? grid[cy][cx] : fallback;
+        };
+        const QColor cellBg = at(root->cellBg, defaultBg);
+        const QColor cellFg = at(root->cellFg, defaultFg);
+        if (near(cursorColor, cellBg))
+            cursorColor = near(cellFg, cellBg) ? (cellBg.lightnessF() > 0.5 ? QColor(Qt::black) : QColor(Qt::white)) : cellFg;
         const QRectF cell(cx * m_cellWidth, cy * m_cellHeight, m_cellWidth, m_cellHeight);
         m_cursorPos = cell.topLeft();
 
@@ -674,7 +694,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 layout.endLayout();
                 auto *text = window()->createTextNode();
                 text->setRenderType(QSGTextNode::NativeRendering);
-                text->setColor(defaultBg);
+                text->setColor(cellBg);
                 text->addTextLayout(QPointF(cell.left(), cell.top() + textTop), &layout);
                 root->cursor->appendChildNode(text);
             }
