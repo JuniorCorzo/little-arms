@@ -359,7 +359,11 @@ Item {
                             readonly property var status: Activity.tabStatus(modelData, sidebar.blocks)
                             readonly property bool dropHover: {
                                 const p = mapFromItem(sidebar, sidebar.dragPoint.x, sidebar.dragPoint.y);
+                                // Only the part of the row the list shows counts, not
+                                // a row scrolled under the toolbar.
+                                const v = list.mapFromItem(sidebar, sidebar.dragPoint.x, sidebar.dragPoint.y);
                                 return sidebar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height
+                                       && v.x >= 0 && v.y >= 0 && v.x < list.width && v.y < list.height
                                        && sidebar.acceptsDrop(group.sid, modelData.window_id);
                             }
                             onDropHoverChanged: {
