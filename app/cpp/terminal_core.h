@@ -41,7 +41,9 @@ public:
     void notified() { m_notifyPending = false; }
 
     std::mutex mutex;
-    GhosttyTerminal terminal = nullptr; // null until the snapshot decodes
+    // Null until the first snapshot decodes. After a reconnect the old screen
+    // stays here until the new stream's snapshot replaces it.
+    GhosttyTerminal terminal = nullptr;
     bool childExited = false;
 
 private:
@@ -53,6 +55,7 @@ private:
     uint64_t m_nonce = 0;
     QByteArray m_nonceText;
     QByteArray m_snapshot; // bytes collected until the snapshot decodes
+    bool m_awaitingSnapshot = true;
     QByteArray m_carry;    // a partial `ESC _ rex1;` message split across chunks
 
     std::mutex m_itemsMutex;

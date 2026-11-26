@@ -1,0 +1,274 @@
+//! Ways to reach a Rex server, and opening a WebSocket over each of them.
+//!
+//! Endpoints take the forms `rex -S` accepts: a Unix socket path, an
+//! `ssh://[USER@]HOST[:PORT][/SOCKET]` address, an `http(s)://` URL, or a
+//! bare host with or without a port.
+
+use std::io;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpStream, UnixStream};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
+use tokio_tungstenite::WebSocketStream;
+
+use crate::{Error, Result};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    /// A Unix socket on this machine.
+    Unix(PathBuf),
+    /// A server reached through the system `ssh`, which runs
+    /// `rex __internal dial-stdio` on the far side.
+    Ssh { target: String, port: Option<u16>, socket: Option<String> },
+    /// A server listening for WebSockets over TCP, with or without TLS,
+    /// such as Rex's Tailscale listener. `base` is `http(s)://host[:port]`.
+    Web { base: String },
+}
+
+impl Endpoint {
+    /// Parse an address into the endpoints to try, in order. A bare host
+    /// expands the way `rex -S` does: HTTPS on 443, then HTTPS and HTTP on
+    /// Rex's port 7297. A host with a port is always an address.
+    pub fn parse(address: &str) -> Result<Vec<Endpoint>> {
+        let a = address.trim();
+        if a.is_empty() {
+            return Err(Error::Protocol("empty address".into()));
+        }
+        if let Some(path) = a.strip_prefix("unix://") {
+            return Ok(vec![Endpoint::Unix(PathBuf::from(path))]);
+        }
+        if a.starts_with('/') {
+            return Ok(vec![Endpoint::Unix(PathBuf::from(a))]);
+        }
+        if let Some(rest) = a.strip_prefix("ssh://") {
+            return Ok(vec![parse_ssh(rest)?]);
+        }
+        for scheme in ["https://", "http://", "wss://", "ws://"] {
+            if let Some(rest) = a.strip_prefix(scheme) {
+                let host = rest.split('/').next().unwrap_or_default();
+                if host.is_empty() {
+                    return Err(Error::Protocol(format!("no host in {a}")));
+                }
+                let tls = scheme.starts_with("https") || scheme.starts_with("wss");
+                let base = format!("{}://{host}", if tls { "https" } else { "http" });
+                return Ok(vec![Endpoint::Web { base }]);
+            }
+        }
+        if a.contains("://") {
+            return Err(Error::Protocol(format!("unsupported address {a}")));
+        }
+        if has_port(a) {
+            return Ok(vec![Endpoint::Web { base: format!("https://{a}") }, Endpoint::Web { base: format!("http://{a}") }]);
+        }
+        Ok(vec![
+            Endpoint::Web { base: format!("https://{a}") },
+            Endpoint::Web { base: format!("https://{a}:7297") },
+            Endpoint::Web { base: format!("http://{a}:7297") },
+        ])
+    }
+
+    /// A short form for showing to people.
+    pub fn display(&self) -> String {
+        match self {
+            Endpoint::Unix(p) => p.display().to_string(),
+            Endpoint::Ssh { target, port, socket } => {
+                let mut s = format!("ssh://{target}");
+                if let Some(p) = port {
+                    s.push_str(&format!(":{p}"));
+                }
+                if let Some(sock) = socket {
+                    s.push_str(sock);
+                }
+                s
+            }
+            Endpoint::Web { base } => base.clone(),
+        }
+    }
+
+    /// Open a WebSocket to `path` (such as `/api/control`) asking for
+    /// `subprotocol`.
+    pub(crate) async fn websocket(&self, path: &str, subprotocol: &'static str) -> Result<WebSocketStream<BoxIo>> {
+        let (io, url): (BoxIo, String) = match self {
+            Endpoint::Unix(socket) => (Box::new(UnixStream::connect(socket).await?), format!("ws://localhost{path}")),
+            Endpoint::Ssh { .. } => (Box::new(self.ssh_stdio().await?), format!("ws://localhost{path}")),
+            Endpoint::Web { base } => {
+                let (tls, hostport) = match base.strip_prefix("https://") {
+                    Some(h) => (true, h),
+                    None => (false, base.trim_start_matches("http://")),
+                };
+                // An ACCOUNT@ prefix picks a login-server account; it isn't part of the TCP address.
+                let bare = hostport.rsplit('@').next().unwrap_or(hostport);
+                let host = match bare.strip_prefix('[') {
+                    Some(v6) => v6.split(']').next().unwrap_or(v6).to_string(),
+                    None if has_port(bare) => bare.rsplit_once(':').map_or(bare, |(h, _)| h).to_string(),
+                    None => bare.to_string(),
+                };
+                let addr = if has_port(bare) { bare.to_string() } else { format!("{bare}:{}", if tls { 443 } else { 80 }) };
+                let tcp = tokio::time::timeout(std::time::Duration::from_secs(8), TcpStream::connect(&addr))
+                    .await
+                    .map_err(|_| Error::Protocol(format!("timed out reaching {addr}")))??;
+                let url = format!("{}://{hostport}{path}", if tls { "wss" } else { "ws" });
+                if tls {
+                    let connector = native_tls::TlsConnector::new().map_err(|e| Error::Protocol(format!("tls: {e}")))?;
+                    let connector = tokio_native_tls::TlsConnector::from(connector);
+                    let stream = connector.connect(&host, tcp).await.map_err(|e| Error::Protocol(format!("tls: {e}")))?;
+                    (Box::new(stream), url)
+                } else {
+                    (Box::new(tcp), url)
+                }
+            }
+        };
+        let request = request(&url, subprotocol)?;
+        let (ws, _) = tokio_tungstenite::client_async(request, io).await?;
+        Ok(ws)
+    }
+
+    async fn ssh_stdio(&self) -> Result<ChildIo> {
+        let Endpoint::Ssh { target, port, socket } = self else { unreachable!() };
+        let ssh = std::env::var("LITTLE_ARMS_SSH").unwrap_or_else(|_| "ssh".into());
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+        let control_dir = PathBuf::from(runtime).join("little-arms");
+        let _ = std::fs::create_dir_all(&control_dir);
+        let mut cmd = Command::new(ssh);
+        cmd.arg("-T")
+            .args(["-o", "BatchMode=yes"])
+            .args(["-o", "ServerAliveInterval=15"])
+            .args(["-o", "ControlMaster=auto"])
+            .args(["-o", "ControlPersist=60"])
+            .args(["-o", &format!("ControlPath={}/ssh-%C", control_dir.display())]);
+        if let Some(p) = port {
+            cmd.args(["-p", &p.to_string()]);
+        }
+        // Find rex on the far side the way the CLI does: PATH, then ~/.local/bin.
+        let server = socket.as_ref().map(|s| format!(" -S {}", shell_quote(s))).unwrap_or_default();
+        let remote = format!(
+            "sh -c 'if command -v rex >/dev/null 2>&1; then exec rex __internal dial-stdio{server}; \
+             else exec \"$HOME/.local/bin/rex\" __internal dial-stdio{server}; fi'"
+        );
+        cmd.arg(target)
+            .arg(remote)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|e| Error::Protocol(format!("couldn't run ssh: {e}")))?;
+        let stdin = child.stdin.take().ok_or_else(|| Error::Protocol("ssh stdin".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| Error::Protocol("ssh stdout".into()))?;
+        let stderr = child.stderr.take();
+        Ok(ChildIo { child, stdin, stdout, stderr })
+    }
+}
+
+/// Any byte stream a WebSocket can run over.
+pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+pub(crate) type BoxIo = Box<dyn Io>;
+
+fn request(url: &str, subprotocol: &'static str) -> Result<Request<()>> {
+    let mut request = url.into_client_request()?;
+    request.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_static(subprotocol));
+    Ok(request)
+}
+
+fn has_port(hostport: &str) -> bool {
+    if let Some(rest) = hostport.strip_prefix('[') {
+        return rest.split(']').nth(1).is_some_and(|p| p.starts_with(':'));
+    }
+    hostport.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn parse_ssh(rest: &str) -> Result<Endpoint> {
+    let (authority, socket) = match rest.find('/') {
+        Some(i) => (&rest[..i], Some(rest[i..].to_string())),
+        None => (rest, None),
+    };
+    if authority.is_empty() {
+        return Err(Error::Protocol("no host in ssh address".into()));
+    }
+    let (userhost, port) = if authority.starts_with('[') || authority.contains('@') && authority.contains('[') {
+        match authority.rsplit_once("]:") {
+            Some((h, p)) => (format!("{h}]"), p.parse().ok()),
+            None => (authority.to_string(), None),
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p.parse().map_err(|_| Error::Protocol(format!("bad port {p}")))?)),
+            None => (authority.to_string(), None),
+        }
+    };
+    let target = userhost.replace(['[', ']'], "");
+    Ok(Endpoint::Ssh { target, port, socket })
+}
+
+fn shell_quote(s: &str) -> String {
+    // Inside a single-quoted sh -c string; socket paths can't hold quotes.
+    s.replace('\'', "")
+}
+
+/// ssh's stdin and stdout as one duplex stream. The child dies with it.
+pub(crate) struct ChildIo {
+    #[allow(dead_code)]
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    stderr: Option<tokio::process::ChildStderr>,
+}
+
+impl ChildIo {
+    /// Forward ssh's own complaints (host key, auth) to our stderr.
+    fn drain_stderr(&mut self) {
+        if let Some(mut err) = self.stderr.take() {
+            tokio::spawn(async move {
+                let mut sink = tokio::io::stderr();
+                let _ = tokio::io::copy(&mut err, &mut sink).await;
+            });
+        }
+    }
+}
+
+impl AsyncRead for ChildIo {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        self.drain_stderr();
+        Pin::new(&mut self.stdout).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for ChildIo {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stdin).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stdin).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stdin).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_addresses() {
+        assert_eq!(Endpoint::parse("/tmp/x.sock").unwrap(), vec![Endpoint::Unix("/tmp/x.sock".into())]);
+        assert_eq!(
+            Endpoint::parse("ssh://me@box:2222/run/rex.sock").unwrap(),
+            vec![Endpoint::Ssh { target: "me@box".into(), port: Some(2222), socket: Some("/run/rex.sock".into()) }]
+        );
+        assert_eq!(
+            Endpoint::parse("ssh://box").unwrap(),
+            vec![Endpoint::Ssh { target: "box".into(), port: None, socket: None }]
+        );
+        assert_eq!(Endpoint::parse("https://rex.tail1.ts.net").unwrap(), vec![Endpoint::Web {
+            base: "https://rex.tail1.ts.net".into()
+        }]);
+        assert_eq!(Endpoint::parse("studio:7297").unwrap().len(), 2);
+        assert_eq!(Endpoint::parse("studio").unwrap().len(), 3);
+    }
+}

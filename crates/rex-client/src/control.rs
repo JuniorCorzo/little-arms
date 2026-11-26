@@ -6,13 +6,10 @@ use std::sync::{Arc, Mutex};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::{Error, Result};
+use crate::{Endpoint, Error, Result};
 
 /// The control API revision this client is written against.
 pub const API_REVISION: u32 = 23;
@@ -63,12 +60,15 @@ impl Control {
         socket: &Path,
         info: ClientInfo,
     ) -> Result<(Control, Welcome, mpsc::UnboundedReceiver<Event>)> {
-        let stream = UnixStream::connect(socket).await?;
-        let mut request = "ws://localhost/api/control".into_client_request()?;
-        request
-            .headers_mut()
-            .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("rex.control.v1"));
-        let (ws, _) = tokio_tungstenite::client_async(request, stream).await?;
+        Self::connect(&Endpoint::Unix(socket.to_path_buf()), info).await
+    }
+
+    /// Connect to a server at `endpoint`, say hello, and start reading.
+    pub async fn connect(
+        endpoint: &Endpoint,
+        info: ClientInfo,
+    ) -> Result<(Control, Welcome, mpsc::UnboundedReceiver<Event>)> {
+        let ws = endpoint.websocket("/api/control", "rex.control.v1").await?;
         let (mut sink, mut source) = ws.split();
 
         let hello = json!({
