@@ -4,15 +4,18 @@
 //!
 //! Like Rex.app, the client attaches to every session on the server so the
 //! sidebar can list each session's tabs, and opens terminal streams only for
-//! the session being shown.
+//! the session being shown. It does that for the local server and for every
+//! remote host in the local server's host list; `hub` owns those connections,
+//! reconnects them when they drop, and merges what they publish.
+
+mod hub;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::pin::Pin;
 
-use cxx_qt::{CxxQtThread, CxxQtType, Threading};
+use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use rex_client::{ClientInfo, Control, Event};
+use rex_client::{Control, Endpoint, Event};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
@@ -35,6 +38,11 @@ pub mod qobject {
         #[qproperty(QString, sessions_json, cxx_name = "sessionsJson")]
         #[qproperty(QString, view_json, cxx_name = "viewJson")]
         #[qproperty(QString, blocks_json, cxx_name = "blocksJson")]
+        /// The host whose session is shown: "local" or a host list id.
+        #[qproperty(QString, host_key, cxx_name = "hostKey")]
+        /// Every host: the local server first, then the remote hosts from the
+        /// local server's host list, with connection state and server.status.
+        #[qproperty(QString, hosts_json, cxx_name = "hostsJson")]
         type Workspace = super::WorkspaceRust;
 
         #[qinvokable]
@@ -76,6 +84,23 @@ pub mod qobject {
         fn request(self: Pin<&mut Workspace>, id: &QString, method: &QString, params_json: &QString);
         #[qsignal]
         fn reply(self: Pin<&mut Workspace>, id: QString, ok: bool, result_json: QString);
+        /// `call` on a given host ("local" or a host list id).
+        #[qinvokable]
+        #[cxx_name = "callHost"]
+        fn call_host(self: Pin<&mut Workspace>, host: &QString, method: &QString, params_json: &QString);
+        /// `request` on a given host; answers with `reply(id, ...)`.
+        #[qinvokable]
+        #[cxx_name = "requestHost"]
+        fn request_host(self: Pin<&mut Workspace>, id: &QString, host: &QString, method: &QString, params_json: &QString);
+        /// Try an address without saving it; answers with `reply(id, ok,
+        /// {endpoint, status} or {error})`.
+        #[qinvokable]
+        #[cxx_name = "probeHost"]
+        fn probe_host(self: Pin<&mut Workspace>, id: &QString, address: &QString);
+        /// Reconnect to a host now instead of waiting for the next retry.
+        #[qinvokable]
+        #[cxx_name = "retryHost"]
+        fn retry_host(self: Pin<&mut Workspace>, host: &QString);
     }
 
     impl cxx_qt::Threading for Workspace {}
@@ -89,6 +114,8 @@ pub struct WorkspaceRust {
     sessions_json: QString,
     view_json: QString,
     blocks_json: QString,
+    host_key: QString,
+    hosts_json: QString,
     commands: Option<mpsc::UnboundedSender<Command>>,
 }
 
@@ -105,6 +132,10 @@ enum Command {
     Theme(Value),
     Call(String, Value),
     Request(String, String, Value),
+    CallHost(String, String, Value),
+    RequestHost(String, String, String, Value),
+    ProbeHost(String, String),
+    RetryHost(String),
 }
 
 impl qobject::Workspace {
@@ -125,12 +156,7 @@ impl qobject::Workspace {
                     .enable_all()
                     .build()
                     .expect("tokio runtime");
-                runtime.block_on(async move {
-                    if let Err(e) = run(rx, qt.clone(), preferred).await {
-                        let msg = QString::from(&format!("error: {e}"));
-                        let _ = qt.queue(move |ws| ws.set_status(msg));
-                    }
-                });
+                runtime.block_on(hub::run(rx, qt, preferred));
             })
             .expect("spawn rex thread");
     }
@@ -185,16 +211,41 @@ impl qobject::Workspace {
         let params = serde_json::from_str(&params_json.to_string()).unwrap_or_else(|_| json!({}));
         self.command(Command::Request(id.to_string(), method.to_string(), params));
     }
+    pub fn call_host(self: Pin<&mut Self>, host: &QString, method: &QString, params_json: &QString) {
+        let params = serde_json::from_str(&params_json.to_string()).unwrap_or_else(|_| json!({}));
+        self.command(Command::CallHost(host.to_string(), method.to_string(), params));
+    }
+    pub fn request_host(self: Pin<&mut Self>, id: &QString, host: &QString, method: &QString, params_json: &QString) {
+        let params = serde_json::from_str(&params_json.to_string()).unwrap_or_else(|_| json!({}));
+        self.command(Command::RequestHost(id.to_string(), host.to_string(), method.to_string(), params));
+    }
+    pub fn probe_host(self: Pin<&mut Self>, id: &QString, address: &QString) {
+        self.command(Command::ProbeHost(id.to_string(), address.to_string()));
+    }
+    pub fn retry_host(self: Pin<&mut Self>, host: &QString) {
+        self.command(Command::RetryHost(host.to_string()));
+    }
 }
 
 const SHELL: &str = "com.superlogical.terminal.shell";
 const TERMINAL: &str = "com.superlogical.terminal";
 
+/// What a host's state changed since the hub last published.
+#[derive(Default)]
+struct Dirty {
+    view: bool,
+    blocks: bool,
+    sessions: bool,
+}
+
+/// One server's sessions: the local one or a remote host.
 struct State {
     control: Control,
-    socket: PathBuf,
-    qt: CxxQtThread<qobject::Workspace>,
-    /// The session being shown.
+    endpoint: Endpoint,
+    /// The local server, which makes a first session when it has none.
+    local: bool,
+    dirty: Dirty,
+    /// The session being shown, when it's on this server.
     current: String,
     /// Every session, in server order.
     order: Vec<(String, String)>,
@@ -205,96 +256,6 @@ struct State {
     owned: HashSet<String>,
     sizes: HashMap<String, (i32, i32, i32, i32)>,
     theme: Option<Value>,
-}
-
-async fn run(
-    mut commands: mpsc::UnboundedReceiver<Command>,
-    qt: CxxQtThread<qobject::Workspace>,
-    preferred: String,
-) -> rex_client::Result<()> {
-    let socket = rex_client::ensure_local_server().await?;
-    let info = ClientInfo {
-        kind: "app".into(),
-        platform: "linux".into(),
-        name: "Little Arms".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        label: None,
-    };
-    let (control, _welcome, mut events) = Control::connect_unix(&socket, info).await?;
-
-    let host = std::fs::read_to_string("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_default();
-    let host = QString::from(&host);
-    let _ = qt.queue(move |ws| ws.set_host_label(host));
-
-    let mut state = State {
-        control: control.clone(),
-        socket,
-        qt,
-        current: String::new(),
-        order: Vec::new(),
-        views: HashMap::new(),
-        blocks: HashMap::new(),
-        streams: HashSet::new(),
-        owned: HashSet::new(),
-        sizes: HashMap::new(),
-        theme: None,
-    };
-
-    // Attach to every session in one go, the way Rex.app's sidebar needs.
-    let listed = control.call("session.list", json!({})).await?;
-    let ids: Vec<String> = listed["sessions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s["session_id"].as_str().map(str::to_string))
-        .collect();
-    let boot = control
-        .call("session.bootstrap", json!({"event_scope": "session", "attach_session_ids": ids}))
-        .await?;
-    for attached in boot["attached_sessions"].as_array().into_iter().flatten() {
-        if let Some(id) = attached["session"]["session_id"].as_str() {
-            state.views.insert(id.to_string(), attached["view"].clone());
-        }
-    }
-    state.order = order_from(&boot["attach_all"]["sessions"]);
-
-    if state.order.is_empty() {
-        // A fresh server: make a first session with one shell.
-        let created = control
-            .call("session.create", json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}))
-            .await?;
-        if let Some(id) = created["session_id"].as_str() {
-            state.attach(id).await?;
-        }
-        state.refresh_order().await;
-    }
-
-    state.current = if state.views.contains_key(&preferred) {
-        preferred
-    } else {
-        state.order.first().map(|(id, _)| id.clone()).unwrap_or_default()
-    };
-    state.show_current().await;
-    state.publish_status("connected");
-
-    loop {
-        tokio::select! {
-            cmd = commands.recv() => {
-                let Some(cmd) = cmd else { break };
-                if let Err(e) = state.handle_command(cmd).await {
-                    eprintln!("little-arms: {e}");
-                }
-            }
-            event = events.recv() => {
-                let Some(event) = event else {
-                    state.publish_status("disconnected");
-                    break;
-                };
-                state.handle_event(event).await;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn window_of(view: &Value, window_id: &str) -> Option<Value> {
@@ -477,7 +438,7 @@ impl State {
     fn open_stream(&mut self, session: String, block: String) {
         self.streams.insert(block.clone());
         let control = self.control.clone();
-        let socket = self.socket.clone();
+        let endpoint = self.endpoint.clone();
         tokio::spawn(async move {
             let reply = control
                 .call(
@@ -493,7 +454,7 @@ impl State {
                     return;
                 }
             };
-            match rex_client::open_terminal_stream(&socket, &ticket).await {
+            match rex_client::open_terminal_stream(&endpoint, &ticket).await {
                 Ok(mut stream) => {
                     let debug = std::env::var_os("LITTLE_ARMS_DEBUG").is_some();
                     terminal_ffi::begin(&block, stream.nonce);
@@ -540,8 +501,13 @@ impl State {
                         Some(next) => {
                             let _ = self.switch_to(&next).await;
                         }
-                        None => {
+                        None if self.local => {
                             let _ = self.new_session(None).await;
+                        }
+                        None => {
+                            // The hub moves to a session on another host.
+                            self.current.clear();
+                            self.publish_view();
                         }
                     }
                 }
@@ -667,19 +633,12 @@ impl State {
                 );
             }
             Command::Call(method, params) => self.control.send(&method, params),
-            Command::Request(id, method, params) => {
-                let control = self.control.clone();
-                let qt = self.qt.clone();
-                tokio::spawn(async move {
-                    let (ok, result) = match control.call(&method, params).await {
-                        Ok(v) => (true, v.to_string()),
-                        Err(e) => (false, json!({"error": e.to_string()}).to_string()),
-                    };
-                    let id = QString::from(&id);
-                    let result = QString::from(&result);
-                    let _ = qt.queue(move |ws| ws.reply(id, ok, result));
-                });
-            }
+            // The hub answers these itself.
+            Command::Request(..)
+            | Command::CallHost(..)
+            | Command::RequestHost(..)
+            | Command::ProbeHost(..)
+            | Command::RetryHost(..) => {}
             Command::Theme(theme) => {
                 self.theme = Some(theme.clone());
                 for block in self.owned.clone() {
@@ -907,29 +866,21 @@ impl State {
         Ok(())
     }
 
-    fn publish_status(&self, status: &str) {
-        let status = QString::from(status);
-        let _ = self.qt.queue(move |ws| ws.set_status(status));
+    fn publish_view(&mut self) {
+        self.dirty.view = true;
     }
 
-    fn publish_view(&self) {
-        let view = QString::from(&self.view().to_string());
-        let session = QString::from(&self.current);
-        let _ = self.qt.queue(move |mut ws| {
-            ws.as_mut().set_session_id(session);
-            ws.set_view_json(view);
-        });
+    fn publish_blocks(&mut self) {
+        self.dirty.blocks = true;
     }
 
-    fn publish_blocks(&self) {
-        let blocks = QString::from(&json!(self.blocks).to_string());
-        let _ = self.qt.queue(move |ws| ws.set_blocks_json(blocks));
+    fn publish_sessions(&mut self) {
+        self.dirty.sessions = true;
     }
 
     /// Every session with its tabs, for the sidebar, picker and palette.
-    fn publish_sessions(&self) {
-        let sessions: Vec<Value> = self
-            .order
+    fn session_values(&self) -> Vec<Value> {
+        self.order
             .iter()
             .map(|(id, label)| {
                 let view = self.views.get(id).cloned().unwrap_or(Value::Null);
@@ -952,12 +903,6 @@ impl State {
                 json!({"session_id": id, "label": label, "active_window_id": view["active_window_id"],
                        "windows": windows})
             })
-            .collect();
-        let sessions = QString::from(&json!(sessions).to_string());
-        let session = QString::from(&self.current);
-        let _ = self.qt.queue(move |mut ws| {
-            ws.as_mut().set_session_id(session);
-            ws.set_sessions_json(sessions);
-        });
+            .collect()
     }
 }

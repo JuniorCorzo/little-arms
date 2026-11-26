@@ -41,4 +41,7 @@ Settings {
 
     // Activity (the eye): the sidebar shows it in place of the tabs.
     property bool sidebarShowsActivity: false
+
+    // Hide hosts that aren't connected from the sidebar.
+    property bool sidebarOnlyOnlineHosts: false
 }

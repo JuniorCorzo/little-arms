@@ -71,10 +71,9 @@ TerminalCore::~TerminalCore()
 void TerminalCore::begin(uint64_t nonce)
 {
     std::lock_guard lock(mutex);
-    if (terminal) {
-        ghostty_terminal_free(terminal);
-        terminal = nullptr;
-    }
+    // Keep showing the current screen until the new snapshot decodes, so a
+    // reconnect doesn't flash an empty pane.
+    m_awaitingSnapshot = true;
     m_nonce = nonce;
     m_nonceText = QByteArray::number(static_cast<qulonglong>(nonce));
     m_snapshot.clear();
@@ -86,7 +85,7 @@ void TerminalCore::feed(const uint8_t *data, size_t len)
 {
     {
         std::lock_guard lock(mutex);
-        if (!terminal) {
+        if (m_awaitingSnapshot) {
             m_snapshot.append(reinterpret_cast<const char *>(data), static_cast<qsizetype>(len));
             tryDecodeSnapshot();
         } else {
@@ -116,7 +115,10 @@ void TerminalCore::tryDecodeSnapshot()
         return;
     if (std::memcmp(bytes, "GHOSTSNP", 8) != 0) {
         // Not a snapshot: treat everything as VT output on a default screen.
+        if (terminal)
+            ghostty_terminal_free(terminal);
         ghostty_terminal_new(nullptr, &terminal, 80, 24);
+        m_awaitingSnapshot = false;
         QByteArray pending = std::move(m_snapshot);
         writeVt(pending.constData(), static_cast<size_t>(pending.size()));
         return;
@@ -148,7 +150,10 @@ void TerminalCore::tryDecodeSnapshot()
     if (result != GHOSTTY_SUCCESS)
         return; // Probably not complete yet; wait for FINISH.
 
+    if (terminal)
+        ghostty_terminal_free(terminal);
     terminal = decoded;
+    m_awaitingSnapshot = false;
     QByteArray rest = m_snapshot.mid(static_cast<qsizetype>(consumed));
     m_snapshot.clear();
     if (!rest.isEmpty())

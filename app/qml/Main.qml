@@ -58,6 +58,10 @@ Window {
         target: Workspace
         function onSessionIdChanged() { if (Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId; }
     }
+    Connections {
+        target: Remote
+        function onHostSheetRequested(host) { hostSheet.show(host); }
+    }
 
     // Actions the client performs itself; everything else goes to the server.
     function run(name, args) {
@@ -83,6 +87,16 @@ Window {
             return;
         case "client.sidebar.activity.by_session": Prefs.activityGrouping = "session"; return;
         case "client.sidebar.activity.by_priority": Prefs.activityGrouping = "priority"; return;
+        case "client.host.add": Remote.addHost(); return;
+        case "client.host.reconnect": Workspace.retryHost(Workspace.hostKey); return;
+        case "server.tailscale.login": Remote.tailscaleSignIn(); return;
+        case "server.tailscale.enable": Remote.tailscaleCall(name, { allow_tailnet_members: false }); return;
+        case "server.tailscale.disable":
+        case "server.tailscale.logout": Remote.tailscaleCall(name, {}); return;
+        case "server.tailscale.copy_address":
+            if (Remote.tailscale && Remote.tailscale.https && Remote.tailscale.https.url)
+                clipboardProbe.copyText(Remote.tailscale.https.url);
+            return;
         }
         // Settings commands: switches flip, an explicit value sets, and the
         // rest open Settings at their page.
@@ -139,6 +153,7 @@ Window {
             else commandPalette.show(page, sessionId);
         }
         onNewSessionRequested: root.run("session.new")
+        onSettingsRequested: page => root.run("client.settings", { page: page })
     }
 
     TopBar {
@@ -190,6 +205,46 @@ Window {
         }
     }
 
+    // While the server is away (restarting, or the network dropped), the
+    // last screen stays up and a quiet capsule says we're on it.
+    Rectangle {
+        id: reconnecting
+        readonly property bool shown: Workspace.status === "reconnecting" && !!root.view
+        anchors.horizontalCenter: panes.horizontalCenter
+        y: panes.y + 10
+        z: 5
+        width: reconnectRow.implicitWidth + 24
+        height: 26
+        radius: Style.capsule(26)
+        color: Style.t.container
+        border.width: 1
+        border.color: Style.t.popoverBorder
+        opacity: shown ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: Style.ms(160) } }
+        Row {
+            id: reconnectRow
+            anchors.centerIn: parent
+            spacing: 7
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: "refresh-cw"
+                size: 13
+                color: Style.t.textSecondary
+                RotationAnimation on rotation { from: 0; to: 360; duration: 1400; loops: Animation.Infinite; running: reconnecting.shown }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Reconnecting to " + (Workspace.hostKey === "local" ? "the server" : Workspace.hostLabel) + "…"
+                color: Style.t.textSecondary
+                font.family: Style.uiFont
+                font.pixelSize: 12
+                renderType: Text.NativeRendering
+            }
+        }
+        MouseArea { anchors.fill: parent; onClicked: Workspace.retryHost(Workspace.hostKey) }
+    }
+
     Text {
         anchors.centerIn: panes
         visible: !root.view
@@ -228,6 +283,13 @@ Window {
         id: sessionPicker
         sessions: root.sessions
         currentSessionId: Workspace.sessionId
+        onClosed: panes.focusActive()
+    }
+
+    HostSheet {
+        id: hostSheet
+        anchors.fill: parent
+        z: 11
         onClosed: panes.focusActive()
     }
 

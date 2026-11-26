@@ -1,14 +1,9 @@
-use std::path::Path;
-
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::UnixStream;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::{Error, Result};
+use crate::{Endpoint, Error, Result};
 
 const HELLO: u8 = 0x01;
 const WELCOME: u8 = 0x81;
@@ -25,7 +20,7 @@ pub struct TerminalStream {
 
 /// Open a terminal data stream with a ticket from `data.connect` or
 /// `session.bootstrap`.
-pub async fn open_terminal_stream(socket: &Path, ticket_b64: &str) -> Result<TerminalStream> {
+pub async fn open_terminal_stream(endpoint: &Endpoint, ticket_b64: &str) -> Result<TerminalStream> {
     let ticket = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(ticket_b64.trim_end_matches('='))
         .map_err(|e| Error::Protocol(format!("bad ticket: {e}")))?;
@@ -33,12 +28,7 @@ pub async fn open_terminal_stream(socket: &Path, ticket_b64: &str) -> Result<Ter
         return Err(Error::Protocol(format!("ticket is {} bytes, expected 16", ticket.len())));
     }
 
-    let stream = UnixStream::connect(socket).await?;
-    let mut request = "ws://localhost/api/data".into_client_request()?;
-    request
-        .headers_mut()
-        .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("rex.data.terminal.v1"));
-    let (ws, _) = tokio_tungstenite::client_async(request, stream).await?;
+    let ws = endpoint.websocket("/api/data", "rex.data.terminal.v1").await?;
     let (mut sink, mut source) = ws.split();
 
     let mut hello = vec![HELLO];

@@ -4,10 +4,12 @@
 mod control;
 mod data;
 mod endpoint;
+mod transport;
 
 pub use control::{ClientInfo, Control, Event, Welcome, API_REVISION};
 pub use data::{open_terminal_stream, TerminalStream};
-pub use endpoint::{ensure_local_server, local_socket_path};
+pub use endpoint::{ensure_local_server, local_socket_path, wait_for_local_server};
+pub use transport::Endpoint;
 
 /// Errors from talking to a Rex server.
 #[derive(Debug, thiserror::Error)]

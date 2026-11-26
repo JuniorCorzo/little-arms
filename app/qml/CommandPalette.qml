@@ -24,6 +24,20 @@ Item {
     opacity: open ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: Style.ms(100); easing.type: Easing.OutCubic } }
 
+    // Whether a command with a `when` applies right now.
+    function applies(when) {
+        const ts = Remote.tailscale;
+        switch (when) {
+        case "away": return Workspace.status === "reconnecting" || Workspace.status.indexOf("error") === 0;
+        case "tailscale-off": return !!ts && ts.state === "disabled";
+        case "tailscale-login": return !!ts && (ts.state === "disabled" || ts.state === "needs_login");
+        case "tailscale-serving": return !!ts && !!ts.https && !!ts.https.url;
+        case "tailscale-on": return !!ts && ts.state !== "disabled";
+        case "tailscale-account": return !!ts && !!ts.account;
+        }
+        return true;
+    }
+
     function sessionById(id) {
         for (const s of sessions) if (s.session_id === id) return s;
         return null;
@@ -75,6 +89,16 @@ Item {
                 push({ kind: "choice", choice: c.id, title: c.title, html: Actions.highlight(c.title, m.indices, tint),
                        check: c.id === value });
             }
+        } else if (page === "hosts") {
+            for (const h of Remote.hosts) {
+                if (h.state === "this_computer" || h.state === "duplicate") continue;
+                const name = Remote.hostName(h);
+                const m = Actions.match(q, name + " " + (h.label || ""));
+                if (!m) continue;
+                push({ kind: "host", choice: h.key, title: name, html: Actions.highlight(name, m.indices, tint),
+                       detail: h.state === "online" ? "" : Remote.stateLabel(h), check: h.key === Workspace.hostKey });
+            }
+            push({ kind: "action", name: "client.host.add", title: "Add Remote Host…", html: "Add Remote Host…" });
         } else if (page === "sessions") {
             for (const s of sessions) {
                 const label = s.label || "untitled";
@@ -113,6 +137,7 @@ Item {
             }
             const commands = [];
             for (const a of Actions.list) {
+                if (a.when && !applies(a.when)) continue;
                 const m = Actions.match(q, a.title);
                 if (q && !m) continue;
                 const value = a.setting ? Actions.settingLabel(a.setting, Prefs[a.setting]) : "";
@@ -154,6 +179,10 @@ Item {
             return;
         case "choice":
             Prefs[choicePage.setting] = row.choice;
+            hide();
+            return;
+        case "host":
+            Remote.openHost(Remote.host(row.choice), sessions);
             hide();
             return;
         }
@@ -220,6 +249,7 @@ Item {
                         Text {
                             visible: !query.text
                             text: cmd.page === "sessions" ? "Switch to or create a session…"
+                                : cmd.page === "hosts" ? "Connect to a host…"
                                 : cmd.page === "rename-session" ? "Session name"
                                 : cmd.page === "rename-tab" ? "Tab name"
                                 : cmd.choicePage ? cmd.choicePage.title

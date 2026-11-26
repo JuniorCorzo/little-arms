@@ -38,6 +38,8 @@ C.Popup {
             Workspace.switchSession(shown[i].session_id);
         } else if (i === shown.length) {
             Workspace.runAction("session.new", field.text ? JSON.stringify({ label: field.text }) : "{}");
+        } else if (i === shown.length + 1) {
+            Remote.addHost();
         }
         close();
     }
@@ -105,7 +107,11 @@ C.Popup {
                     anchors.leftMargin: 30
                     anchors.right: num.left
                     anchors.verticalCenter: parent.verticalCenter
-                    text: srow.modelData.label || "untitled"
+                    // With remote hosts, say where each session lives.
+                    text: (srow.modelData.label || "untitled")
+                          + (Remote.hasRemotes ? "  <font color=\"" + (picker.current === srow.index ? Qt.alpha(Style.t.onAccent, 0.7) : Style.t.textTertiary)
+                             + "\">" + Remote.hostName(Remote.host(srow.modelData.host)) + "</font>" : "")
+                    textFormat: Text.StyledText
                     elide: Text.ElideRight
                     color: srow.fg
                     font.family: Style.uiFont
@@ -134,7 +140,7 @@ C.Popup {
             model: [
                 { title: picker.shown.length === 0 && field.text ? "Create “" + field.text + "”" : "New Session",
                   icon: "gallery-vertical-end", keys: "Ctrl+Shift+N", enabled: true },
-                { title: "Add Remote Host…", icon: "globe", keys: "", enabled: false },
+                { title: "Add Remote Host…", icon: "globe", keys: "", enabled: true },
             ]
             delegate: Rectangle {
                 id: arow

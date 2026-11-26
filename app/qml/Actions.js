@@ -53,6 +53,16 @@ var list = [
     { name: "client.font.decrease", title: "Decrease Font Size", category: "View", keys: "Ctrl+-" },
     { name: "client.font.reset", title: "Reset Font Size", category: "View", keys: "Ctrl+0" },
     { name: "client.theme.reload", title: "Reload Theme", category: "View", keys: "" },
+
+    { name: "client.host.connect", title: "Connect to Host…", category: "Hosts", keys: "", page: "hosts" },
+    { name: "client.host.add", title: "Add Remote Host…", category: "Hosts", keys: "" },
+    { name: "client.host.reconnect", title: "Reconnect", category: "Hosts", keys: "", when: "away" },
+    // `when` keeps a command out of the palette until it applies.
+    { name: "server.tailscale.enable", title: "Turn On Tailscale", category: "Tailscale", keys: "", when: "tailscale-off" },
+    { name: "server.tailscale.login", title: "Sign In to Tailscale…", category: "Tailscale", keys: "", when: "tailscale-login" },
+    { name: "server.tailscale.copy_address", title: "Copy Tailscale Address", category: "Tailscale", keys: "", when: "tailscale-serving" },
+    { name: "server.tailscale.disable", title: "Turn Off Tailscale", category: "Tailscale", keys: "", when: "tailscale-on" },
+    { name: "server.tailscale.logout", title: "Sign Out of Tailscale", category: "Tailscale", keys: "", when: "tailscale-account" },
 ];
 
 // Choices for the setting pages: one per choice setting in SettingsSchema.js
