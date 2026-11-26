@@ -224,6 +224,7 @@ void TerminalItem::releaseCore()
 {
     if (m_core) {
         m_core->detach(this);
+        TerminalCore::dropIfUnused(m_blockId, m_core.get());
         m_core.reset();
     }
 }
@@ -594,10 +595,30 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             bgs[c] = cells[c].bg;
             fgs[c] = cells[c].style.fg;
         }
+        // Underline and strike on blank cells a run doesn't start with (such
+        // as leading spaces) are drawn as lines, since there's no text to
+        // carry them.
+        const QFontMetricsF decoMetrics(m_font);
+        const qreal baseline = top + textTop + decoMetrics.ascent();
+        const qreal lineW = std::max<qreal>(1.0, decoMetrics.lineWidth());
         size_t i = 0;
         while (i < cells.size()) {
             texts[i] = cells[i].text;
             if (cells[i].text.isEmpty() || cells[i].text == u" " || cells[i].width == 0) {
+                const CellStyle &st = cells[i].style;
+                if (cells[i].width > 0 && (st.underline || st.strike)) {
+                    const qreal x = qreal(i) * m_cellWidth;
+                    auto line = [&](qreal y) {
+                        auto *rect = window()->createRectangleNode();
+                        rect->setRect(QRectF(x, y, m_cellWidth * cells[i].width, lineW));
+                        rect->setColor(st.fg);
+                        rowNode->appendChildNode(rect);
+                    };
+                    if (st.underline)
+                        line(baseline + decoMetrics.underlinePos());
+                    if (st.strike)
+                        line(baseline - decoMetrics.strikeOutPos());
+                }
                 ++i;
                 continue;
             }

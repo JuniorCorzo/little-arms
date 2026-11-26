@@ -1,13 +1,13 @@
 #include "terminal_core.h"
 #include "notifier.h"
 
-#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QtGlobal>
 
+#include <chrono>
 #include <cstring>
 
 namespace {
@@ -18,12 +18,12 @@ QHash<QString, std::shared_ptr<TerminalCore>> g_registry;
 // starting up mustn't recreate them.
 struct Floor {
     uint64_t generation;
-    qint64 at; // ms since epoch
+    std::chrono::steady_clock::time_point at; // monotonic, so clock changes can't age it
 };
 QHash<QString, Floor> g_floors;
 // A stream starts (data.connect, then the socket) within two call
 // timeouts, about 40s; after that no older stream can still begin.
-constexpr qint64 kFloorLifetimeMs = 120000;
+constexpr auto kFloorLifetime = std::chrono::minutes(2);
 
 const QByteArray kApcStart = QByteArrayLiteral("\x1b_rex1;");
 const QByteArray kSt = QByteArrayLiteral("\x1b\\");
@@ -70,6 +70,24 @@ std::shared_ptr<TerminalCore> TerminalCore::get(const QString &blockId)
     return core;
 }
 
+void TerminalCore::dropIfUnused(const QString &blockId, const TerminalCore *core)
+{
+    std::lock_guard lock(g_registryMutex);
+    auto it = g_registry.find(blockId);
+    if (it == g_registry.end() || it->get() != core)
+        return;
+    {
+        std::lock_guard items(core->m_itemsMutex);
+        if (!core->m_items.empty())
+            return;
+    }
+    std::lock_guard state(core->mutex);
+    // Never fed by a stream: a placeholder a view made for a block that was
+    // already released. Nothing else will free it.
+    if (core->m_generation == 0)
+        g_registry.erase(it);
+}
+
 std::shared_ptr<TerminalCore> TerminalCore::find(const QString &blockId)
 {
     std::lock_guard lock(g_registryMutex);
@@ -80,9 +98,9 @@ void TerminalCore::drop(const QString &blockId, uint64_t floor)
 {
     std::lock_guard lock(g_registryMutex);
     g_registry.remove(blockId);
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto now = std::chrono::steady_clock::now();
     for (auto it = g_floors.begin(); it != g_floors.end();)
-        it = now - it->at > kFloorLifetimeMs ? g_floors.erase(it) : std::next(it);
+        it = now - it->at > kFloorLifetime ? g_floors.erase(it) : std::next(it);
     if (floor)
         g_floors[blockId] = {floor, now};
 }

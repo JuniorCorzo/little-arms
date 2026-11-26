@@ -26,6 +26,9 @@ class TerminalCore
 {
 public:
     static std::shared_ptr<TerminalCore> get(const QString &blockId);
+    // After the last view of a block lets go: forget the core if no stream
+    // ever fed it.
+    static void dropIfUnused(const QString &blockId, const TerminalCore *core);
     // Like get, but never creates one, so a stream that outlives its block
     // can't bring the block back.
     static std::shared_ptr<TerminalCore> find(const QString &blockId);
@@ -49,7 +52,7 @@ public:
     void detach(QObject *item);
     void notified() { m_notifyPending = false; }
 
-    std::mutex mutex;
+    mutable std::mutex mutex;
     // Null until the first snapshot decodes. After a reconnect the old screen
     // stays here until the new stream's snapshot replaces it.
     GhosttyTerminal terminal = nullptr;
@@ -72,7 +75,7 @@ private:
     bool m_awaitingSnapshot = true;
     QByteArray m_carry;    // a partial `ESC _ rex1;` message split across chunks
 
-    std::mutex m_itemsMutex;
+    mutable std::mutex m_itemsMutex;
     std::set<QObject *> m_items;
     std::atomic<bool> m_notifyPending{false};
 };
