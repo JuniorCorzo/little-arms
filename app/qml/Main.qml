@@ -495,6 +495,26 @@ Window {
         onClosed: root.refocus()
     }
 
+    // For testing without a display: --screenshot=PATH saves the window to
+    // PATH a few seconds after start, then quits. With --screenshot-delay=MS
+    // to wait longer.
+    Timer {
+        readonly property string path: {
+            const a = Qt.application.arguments.find(x => x.startsWith("--screenshot="));
+            return a ? a.slice("--screenshot=".length) : "";
+        }
+        readonly property int delay: {
+            const a = Qt.application.arguments.find(x => x.startsWith("--screenshot-delay="));
+            return a ? parseInt(a.slice("--screenshot-delay=".length)) : 4000;
+        }
+        running: path !== ""
+        interval: delay
+        onTriggered: root.contentItem.grabToImage(result => {
+            console.log("little-arms: screenshot " + (result.saveToFile(path) ? "saved to " : "failed: ") + path);
+            Qt.quit();
+        })
+    }
+
     // App shortcuts: Rex's defaults with Ctrl+Shift where Rex uses Cmd, the
     // Ghostty-style splits, Alt and Ctrl+Alt from Omarchy's tmux config, and
     // Ctrl+Space as the leader. A binding in init.lua will replace these once
