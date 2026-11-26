@@ -548,6 +548,11 @@ impl HostTask {
                     st.retry_stream(block, connection);
                 }
             }
+            HostInput::Vanished { blocks, connection } => {
+                if let Some(st) = self.state.as_mut() {
+                    st.vanished(blocks, connection);
+                }
+            }
             HostInput::Hub(cmd) => self.hub_cmd(cmd).await,
         }
     }

@@ -307,6 +307,8 @@ enum HostInput {
     StreamEnded { block: String, connection: u64, stream: u64, healthy: bool },
     /// Time to try a failed stream again.
     RetryStream { block: String, connection: u64 },
+    /// Blocks that left every session a moment ago; release any still gone.
+    Vanished { blocks: Vec<String>, connection: u64 },
 }
 
 /// A block's open (or opening) data stream. Dropping it stops the stream.
@@ -552,9 +554,44 @@ impl State {
 
     /// Forget blocks that are gone from every session: stop their streams
     /// and free their emulators and scrollback.
+    /// Notice terminal blocks that left every attached session. A block can
+    /// vanish for a moment as it moves between sessions (the source session's
+    /// view updates before the destination's), so it's released only if it's
+    /// still gone a little later; meanwhile its stream keeps running.
     fn prune(&mut self) {
         let now: HashSet<String> = self.views.values().flat_map(Self::terminal_blocks).collect();
-        for gone in self.known.difference(&now) {
+        let gone: Vec<String> = self.known.difference(&now).cloned().collect();
+        if !gone.is_empty() {
+            let inbox = self.inbox.clone();
+            let connection = self.connection;
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let _ = inbox.send(HostInput::Vanished { blocks: gone, connection });
+            });
+        }
+        // A wanted block that turned up again, maybe in another session, gets
+        // its stream back if it lost it on the way.
+        let returned: Vec<String> = now
+            .iter()
+            .filter(|b| {
+                self.wanted.contains(*b) && !self.streams.contains_key(*b) && !self.retry_pending.contains(*b)
+            })
+            .cloned()
+            .collect();
+        self.known = now;
+        for block in returned {
+            if let Some(session) = self.session_of(&block) {
+                self.open_stream(session, block);
+            }
+        }
+    }
+
+    /// Release blocks that are still gone from every session.
+    fn vanished(&mut self, blocks: Vec<String>, connection: u64) {
+        if connection != self.connection {
+            return;
+        }
+        for gone in blocks.iter().filter(|b| !self.known.contains(*b)) {
             self.streams.remove(gone);
             self.retries.remove(gone);
             self.owned.remove(gone);
@@ -569,7 +606,6 @@ impl State {
             self.wanted.remove(gone);
             release_terminal(gone);
         }
-        self.known = now;
     }
 
     async fn refresh_view(&mut self, session: &str) {
@@ -1057,7 +1093,21 @@ impl State {
     async fn action(&mut self, name: &str, args: Value) -> rex_client::Result<()> {
         // Menus name their own session, window or pane; keys and the palette
         // act on what's focused in the session being shown.
-        let s = args["session_id"].as_str().map(str::to_string).unwrap_or_else(|| self.current.clone());
+        // Arguments given with the wrong type are refused rather than
+        // ignored, so a bad request can't fall back to acting on whatever is
+        // focused.
+        for key in ["session_id", "block_id", "window_id"] {
+            if args.get(key).is_some_and(|v| !v.is_string()) {
+                return Err(rex_client::Error::Protocol(format!("{key} must be a string")));
+            }
+        }
+        // A request that names a pane but not its session acts in that pane's
+        // session, not the one on screen.
+        let s = args["session_id"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| args["block_id"].as_str().and_then(|b| self.session_of(b)))
+            .unwrap_or_else(|| self.current.clone());
         // The focused pane of the session the action names, which may not be
         // the one on screen (a `rex do` for another session).
         let focused = args["block_id"].as_str().map(str::to_string).or_else(|| self.focused_block_in(&s));
@@ -1208,7 +1258,7 @@ impl State {
                 // An index given must be a whole number from 1 (or negative for
                 // the last tab); one left out means the first.
                 let index = match args.get("index") {
-                    None | Some(Value::Null) => 1,
+                    None => 1,
                     Some(v) => match v.as_i64() {
                         Some(i) if i != 0 => i,
                         _ => return Err(rex_client::Error::Protocol(format!("tab index {v} isn't a tab number"))),
