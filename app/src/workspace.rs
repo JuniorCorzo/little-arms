@@ -406,6 +406,12 @@ fn neighbour(view: &Value, block: &str, dir: &str) -> Option<String> {
 /// new one begins; the core ignores anything from an older generation.
 static STREAM_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Free a block's emulator. Streams for it that are still starting (their
+/// generation is below the current one) can't bring it back.
+fn release_terminal(block: &str) {
+    terminal_ffi::release(block, STREAM_GENERATION.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 async fn run_stream(control: &Control, endpoint: &Endpoint, session: &str, block: &str, generation: u64) -> bool {
     let reply = control
         .call(
@@ -519,7 +525,7 @@ impl State {
             if std::env::var_os("LITTLE_ARMS_DEBUG").is_some() {
                 eprintln!("little-arms: released {gone}");
             }
-            terminal_ffi::release(gone);
+            release_terminal(gone);
         }
         self.known = now;
     }
@@ -598,7 +604,7 @@ impl State {
         let inbox = self.inbox.clone();
         let connection = self.connection;
         let key = block.clone();
-        let generation = STREAM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let generation = STREAM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let task = tokio::spawn(async move {
             let started = Instant::now();
             let opened = run_stream(&control, &endpoint, &session, &block, generation).await;

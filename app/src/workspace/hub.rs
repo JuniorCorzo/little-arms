@@ -22,7 +22,6 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
 
 use super::{order_from, qobject, Command, Dirty, HostInput, State, SHELL};
-use crate::terminal_ffi;
 
 pub(super) const LOCAL: &str = "local";
 
@@ -105,12 +104,15 @@ pub(super) fn hang_up_all(deadline: Duration) {
     let until = std::time::Instant::now() + deadline;
     let mut closing: Vec<rex_client::Hangup> = Vec::new();
     loop {
+        // Read the count before draining: a handshake registers before it
+        // stops counting, so one that finishes after this read is either
+        // in the drain below or still counted here.
+        let connecting = CONNECTING.load(std::sync::atomic::Ordering::SeqCst);
         for control in std::mem::take(&mut *LIVE.lock().unwrap()) {
             control.close();
             closing.push(control);
         }
         closing.retain(|c| !c.is_hung_up());
-        let connecting = CONNECTING.load(std::sync::atomic::Ordering::SeqCst);
         if (closing.is_empty() && connecting == 0) || std::time::Instant::now() >= until {
             break;
         }
@@ -1261,7 +1263,7 @@ impl Hub {
             let elsewhere: HashSet<&String> =
                 self.slots.iter().filter_map(|s| s.cache.as_ref()).flat_map(|c| c.blocks.keys()).collect();
             for block in cache.blocks.keys().filter(|b| !elsewhere.contains(b)) {
-                terminal_ffi::release(block);
+                super::release_terminal(block);
             }
         }
         drop(slot);

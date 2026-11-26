@@ -10,7 +10,7 @@ pub mod ffi {
         fn la_terminal_begin(block_id: &str, generation: u64, nonce: u64);
         fn la_terminal_feed(block_id: &str, generation: u64, bytes: &[u8]);
         fn la_terminal_ended(block_id: &str, generation: u64);
-        fn la_terminal_release(block_id: &str);
+        fn la_terminal_release(block_id: &str, floor: u64);
     }
 }
 

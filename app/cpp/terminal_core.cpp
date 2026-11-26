@@ -13,6 +13,9 @@ namespace {
 
 std::mutex g_registryMutex;
 QHash<QString, std::shared_ptr<TerminalCore>> g_registry;
+// Released blocks: the stream generation at release. Older streams still
+// starting up mustn't recreate them.
+QHash<QString, uint64_t> g_floors;
 
 const QByteArray kApcStart = QByteArrayLiteral("\x1b_rex1;");
 const QByteArray kSt = QByteArrayLiteral("\x1b\\");
@@ -65,10 +68,28 @@ std::shared_ptr<TerminalCore> TerminalCore::find(const QString &blockId)
     return g_registry.value(blockId);
 }
 
-void TerminalCore::drop(const QString &blockId)
+void TerminalCore::drop(const QString &blockId, uint64_t floor)
 {
     std::lock_guard lock(g_registryMutex);
     g_registry.remove(blockId);
+    if (floor)
+        g_floors[blockId] = floor;
+}
+
+std::shared_ptr<TerminalCore> TerminalCore::forStream(const QString &blockId, uint64_t generation)
+{
+    std::lock_guard lock(g_registryMutex);
+    if (auto floor = g_floors.find(blockId); floor != g_floors.end()) {
+        if (generation < *floor)
+            return nullptr;
+        g_floors.erase(floor);
+    }
+    auto &core = g_registry[blockId];
+    if (!core) {
+        core = std::make_shared<TerminalCore>();
+        core->m_blockId = blockId;
+    }
+    return core;
 }
 
 TerminalCore::~TerminalCore()
@@ -290,16 +311,21 @@ void TerminalCore::handleRexMessage(const QByteArray &json)
     }
 }
 
+// A repaint queued for an item that's going away is dropped with it, and
+// one queued before an item arrives never reaches it; either way the next
+// output must queue afresh, so both clear the pending flag.
 void TerminalCore::attach(QObject *item)
 {
     std::lock_guard lock(m_itemsMutex);
     m_items.insert(item);
+    m_notifyPending = false;
 }
 
 void TerminalCore::detach(QObject *item)
 {
     std::lock_guard lock(m_itemsMutex);
     m_items.erase(item);
+    m_notifyPending = false;
 }
 
 // Coalesce: one queued repaint per batch of output, however many chunks.
@@ -316,7 +342,8 @@ void TerminalCore::notify()
 
 void la_terminal_begin(rust::Str blockId, uint64_t generation, uint64_t nonce)
 {
-    TerminalCore::get(toQString(blockId))->begin(generation, nonce);
+    if (auto core = TerminalCore::forStream(toQString(blockId), generation))
+        core->begin(generation, nonce);
 }
 
 void la_terminal_feed(rust::Str blockId, uint64_t generation, rust::Slice<const uint8_t> bytes)
@@ -331,7 +358,7 @@ void la_terminal_ended(rust::Str blockId, uint64_t generation)
         core->ended(generation);
 }
 
-void la_terminal_release(rust::Str blockId)
+void la_terminal_release(rust::Str blockId, uint64_t floor)
 {
-    TerminalCore::drop(toQString(blockId));
+    TerminalCore::drop(toQString(blockId), floor);
 }

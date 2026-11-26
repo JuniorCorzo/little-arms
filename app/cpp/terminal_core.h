@@ -29,7 +29,11 @@ public:
     // Like get, but never creates one, so a stream that outlives its block
     // can't bring the block back.
     static std::shared_ptr<TerminalCore> find(const QString &blockId);
-    static void drop(const QString &blockId);
+    // Free the core. A later begin() below `floor` won't recreate it.
+    static void drop(const QString &blockId, uint64_t floor = 0);
+    // The core for a stream starting at `generation`, or null if the block
+    // was released after that stream was made.
+    static std::shared_ptr<TerminalCore> forStream(const QString &blockId, uint64_t generation);
 
     ~TerminalCore();
 
@@ -79,4 +83,4 @@ void la_terminal_feed(rust::Str blockId, uint64_t generation, rust::Slice<const 
 void la_terminal_ended(rust::Str blockId, uint64_t generation);
 // The block is gone: forget its emulator. Panes still showing it keep their
 // own reference until they go too.
-void la_terminal_release(rust::Str blockId);
+void la_terminal_release(rust::Str blockId, uint64_t floor);
