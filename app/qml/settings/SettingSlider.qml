@@ -83,7 +83,10 @@ Row {
             anchors.margins: -4
             cursorShape: Qt.PointingHandCursor
             function update(mx) {
-                const f = Math.max(0, Math.min(1, (mx - 4) / track.width));
+                // The same endpoints the thumb's center travels between, so a
+                // click on the thumb leaves the value where it is.
+                const travel = Math.max(1, track.width - 14);
+                const f = Math.max(0, Math.min(1, (mx - 4 - 7) / travel));
                 control.moved(control.snap(control.from + f * (control.to - control.from)));
             }
             onPressed: mouse => update(mouse.x)

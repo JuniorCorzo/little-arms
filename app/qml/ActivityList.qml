@@ -21,7 +21,15 @@ Column {
     readonly property var sections: {
         const out = [];
         const index = {};
+        // Rows you haven't seen lead in a section of their own; the chosen
+        // grouping applies to the rest.
+        const unread = entries.filter(e => e.unread);
+        if (unread.length) {
+            index["::unread"] = 0;
+            out.push({ title: "New", rows: unread });
+        }
         for (const e of entries) {
+            if (e.unread) continue;
             const key = grouping === "session" ? e.sessionId : e.state;
             if (index[key] === undefined) {
                 index[key] = out.length;
