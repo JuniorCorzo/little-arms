@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -45,7 +45,9 @@ pub struct ThemeRust {
 
 impl cxx_qt::Initialize for qobject::Theme {
     fn initialize(mut self: Pin<&mut Self>) {
-        self.as_mut().reload();
+        // The first read stays on the Qt thread, so the first frame already
+        // has the theme. Later ones run in the background.
+        self.as_mut().reload_now();
         let qt = self.qt_thread();
 
         // Theme switches replace ~/.local/state/omarchy/current/theme and
@@ -68,7 +70,7 @@ impl cxx_qt::Initialize for qobject::Theme {
                 if relevant.unwrap_or(false) {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                     while rx.try_recv().is_ok() {}
-                    let _ = watch_qt.queue(|theme| theme.reload());
+                    reload_from(&watch_qt);
                 }
             }
         });
@@ -85,7 +87,7 @@ impl cxx_qt::Initialize for qobject::Theme {
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 if line.starts_with("configreloaded") {
-                    let _ = qt.queue(|theme| theme.reload());
+                    reload_from(&qt);
                 }
             }
         });
@@ -93,17 +95,44 @@ impl cxx_qt::Initialize for qobject::Theme {
 }
 
 static FOLLOW_OMARCHY: AtomicBool = AtomicBool::new(true);
+/// Counts reads, so a slow one can't overwrite a newer one.
+static READS: AtomicU64 = AtomicU64::new(0);
+
+/// Read the tokens on this thread (not the Qt one: it reads files and runs
+/// omarchy-font-current and hyprctl) and hand them to the Qt thread.
+fn reload_from(qt: &cxx_qt::CxxQtThread<qobject::Theme>) {
+    let read = READS.fetch_add(1, Ordering::SeqCst) + 1;
+    let text = read_tokens().to_string();
+    let _ = qt.queue(move |theme| {
+        if READS.load(Ordering::SeqCst) == read {
+            theme.apply(&text);
+        }
+    });
+}
 
 impl qobject::Theme {
+    /// Settings > Themes. Read right away, as before, so the switch shows
+    /// on the next frame; it only happens when the setting changes.
     pub fn set_follow_omarchy(self: Pin<&mut Self>, follow: bool) {
         if FOLLOW_OMARCHY.swap(follow, Ordering::Relaxed) != follow {
-            self.reload();
+            self.reload_now();
         }
     }
 
+    /// Re-read the theme in the background.
     pub fn reload(self: Pin<&mut Self>) {
-        let tokens = read_tokens();
-        let text = QString::from(&tokens.to_string());
+        let qt = self.qt_thread();
+        std::thread::spawn(move || reload_from(&qt));
+    }
+
+    fn reload_now(self: Pin<&mut Self>) {
+        READS.fetch_add(1, Ordering::SeqCst);
+        let text = read_tokens().to_string();
+        self.apply(&text);
+    }
+
+    fn apply(self: Pin<&mut Self>, text: &str) {
+        let text = QString::from(text);
         if self.rust().tokens_json != text {
             self.set_tokens_json(text);
         }

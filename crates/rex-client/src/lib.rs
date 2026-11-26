@@ -6,7 +6,7 @@ mod data;
 mod endpoint;
 mod transport;
 
-pub use control::{ClientInfo, Control, Event, Welcome, API_REVISION};
+pub use control::{ClientInfo, Control, Event, Welcome, API_REVISION, CALL_TIMEOUT};
 pub use data::{open_terminal_stream, TerminalStream};
 pub use endpoint::{ensure_local_server, local_socket_path, wait_for_local_server};
 pub use transport::Endpoint;
@@ -31,6 +31,8 @@ pub enum Error {
     },
     #[error("connection closed")]
     Closed,
+    #[error("{0} timed out")]
+    Timeout(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -12,12 +12,14 @@ mod hub;
 
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
+use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use rex_client::{Control, Endpoint, Event};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
 
 use crate::terminal_ffi;
 
@@ -238,7 +240,30 @@ struct Dirty {
     sessions: bool,
 }
 
-/// One server's sessions: the local one or a remote host.
+/// What a host's task works through, one at a time: the hub's commands
+/// and its own data streams reporting back.
+enum HostInput {
+    Hub(hub::HostCmd),
+    /// A terminal stream ended, failed to open, or was refused.
+    StreamEnded { block: String, connection: u64, stream: u64, healthy: bool },
+    /// Time to try a failed stream again.
+    RetryStream { block: String, connection: u64 },
+}
+
+/// A block's open (or opening) data stream. Dropping it stops the stream.
+struct Stream {
+    id: u64,
+    task: AbortHandle,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// One server's sessions: the local one or a remote host. Each host's
+/// state lives in its own task (see `hub`), so a slow host only slows itself.
 struct State {
     control: Control,
     endpoint: Endpoint,
@@ -252,10 +277,21 @@ struct State {
     /// The latest view of each attached session.
     views: HashMap<String, Value>,
     blocks: HashMap<String, Value>,
-    streams: HashSet<String>,
-    owned: HashSet<String>,
+    /// Terminal streams by block, for this connection.
+    streams: HashMap<String, Stream>,
+    /// Failed attempts in a row per block, for backing off.
+    retries: HashMap<String, u32>,
+    next_stream: u64,
+    /// Counts connections, so a stream of an old one can't touch the new one.
+    connection: u64,
+    /// The blocks we own, each with the session that holds it.
+    owned: HashMap<String, String>,
     sizes: HashMap<String, (i32, i32, i32, i32)>,
     theme: Option<Value>,
+    /// Every terminal block in any attached session, to notice ones that go.
+    known: HashSet<String>,
+    /// This host's task, for streams to report back to.
+    inbox: mpsc::UnboundedSender<HostInput>,
 }
 
 fn window_of(view: &Value, window_id: &str) -> Option<Value> {
@@ -321,6 +357,48 @@ fn neighbour(view: &Value, block: &str, dir: &str) -> Option<String> {
         .map(|(id, _)| id.clone())
 }
 
+/// Open one terminal stream and feed it to the block's emulator until it
+/// ends. Says whether it opened at all.
+async fn run_stream(control: &Control, endpoint: &Endpoint, session: &str, block: &str) -> bool {
+    let reply = control
+        .call(
+            "data.connect",
+            json!({"session_id": session, "block_id": block, "data_ref_id": "terminal",
+                   "subprotocol": "rex.data.terminal.v1"}),
+        )
+        .await;
+    let ticket = match reply {
+        Ok(r) => r["ticket"].as_str().unwrap_or_default().to_string(),
+        Err(e) => {
+            eprintln!("little-arms: data.connect {block}: {e}");
+            return false;
+        }
+    };
+    let opened = tokio::time::timeout(rex_client::CALL_TIMEOUT, rex_client::open_terminal_stream(endpoint, &ticket)).await;
+    match opened {
+        Ok(Ok(mut stream)) => {
+            let debug = std::env::var_os("LITTLE_ARMS_DEBUG").is_some();
+            terminal_ffi::begin(block, stream.nonce);
+            while let Some(chunk) = stream.chunks.recv().await {
+                if debug {
+                    eprintln!("little-arms: stream {block} +{} bytes", chunk.len());
+                }
+                terminal_ffi::feed(block, &chunk);
+            }
+            terminal_ffi::ended(block);
+            true
+        }
+        Ok(Err(e)) => {
+            eprintln!("little-arms: stream {block}: {e}");
+            false
+        }
+        Err(_) => {
+            eprintln!("little-arms: stream {block}: timed out opening");
+            false
+        }
+    }
+}
+
 fn order_from(list: &Value) -> Vec<(String, String)> {
     list.as_array()
         .into_iter()
@@ -367,7 +445,36 @@ impl State {
         let attached = self.control.call("session.attach", json!({"session_id": session})).await?;
         let view = attached.get("view").cloned().unwrap_or(attached);
         self.views.insert(session.to_string(), view);
+        self.prune();
         Ok(())
+    }
+
+    /// The session that holds a block, if any attached one does.
+    fn session_of(&self, block: &str) -> Option<String> {
+        if self.views.get(&self.current).is_some_and(|v| layer_of(v, block).is_some()) {
+            return Some(self.current.clone());
+        }
+        self.views.iter().find(|(_, v)| layer_of(v, block).is_some()).map(|(id, _)| id.clone())
+    }
+
+    /// Forget blocks that are gone from every session: stop their streams
+    /// and free their emulators and scrollback.
+    fn prune(&mut self) {
+        let now: HashSet<String> = self.views.values().flat_map(Self::terminal_blocks).collect();
+        for gone in self.known.difference(&now) {
+            self.streams.remove(gone);
+            self.retries.remove(gone);
+            self.owned.remove(gone);
+            self.sizes.remove(gone);
+            if self.blocks.remove(gone).is_some() {
+                self.dirty.blocks = true;
+            }
+            if std::env::var_os("LITTLE_ARMS_DEBUG").is_some() {
+                eprintln!("little-arms: released {gone}");
+            }
+            terminal_ffi::release(gone);
+        }
+        self.known = now;
     }
 
     async fn refresh_view(&mut self, session: &str) {
@@ -377,6 +484,7 @@ impl State {
                 self.views.insert(session.to_string(), view);
             }
         }
+        self.prune();
         if session == self.current {
             self.show_current().await;
         } else {
@@ -423,7 +531,7 @@ impl State {
     async fn show_current(&mut self) {
         let current = self.current.clone();
         for block in Self::terminal_blocks(self.view()) {
-            if !self.streams.contains(&block) {
+            if !self.streams.contains_key(&block) {
                 self.open_stream(current.clone(), block);
             }
         }
@@ -436,39 +544,54 @@ impl State {
     }
 
     fn open_stream(&mut self, session: String, block: String) {
-        self.streams.insert(block.clone());
+        let id = self.next_stream;
+        self.next_stream += 1;
         let control = self.control.clone();
         let endpoint = self.endpoint.clone();
+        let inbox = self.inbox.clone();
+        let connection = self.connection;
+        let key = block.clone();
+        let task = tokio::spawn(async move {
+            let started = Instant::now();
+            let opened = run_stream(&control, &endpoint, &session, &block).await;
+            // One that ran a while was fine; retry it straight away.
+            let healthy = opened && started.elapsed() >= Duration::from_secs(5);
+            let _ = inbox.send(HostInput::StreamEnded { block, connection, stream: id, healthy });
+        })
+        .abort_handle();
+        self.streams.insert(key, Stream { id, task });
+    }
+
+    /// A stream stopped. While its pane is still around, try again, backing
+    /// off when it keeps failing.
+    fn stream_ended(&mut self, block: String, connection: u64, stream: u64, healthy: bool) {
+        if connection != self.connection || self.streams.get(&block).is_none_or(|s| s.id != stream) {
+            return;
+        }
+        self.streams.remove(&block);
+        if !self.known.contains(&block) {
+            return;
+        }
+        let failures = if healthy { 0 } else { self.retries.get(&block).copied().unwrap_or(0) + 1 };
+        self.retries.insert(block.clone(), failures);
+        let delay = (Duration::from_millis(250) * 2u32.pow(failures.min(6))).min(Duration::from_secs(15));
+        let inbox = self.inbox.clone();
         tokio::spawn(async move {
-            let reply = control
-                .call(
-                    "data.connect",
-                    json!({"session_id": session, "block_id": block, "data_ref_id": "terminal",
-                           "subprotocol": "rex.data.terminal.v1"}),
-                )
-                .await;
-            let ticket = match reply {
-                Ok(r) => r["ticket"].as_str().unwrap_or_default().to_string(),
-                Err(e) => {
-                    eprintln!("little-arms: data.connect {block}: {e}");
-                    return;
-                }
-            };
-            match rex_client::open_terminal_stream(&endpoint, &ticket).await {
-                Ok(mut stream) => {
-                    let debug = std::env::var_os("LITTLE_ARMS_DEBUG").is_some();
-                    terminal_ffi::begin(&block, stream.nonce);
-                    while let Some(chunk) = stream.chunks.recv().await {
-                        if debug {
-                            eprintln!("little-arms: stream {block} +{} bytes", chunk.len());
-                        }
-                        terminal_ffi::feed(&block, &chunk);
-                    }
-                    terminal_ffi::ended(&block);
-                }
-                Err(e) => eprintln!("little-arms: stream {block}: {e}"),
-            }
+            tokio::time::sleep(delay).await;
+            let _ = inbox.send(HostInput::RetryStream { block, connection });
         });
+    }
+
+    /// Reopen a stream whose pane is on screen. One in another session
+    /// opens when that session is shown again.
+    fn retry_stream(&mut self, block: String, connection: u64) {
+        if connection != self.connection || self.streams.contains_key(&block) {
+            return;
+        }
+        if Self::terminal_blocks(self.view()).contains(&block) {
+            let session = self.current.clone();
+            self.open_stream(session, block);
+        }
     }
 
     async fn switch_to(&mut self, session: &str) -> rex_client::Result<()> {
@@ -495,6 +618,7 @@ impl State {
                     .unwrap_or_default()
                     .to_string();
                 self.views.remove(&id);
+                self.prune();
                 self.refresh_order().await;
                 if id == self.current {
                     match self.order.first().map(|(id, _)| id.clone()) {
@@ -580,10 +704,13 @@ impl State {
     }
 
     async fn handle_command(&mut self, cmd: Command) -> rex_client::Result<()> {
-        let s = self.current.clone();
+        // Input goes to the session that holds the block, which is the shown
+        // one unless the block just moved.
+        let session_of = |st: &State, block: &str| st.session_of(block).unwrap_or_else(|| st.current.clone());
         match cmd {
             Command::Action(name, args) => self.action(&name, args).await?,
             Command::FocusBlock(block) => {
+                let s = session_of(self, &block);
                 self.control.send("session.focus_block", json!({"session_id": s, "block_id": block}));
             }
             Command::FocusWindow(session, window) => {
@@ -599,33 +726,40 @@ impl State {
                 }
             }
             Command::Key(block, key) => {
+                let s = session_of(self, &block);
                 self.control.send("client.key", json!({"session_id": s, "block_id": block, "key": key}));
             }
             Command::Write(block, text) => {
                 // Committed input-method text goes down the same ordered path as
                 // keys, so it can't overtake (or be overtaken by) typing.
+                let s = session_of(self, &block);
                 let key = json!({"key": "unidentified", "mods": "", "consumed_mods": "", "text": text,
                                  "unshifted_codepoint": 0, "composing": false, "action": "press"});
                 self.control.send("client.key", json!({"session_id": s, "block_id": block, "key": key}));
             }
             Command::Paste(block, text) => {
+                let s = session_of(self, &block);
                 self.control.send(
                     "block.event",
                     json!({"session_id": s, "block_id": block, "event": {"type": "paste", "payload": {"text": text}}}),
                 );
             }
             Command::BlockEvent(block, kind, payload) => {
+                let s = session_of(self, &block);
                 self.control.send(
                     "block.event",
                     json!({"session_id": s, "block_id": block, "event": {"type": kind, "payload": payload}}),
                 );
             }
             Command::Resize(block, cols, rows, cw, ch) => {
-                if self.sizes.get(&block) == Some(&(cols, rows, cw, ch)) {
+                // A block we no longer own (after a reconnect) still needs
+                // claiming, and its colors, even at the same size.
+                if self.sizes.get(&block) == Some(&(cols, rows, cw, ch)) && self.owned.contains_key(&block) {
                     return Ok(());
                 }
                 self.sizes.insert(block.clone(), (cols, rows, cw, ch));
                 self.own(&block).await;
+                let s = session_of(self, &block);
                 self.control.send(
                     "com.superlogical.terminal.resize",
                     json!({"session_id": s, "block_id": block,
@@ -641,10 +775,12 @@ impl State {
             | Command::RetryHost(..) => {}
             Command::Theme(theme) => {
                 self.theme = Some(theme.clone());
-                for block in self.owned.clone() {
+                // Each block belongs to its own session; naming another one
+                // gets "block not found" and leaves the old colors.
+                for (block, session) in &self.owned {
                     self.control.send(
                         "com.superlogical.terminal.set_theme",
-                        json!({"session_id": s, "block_id": block, "args": theme}),
+                        json!({"session_id": session, "block_id": block, "args": theme}),
                     );
                 }
             }
@@ -654,21 +790,22 @@ impl State {
 
     /// Claim a block so it takes its size and colors from us.
     async fn own(&mut self, block: &str) {
-        if self.owned.contains(block) {
+        if self.owned.contains_key(block) {
             return;
         }
+        let session = self.session_of(block).unwrap_or_else(|| self.current.clone());
         let claimed = self
             .control
-            .call("session.own_block", json!({"session_id": self.current, "block_ids": [block], "mode": "take"}))
+            .call("session.own_block", json!({"session_id": session, "block_ids": [block], "mode": "take"}))
             .await;
         if claimed.is_ok() {
-            self.owned.insert(block.to_string());
             if let Some(theme) = &self.theme {
                 self.control.send(
                     "com.superlogical.terminal.set_theme",
-                    json!({"session_id": self.current, "block_id": block, "args": theme}),
+                    json!({"session_id": session, "block_id": block, "args": theme}),
                 );
             }
+            self.owned.insert(block.to_string(), session);
         }
     }
 
@@ -709,11 +846,17 @@ impl State {
                 // Float a tiled pane, or put a floating one back into the layout.
                 let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
                 match focused.as_deref().and_then(|b| layer_of(&view, b)) {
-                    Some((window, layer)) if layer["kind"] != "tiled" => {
-                        if let Some(anchor) = tiled_anchor(&window) {
-                            c.send("session.move_block", json!({"session_id": s, "block_id": focused,
-                                   "anchor_block_id": anchor, "direction": "horizontal", "side": "after"}));
-                        }
+                    Some((window, layer)) if layer["kind"] != "tiled" => match tiled_anchor(&window) {
+                        Some(anchor) => c.send("session.move_block", json!({"session_id": s, "block_id": focused,
+                               "anchor_block_id": anchor, "direction": "horizontal", "side": "after"})),
+                        // Rex can only dock beside another block (move_block
+                        // needs an anchor), so an empty layout stays empty.
+                        None => eprintln!("little-arms: pane.float: the tab has no tiled pane to dock beside"),
+                    },
+                    // Floating the only tiled pane would strand it: nothing
+                    // could put it back.
+                    Some((_, layer)) if layer["blocks"].as_array().map_or(0, Vec::len) <= 1 => {
+                        eprintln!("little-arms: pane.float: not floating the tab's only tiled pane");
                     }
                     _ => c.send(
                         "session.float_block",

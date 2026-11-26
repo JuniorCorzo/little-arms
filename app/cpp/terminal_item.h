@@ -82,6 +82,9 @@ signals:
     void interceptedKey(const QString &text, int key, int modifiers);
     // A wheel event for `block.event` while a program is tracking the mouse.
     void wheelInput(const QString &payloadJson);
+    // A mouse press, release or motion for `block.event` (type "mouse")
+    // while a program is tracking the mouse. Shift bypasses it.
+    void mouseInput(const QString &payloadJson);
     // A right click, for the pane's context menu (item coordinates).
     void contextMenuRequested(qreal x, qreal y);
 
@@ -97,6 +100,9 @@ protected:
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     void wheelEvent(QWheelEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void hoverMoveEvent(QHoverEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
 
@@ -104,6 +110,11 @@ private:
     void updateMetrics();
     void updateGrid();
     void releaseCore();
+    // The mouse tracking mode a program turned on: 0 (none), 9 (X10),
+    // 1000 (normal), 1002 (button motion) or 1003 (any motion).
+    int mouseMode() const;
+    void sendMouse(const char *action, Qt::MouseButton button, Qt::MouseButtons held, QPointF pos,
+                   Qt::KeyboardModifiers mods);
 
     QString m_blockId;
     std::shared_ptr<TerminalCore> m_core;
@@ -127,4 +138,7 @@ private:
     QPointF m_cursorPos;
     QString m_preedit;
     qreal m_wheelAccum = 0;
+    // Buttons whose press went to the program, so their release does too.
+    Qt::MouseButtons m_reportedButtons;
+    QPoint m_lastMouseCell{-1, -1};
 };

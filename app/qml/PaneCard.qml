@@ -194,6 +194,7 @@ Item {
         onKeyInput: json => Workspace.sendKey(card.blockId, json)
         onTextInput: text => Workspace.writeText(card.blockId, text)
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
+        onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
         onActiveFocusChanged: if (activeFocus && !card.focused) Workspace.focusBlock(card.blockId)
         onGridChanged: resizeTimer.restart()

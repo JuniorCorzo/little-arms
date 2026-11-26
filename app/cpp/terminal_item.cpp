@@ -11,10 +11,15 @@
 #include <QSGRectangleNode>
 #include <QSGTextNode>
 #include <QTextLayout>
+#include <QHoverEvent>
+#include <QMouseEvent>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+
+using namespace Qt::StringLiterals;
 
 namespace {
 
@@ -194,6 +199,8 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     setFlag(ItemAcceptsInputMethod);
     setFlag(ItemIsFocusScope, false);
     setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
+    // Any-event mouse tracking (mode 1003) wants motion with no button held.
+    setAcceptHoverEvents(true);
     m_font.setFamily(QStringLiteral("monospace"));
     m_font.setPixelSize(14);
     m_font.setKerning(false);
@@ -382,11 +389,20 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     }
 
     bool haveTerminal = false;
+    bool haveStreamBg = false;
+    QColor streamBg;
     if (m_core) {
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
             ghostty_render_state_update(m_renderState, m_core->terminal);
             haveTerminal = true;
+            // The default background, ignoring a program's OSC 11 override.
+            GhosttyColorRgb rgb;
+            if (ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT, &rgb)
+                == GHOSTTY_SUCCESS) {
+                streamBg = toQColor(rgb);
+                haveStreamBg = true;
+            }
         }
     }
     if (!haveTerminal) {
@@ -401,7 +417,14 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
     QColor defaultBg = toQColor(colors.background);
-    if (m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb())
+    // Draw the card's color in place of the theme's background while the
+    // program leaves the background alone. Compare against the default the
+    // stream itself carries, which is the theme it was rendered with: right
+    // after a theme change the stream can still hold the old one, and
+    // `themeBackground` already names the new one.
+    const bool streamDefault = haveStreamBg && defaultBg.rgb() == streamBg.rgb();
+    const bool themeDefault = m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb();
+    if (streamDefault || themeDefault)
         defaultBg = m_background;
     const QColor defaultFg = toQColor(colors.foreground);
     root->background->setColor(defaultBg);
@@ -804,12 +827,106 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
     event->accept();
 }
 
+int TerminalItem::mouseMode() const
+{
+    if (!m_core)
+        return 0;
+    std::lock_guard lock(m_core->mutex);
+    if (!m_core->terminal)
+        return 0;
+    for (const GhosttyMode mode : {GHOSTTY_MODE_ANY_MOUSE, GHOSTTY_MODE_BUTTON_MOUSE, GHOSTTY_MODE_NORMAL_MOUSE,
+                                   GHOSTTY_MODE_X10_MOUSE}) {
+        GhosttyTerminalModeConfig query{mode, false};
+        if (ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_MODE, &query) == GHOSTTY_SUCCESS
+            && query.value)
+            return ghostty_mode_value(mode);
+    }
+    return 0;
+}
+
+static const char *mouseButtonName(Qt::MouseButton button)
+{
+    switch (button) {
+    case Qt::LeftButton: return "left";
+    case Qt::RightButton: return "right";
+    case Qt::MiddleButton: return "middle";
+    default: return "unknown";
+    }
+}
+
+// Rex's mouse payload: the cell, the pixel (device pixels, like the cell
+// size we send with resize), the button, and the buttons still held after
+// this event. Rex encodes it for the program in whatever format it asked for.
+void TerminalItem::sendMouse(const char *action, Qt::MouseButton button, Qt::MouseButtons held, QPointF pos,
+                             Qt::KeyboardModifiers mods)
+{
+    const int col = std::clamp(int(pos.x() / m_cellWidth), 0, qMax(0, m_columns - 1));
+    const int row = std::clamp(int(pos.y() / m_cellHeight), 0, qMax(0, m_rows - 1));
+    m_lastMouseCell = QPoint(col, row);
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+
+    QJsonObject buttons;
+    for (const Qt::MouseButton b : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton}) {
+        if (held & b)
+            buttons[QString::fromLatin1(mouseButtonName(b))] = true;
+    }
+    QJsonObject payload;
+    payload[u"action"] = QString::fromLatin1(action);
+    payload[u"button"] = QString::fromLatin1(mouseButtonName(button));
+    payload[u"buttons"] = buttons.isEmpty() ? QJsonValue() : QJsonValue(buttons);
+    payload[u"x"] = col;
+    payload[u"y"] = row;
+    payload[u"pixel"] = QJsonObject{{u"x"_s, int(std::max(0.0, pos.x()) * dpr)}, {u"y"_s, int(std::max(0.0, pos.y()) * dpr)}};
+    payload[u"mods"] = modsString(mods);
+    emit mouseInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
+}
+
 void TerminalItem::mousePressEvent(QMouseEvent *event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
+    // Like other terminals, Shift keeps the mouse for us (and the menu)
+    // even while a program is tracking it.
+    if (!(event->modifiers() & Qt::ShiftModifier) && mouseMode() != 0) {
+        m_reportedButtons |= event->button();
+        sendMouse("press", event->button(), event->buttons(), event->position(), event->modifiers());
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::RightButton)
         emit contextMenuRequested(event->position().x(), event->position().y());
     event->accept();
+}
+
+void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (m_reportedButtons & event->button()) {
+        m_reportedButtons &= ~event->button();
+        sendMouse("release", event->button(), event->buttons(), event->position(), event->modifiers());
+    }
+    event->accept();
+}
+
+void TerminalItem::mouseMoveEvent(QMouseEvent *event)
+{
+    // A drag: button-event (1002) and any-event (1003) tracking report it,
+    // once per cell.
+    if (m_reportedButtons && !(event->modifiers() & Qt::ShiftModifier) && mouseMode() >= 1002) {
+        const QPoint cell(int(event->position().x() / m_cellWidth), int(event->position().y() / m_cellHeight));
+        if (cell != m_lastMouseCell)
+            sendMouse("motion", Qt::NoButton, event->buttons(), event->position(), event->modifiers());
+    }
+    event->accept();
+}
+
+void TerminalItem::hoverMoveEvent(QHoverEvent *event)
+{
+    // Motion with nothing held goes only to any-event (1003) tracking.
+    if (!(event->modifiers() & Qt::ShiftModifier) && mouseMode() == 1003) {
+        const QPoint cell(int(event->position().x() / m_cellWidth), int(event->position().y() / m_cellHeight));
+        if (cell != m_lastMouseCell)
+            sendMouse("motion", Qt::NoButton, Qt::NoButton, event->position(), event->modifiers());
+    }
+    QQuickItem::hoverMoveEvent(event);
 }
 
 void TerminalItem::focusInEvent(QFocusEvent *event)

@@ -59,6 +59,12 @@ std::shared_ptr<TerminalCore> TerminalCore::get(const QString &blockId)
     return core;
 }
 
+std::shared_ptr<TerminalCore> TerminalCore::find(const QString &blockId)
+{
+    std::lock_guard lock(g_registryMutex);
+    return g_registry.value(blockId);
+}
+
 void TerminalCore::drop(const QString &blockId)
 {
     std::lock_guard lock(g_registryMutex);
@@ -308,10 +314,17 @@ void la_terminal_begin(rust::Str blockId, uint64_t nonce)
 
 void la_terminal_feed(rust::Str blockId, rust::Slice<const uint8_t> bytes)
 {
-    TerminalCore::get(toQString(blockId))->feed(bytes.data(), bytes.size());
+    if (auto core = TerminalCore::find(toQString(blockId)))
+        core->feed(bytes.data(), bytes.size());
 }
 
 void la_terminal_ended(rust::Str blockId)
 {
-    TerminalCore::get(toQString(blockId))->ended();
+    if (auto core = TerminalCore::find(toQString(blockId)))
+        core->ended();
+}
+
+void la_terminal_release(rust::Str blockId)
+{
+    TerminalCore::drop(toQString(blockId));
 }
