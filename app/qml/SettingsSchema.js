@@ -110,10 +110,10 @@ var rows = [
       title: "Group activity", desc: "List program activity by priority or by session.",
       choices: [{ id: "priority", title: "By Priority" }, { id: "session", title: "By Session" }],
       paletteTitle: "Activity Grouping" },
-    { key: "showsProgramActivityNotifications", page: "notifications", section: "Program Activity", control: "switch",
+    { key: "showsProgramActivityNotifications", page: "notifications", needsNotifySend: true, section: "Program Activity", control: "switch",
       title: "Show system notifications", desc: "Send a desktop notification when a program reports a status while Little Arms is in the background. Clicking it opens the program's tab.",
       action: "client.setting.notifications.activity.system_notifications", paletteTitle: "Show System Notifications" },
-    { key: "allowsTerminalNotifications", page: "notifications", section: "System Notifications", control: "switch",
+    { key: "allowsTerminalNotifications", page: "notifications", needsNotifySend: true, section: "System Notifications", control: "switch",
       title: "Terminal notifications", desc: "Let programs send desktop notifications with OSC 9 or OSC 777.",
       action: "client.setting.notifications.macos.terminal_notifications", paletteTitle: "Terminal Notifications" },
 

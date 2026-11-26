@@ -8,7 +8,9 @@ Item {
     id: row
     property var spec: null
     property string title: spec ? spec.title : ""
-    property string desc: spec ? (spec.desc || "") : ""
+    // Notification switches can't do anything without notify-send.
+    readonly property bool unavailable: !!spec && !!spec.needsNotifySend && !Notifier.available
+    property string desc: spec ? (spec.desc || "") + (unavailable ? " Needs notify-send from libnotify, which isn't installed." : "") : ""
     property bool lit: false
     default property alias trailing: slot.data
     signal linkActivated(string page)
@@ -75,6 +77,8 @@ Item {
 
         Loader {
             active: !!row.spec && !!row.spec.control
+            enabled: !row.unavailable
+            opacity: row.unavailable ? 0.45 : 1
             sourceComponent: {
                 switch (row.spec ? row.spec.control : "") {
                 case "switch": return switchControl;

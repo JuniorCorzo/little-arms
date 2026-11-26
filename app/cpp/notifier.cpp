@@ -4,6 +4,7 @@
 #include <QMetaObject>
 #include <QProcess>
 #include <QQmlEngine>
+#include <QStandardPaths>
 
 #include <atomic>
 
@@ -34,24 +35,77 @@ Notifier *Notifier::create(QQmlEngine *, QJSEngine *)
     return n;
 }
 
+bool Notifier::available() const
+{
+    static const bool found = !QStandardPaths::findExecutable(QStringLiteral("notify-send")).isEmpty();
+    return found;
+}
+
 void Notifier::send(const QString &title, const QString &body, const QString &sessionId, const QString &windowId)
 {
+    constexpr int kMaxWaiting = 6;
+    const QString key = sessionId + QLatin1Char('/') + windowId;
+
+    // Replace this tab's notification instead of stacking another, and stop
+    // waiting on the old one.
+    QString replaceId;
+    if (auto it = m_pending.find(key); it != m_pending.end()) {
+        replaceId = it->id;
+        if (auto *old = qobject_cast<QProcess *>(it->proc)) {
+            old->disconnect(this);
+            old->kill();
+            old->deleteLater();
+        }
+        m_pending.erase(it);
+        m_order.removeAll(key);
+    }
+    while (m_order.size() >= kMaxWaiting) {
+        const QString oldest = m_order.takeFirst();
+        if (auto *old = qobject_cast<QProcess *>(m_pending.take(oldest).proc)) {
+            old->disconnect(this);
+            old->kill();
+            old->deleteLater();
+        }
+    }
+
     // --wait keeps notify-send running until the notification is clicked or
-    // dismissed, and it prints the chosen action. Arguments go straight to
-    // the process (no shell), after `--` so a title can't read as a flag.
+    // dismissed; --print-id puts its id first, then the chosen action.
+    // Arguments go straight to the process (no shell), after `--` so a title
+    // can't read as a flag.
     auto *proc = new QProcess(this);
+    QStringList args{QStringLiteral("--app-name=Little Arms"), QStringLiteral("--icon=little-arms"),
+                     QStringLiteral("--action=default=Open"), QStringLiteral("--print-id"), QStringLiteral("--wait")};
+    if (!replaceId.isEmpty())
+        args << QStringLiteral("--replace-id=") + replaceId;
+    args << QStringLiteral("--") << (title.isEmpty() ? QStringLiteral("Little Arms") : title) << body;
     proc->setProgram(QStringLiteral("notify-send"));
-    proc->setArguments({QStringLiteral("--app-name=Little Arms"), QStringLiteral("--icon=little-arms"),
-                        QStringLiteral("--action=default=Open"), QStringLiteral("--wait"), QStringLiteral("--"),
-                        title.isEmpty() ? QStringLiteral("Little Arms") : title, body});
-    connect(proc, &QProcess::finished, this, [this, proc, sessionId, windowId](int, QProcess::ExitStatus) {
-        if (proc->readAllStandardOutput().trimmed() == "default")
-            emit activated(sessionId, windowId);
-        proc->deleteLater();
+    proc->setArguments(args);
+    m_pending.insert(key, {proc, QString()});
+    m_order.append(key);
+
+    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc, key] {
+        // The id arrives first, while the notification is still up.
+        auto it = m_pending.find(key);
+        if (it == m_pending.end() || it->proc != proc || !it->id.isEmpty() || !proc->canReadLine())
+            return;
+        it->id = QString::fromUtf8(proc->readLine()).trimmed();
     });
-    connect(proc, &QProcess::errorOccurred, proc, [proc](QProcess::ProcessError e) {
+    auto finish = [this, proc, key] {
+        if (auto it = m_pending.find(key); it != m_pending.end() && it->proc == proc) {
+            m_pending.erase(it);
+            m_order.removeAll(key);
+        }
+        proc->deleteLater();
+    };
+    connect(proc, &QProcess::finished, this, [this, proc, sessionId, windowId, finish](int, QProcess::ExitStatus) {
+        const QList<QByteArray> lines = proc->readAllStandardOutput().split('\n');
+        if (lines.contains("default"))
+            emit activated(sessionId, windowId);
+        finish();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart)
-            proc->deleteLater();
+            finish();
     });
     proc->start();
 }

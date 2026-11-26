@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QHash>
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QtQml/qqmlregistration.h>
@@ -13,17 +15,23 @@ class QJSEngine;
 //
 // Terminals hand OSC 9 / OSC 777 notifications here from the network
 // thread; they reach QML as `terminalNotified` on the GUI thread.
+//
+// A tab has at most one notification up: a new one replaces it on screen.
+// Only a few wait for a click at once; past that the oldest stops waiting.
 class Notifier : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
+    // notify-send is installed (libnotify). Without it nothing can be sent.
+    Q_PROPERTY(bool available READ available CONSTANT)
 
 public:
     explicit Notifier(QObject *parent = nullptr);
     static Notifier *instance();
     static Notifier *create(QQmlEngine *, QJSEngine *);
 
+    bool available() const;
     Q_INVOKABLE void send(const QString &title, const QString &body, const QString &sessionId,
                           const QString &windowId);
 
@@ -33,4 +41,12 @@ public:
 signals:
     void activated(const QString &sessionId, const QString &windowId);
     void terminalNotified(const QString &blockId, const QString &title, const QString &body);
+
+private:
+    struct Pending {
+        QObject *proc = nullptr;
+        QString id; // the notification id notify-send printed, for replacing it
+    };
+    QHash<QString, Pending> m_pending; // by tab
+    QList<QString> m_order;            // tabs, oldest first
 };
