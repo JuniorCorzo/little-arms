@@ -38,9 +38,12 @@ Window {
     readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.opened
     // The full-window overlays also take the pointer off the panes.
     readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open
+    // When an overlay closes, the keyboard goes to the topmost one still
+    // open, else back to the focused pane.
     function refocus() {
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();
+        else if (commandPalette.open) commandPalette.refocus();
         else if (!root.modalOpen) panes.focusActive();
     }
     property bool leaderActive: false

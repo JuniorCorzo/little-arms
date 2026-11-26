@@ -67,6 +67,7 @@ Item {
         query.forceActiveFocus();
     }
     function hide() { open = false; closed(); }
+    function refocus() { if (open) query.forceActiveFocus(); }
     function toggle() { open ? hide() : show("", ""); }
 
     function push(row) {
