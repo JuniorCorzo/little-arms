@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{Endpoint, Error, Result};
@@ -42,7 +43,36 @@ pub struct Event {
     pub payload: Value,
 }
 
-type Pending = Arc<Mutex<HashMap<String, (String, oneshot::Sender<Result<(u64, Value)>>)>>>;
+/// How long a call waits for its response before giving up.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often we ping the server, and how long a silent connection lives.
+const PING_INTERVAL: Duration = Duration::from_secs(15);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+
+type Reply = oneshot::Sender<Result<(u64, Value)>>;
+type ReplyRx = oneshot::Receiver<Result<(u64, Value)>>;
+
+/// Calls waiting for a response. Once `closed` is set nothing new goes in,
+/// so a call can't wait on a connection that has already died.
+#[derive(Default)]
+struct PendingCalls {
+    calls: HashMap<String, (String, Reply)>,
+    closed: bool,
+}
+
+type Pending = Arc<Mutex<PendingCalls>>;
+
+/// Mark the connection dead and fail every call still waiting on it.
+fn close_pending(pending: &Pending) {
+    let drained: Vec<_> = {
+        let mut p = pending.lock().unwrap();
+        p.closed = true;
+        p.calls.drain().collect()
+    };
+    for (_, (_, reply)) in drained {
+        let _ = reply.send(Err(Error::Closed));
+    }
+}
 
 /// A `rex.control.v1` connection. Cheap to clone; every clone shares the
 /// one WebSocket.
@@ -51,6 +81,7 @@ pub struct Control {
     out: mpsc::UnboundedSender<Message>,
     pending: Pending,
     next_id: Arc<AtomicU64>,
+    timeout: Duration,
 }
 
 impl Control {
@@ -103,29 +134,56 @@ impl Control {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let pending: Pending = Arc::default();
 
-        // Writer: everything outbound goes through one task so sends never interleave.
+        // The reader and writer stop together: when either ends, `stop`
+        // tells the other, and every pending call fails at once.
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let stop_tx = Arc::new(stop_tx);
+
+        // Writer: everything outbound goes through one task so sends never
+        // interleave. It also pings, so a server that goes quiet is noticed.
+        let writer_stop = stop_tx.clone();
+        let mut writer_stopped = stop_rx.clone();
         tokio::spawn(async move {
-            while let Some(msg) = out_rx.recv().await {
+            let mut ping = tokio::time::interval(PING_INTERVAL);
+            ping.tick().await;
+            loop {
+                let msg = tokio::select! {
+                    msg = out_rx.recv() => match msg {
+                        Some(msg) => msg,
+                        None => break,
+                    },
+                    _ = ping.tick() => Message::Ping(Vec::new().into()),
+                    _ = writer_stopped.changed() => break,
+                };
                 if sink.send(msg).await.is_err() {
                     break;
                 }
             }
+            let _ = sink.close().await;
+            let _ = writer_stop.send(true);
         });
 
         // Reader: route responses to their callers and events to the channel.
         let reader_pending = pending.clone();
+        let mut reader_stopped = stop_rx;
         tokio::spawn(async move {
-            while let Some(msg) = source.next().await {
-                let text = match msg {
-                    Ok(Message::Text(text)) => text,
-                    Ok(Message::Close(_)) | Err(_) => break,
-                    Ok(_) => continue,
+            loop {
+                let next = tokio::select! {
+                    next = tokio::time::timeout(IDLE_TIMEOUT, source.next()) => next,
+                    _ = reader_stopped.changed() => break,
+                };
+                let text = match next {
+                    Ok(Some(Ok(Message::Text(text)))) => text,
+                    // Nothing at all, not even a pong, for IDLE_TIMEOUT.
+                    Err(_) => break,
+                    Ok(None | Some(Ok(Message::Close(_))) | Some(Err(_))) => break,
+                    Ok(Some(Ok(_))) => continue,
                 };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                 match v["type"].as_str() {
                     Some("response") => {
                         let id = v["id"].as_str().unwrap_or_default().to_string();
-                        let entry = reader_pending.lock().unwrap().remove(&id);
+                        let entry = reader_pending.lock().unwrap().calls.remove(&id);
                         if let Some((method, reply)) = entry {
                             let seq = v["seq"].as_u64().unwrap_or(0);
                             let result = if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
@@ -155,13 +213,14 @@ impl Control {
                     _ => {} // Newer servers may add message types; skip them.
                 }
             }
-            // Fail everything still waiting so callers don't hang.
-            for (_, (_, reply)) in reader_pending.lock().unwrap().drain() {
-                let _ = reply.send(Err(Error::Closed));
-            }
+            // Fail everything still waiting so callers don't hang, and stop
+            // the writer so later calls fail right away.
+            close_pending(&reader_pending);
+            let _ = stop_tx.send(true);
         });
 
-        let control = Control { out: out_tx, pending, next_id: Arc::new(AtomicU64::new(1)) };
+        let control =
+            Control { out: out_tx, pending, next_id: Arc::new(AtomicU64::new(1)), timeout: CALL_TIMEOUT };
         Ok((control, welcome, event_rx))
     }
 
@@ -171,27 +230,57 @@ impl Control {
     }
 
     /// Call a method and also return the response's `seq`, for merging the
-    /// result with events (apply only events with a higher seq).
+    /// result with events (apply only events with a higher seq). Gives up
+    /// after the call timeout, so a server that stops answering can't hold
+    /// the caller forever.
     pub async fn call_with_seq(&self, method: &str, payload: Value) -> Result<(u64, Value)> {
-        self.enqueue(method, payload)?.await.map_err(|_| Error::Closed)?
+        let (id, rx) = self.enqueue(method, payload)?;
+        self.wait(method, id, rx).await
+    }
+
+    async fn wait(&self, method: &str, id: String, rx: ReplyRx) -> Result<(u64, Value)> {
+        match tokio::time::timeout(self.timeout, rx).await {
+            Ok(reply) => reply.map_err(|_| Error::Closed)?,
+            Err(_) => {
+                self.pending.lock().unwrap().calls.remove(&id);
+                Err(Error::Timeout(method.to_string()))
+            }
+        }
+    }
+
+    /// The same connection with a different call timeout.
+    pub fn with_timeout(mut self, timeout: Duration) -> Control {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Whether the connection has gone away.
+    pub fn is_closed(&self) -> bool {
+        self.pending.lock().unwrap().closed || self.out.is_closed()
     }
 
     /// Queue a request on the socket right now, in call order, and return
     /// where its response will arrive. Ordered methods (keys, focus, layout)
     /// rely on this: the server runs them in the order they arrive.
-    fn enqueue(&self, method: &str, payload: Value) -> Result<oneshot::Receiver<Result<(u64, Value)>>> {
+    fn enqueue(&self, method: &str, payload: Value) -> Result<(String, ReplyRx)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id.clone(), (method.to_string(), tx));
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.closed {
+                return Err(Error::Closed);
+            }
+            pending.calls.insert(id.clone(), (method.to_string(), tx));
+        }
         let mut request = json!({"type": "request", "id": id, "method": method});
         if !payload.is_null() {
             request["payload"] = payload;
         }
         if self.out.send(Message::text(request.to_string())).is_err() {
-            self.pending.lock().unwrap().remove(&id);
+            self.pending.lock().unwrap().calls.remove(&id);
             return Err(Error::Closed);
         }
-        Ok(rx)
+        Ok((id, rx))
     }
 
     /// Send a request without waiting for the answer (keys, focus moves).
@@ -199,14 +288,80 @@ impl Control {
     pub fn send(&self, method: &str, payload: Value) {
         let method = method.to_string();
         match self.enqueue(&method, payload) {
-            Ok(rx) => {
+            Ok((id, rx)) => {
+                let this = self.clone();
                 tokio::spawn(async move {
-                    if let Ok(Err(e)) = rx.await {
+                    if let Err(e) = this.wait(&method, id, rx).await {
                         eprintln!("little-arms: {e}");
                     }
                 });
             }
             Err(e) => eprintln!("little-arms: {method}: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::UnixListener;
+
+    /// A server that says welcome, then answers nothing. Dropping the
+    /// sender it returns hangs up.
+    #[allow(clippy::result_large_err)] // tungstenite's handshake callback type
+    async fn mute_server(path: &Path) -> oneshot::Sender<()> {
+        let listener = UnixListener::bind(path).unwrap();
+        let (hang_up, hung_up) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+            let echo = |_: &Request, mut resp: Response| {
+                resp.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                Ok(resp)
+            };
+            let mut ws = tokio_tungstenite::accept_hdr_async(stream, echo).await.unwrap();
+            let _hello = ws.next().await;
+            let welcome = json!({"type": "welcome", "protocol": "rex.control.v1", "api_revision": API_REVISION});
+            ws.send(Message::text(welcome.to_string())).await.unwrap();
+            let mut hung_up = hung_up;
+            loop {
+                tokio::select! {
+                    _ = &mut hung_up => break,
+                    msg = ws.next() => if msg.is_none() { break },
+                }
+            }
+        });
+        hang_up
+    }
+
+    fn info() -> ClientInfo {
+        ClientInfo { kind: "app".into(), platform: "linux".into(), name: "test".into(), version: "0".into(), label: None }
+    }
+
+    #[tokio::test]
+    async fn calls_time_out_and_fail_when_the_connection_dies() {
+        let dir = std::env::temp_dir().join(format!("rex-client-control-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sock");
+        let hang_up = mute_server(&path).await;
+        let (control, _welcome, _events) = Control::connect_unix(&path, info()).await.unwrap();
+        let control = control.with_timeout(Duration::from_millis(200));
+
+        // No answer: the call gives up and forgets its request.
+        let err = control.call("session.list", json!({})).await.unwrap_err();
+        assert!(matches!(err, Error::Timeout(_)), "{err}");
+        assert!(control.pending.lock().unwrap().calls.is_empty());
+
+        // A call waiting when the server hangs up fails right away.
+        let slow = control.clone().with_timeout(Duration::from_secs(30));
+        let waiting = tokio::spawn(async move { slow.call("session.list", json!({})).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(hang_up);
+        let err = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap().unwrap_err();
+        assert!(matches!(err, Error::Closed), "{err}");
+        assert!(control.is_closed());
+        assert!(matches!(control.call("server.status", json!({})).await, Err(Error::Closed)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
