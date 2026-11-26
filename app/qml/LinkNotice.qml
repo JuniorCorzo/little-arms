@@ -27,14 +27,19 @@ Rectangle {
 
     // The widest it may be; Main sizes it to the pane area it centers on.
     property real maxWidth: 400
-    width: row.implicitWidth + 28
+    // Too narrow for the Copy Link label: an icon does instead.
+    readonly property bool compact: maxWidth < 240
+    width: Math.max(0, Math.min(row.implicitWidth + 28, maxWidth))
+    clip: true
     height: 34
     radius: Style.capsule(34)
     color: Style.t.container
     border.width: 1
     border.color: Style.t.popoverBorder
     opacity: shown ? 1 : 0
-    visible: opacity > 0.01
+    // A pane too narrow for even the buttons skips the notice; the link
+    // still opened.
+    visible: opacity > 0.01 && maxWidth >= 110
     Behavior on opacity { NumberAnimation { duration: Style.ms(160) } }
 
     Timer {
@@ -77,13 +82,21 @@ Rectangle {
             id: copy
             visible: notice.link !== ""
             anchors.verticalCenter: parent.verticalCenter
-            width: copyLabel.implicitWidth + 16
+            width: notice.compact ? 22 : copyLabel.implicitWidth + 16
             height: 22
             radius: Style.capsule(22)
             color: copyMouse.pressed ? Qt.alpha(Style.t.text, 0.16)
                  : copyMouse.containsMouse ? Qt.alpha(Style.t.text, 0.1) : Qt.alpha(Style.t.text, 0.06)
+            Icon {
+                visible: notice.compact
+                anchors.centerIn: parent
+                name: copiedTimer.running ? "check" : "copy"
+                size: 12
+                color: Style.t.text
+            }
             Text {
                 id: copyLabel
+                visible: !notice.compact
                 anchors.centerIn: parent
                 text: copiedTimer.running ? "Copied" : "Copy Link"
                 textFormat: Text.PlainText

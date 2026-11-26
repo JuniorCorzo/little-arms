@@ -19,6 +19,18 @@ use tokio::sync::{oneshot, watch};
 /// ssh that can take a while.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The URL's scheme, lowercased, when it starts with one: letters, digits,
+/// `+-.` after a first letter, then `://` (or `mailto:`). `localhost:3000`
+/// has none.
+pub(super) fn scheme_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    let scheme = scheme.to_ascii_lowercase();
+    (valid && (rest.starts_with("//") || scheme == "mailto")).then_some(scheme)
+}
+
 /// The parts of a URL that forwarding needs.
 #[derive(Debug, PartialEq)]
 pub(super) struct Link {
@@ -407,6 +419,17 @@ while :; do sleep 0.05; done
             assert!(forwards.open("ssh://box", None, url, &link).await.is_err());
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_schemes_only_at_the_start() {
+        assert_eq!(scheme_of("HTTPS://x").as_deref(), Some("https"));
+        assert_eq!(scheme_of("mailto:me@x").as_deref(), Some("mailto"));
+        for bare in ["localhost:54321?next=https://example.com", "localhost.:5173/app", "127.0.0.1:80", "x", "1http://y"] {
+            assert_eq!(scheme_of(bare), None, "{bare}");
+        }
+        let bare = format!("http://{}", "localhost.:5173/app");
+        assert!(Link::parse(&bare).unwrap().is_local_web());
     }
 
     #[test]

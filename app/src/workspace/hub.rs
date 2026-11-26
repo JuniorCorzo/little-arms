@@ -643,10 +643,11 @@ impl HostTask {
         let reply = move |to: String, original: String, forwarded: bool, error: String| {
             let _ = hub.send(HostMsg::Link { key, url: to, original, forwarded, error });
         };
-        // A bare localhost:3000 is a web address.
-        let url = if url.contains("://") || url.starts_with("mailto:") { url } else { format!("http://{url}") };
+        // A bare localhost:3000 is a web address. Only a scheme at the very
+        // start counts, so localhost:3000?next=https://x is still bare.
+        let url = if super::forward::scheme_of(&url).is_some() { url } else { format!("http://{url}") };
         let link = Link::parse(&url);
-        let scheme = url.split_once(':').map(|(s, _)| s.to_ascii_lowercase()).unwrap_or_default();
+        let scheme = super::forward::scheme_of(&url).unwrap_or_default();
         if !matches!(scheme.as_str(), "http" | "https" | "file" | "mailto" | "ftp") {
             reply(String::new(), url, false, format!("Little Arms doesn't open {scheme} links"));
             return;
