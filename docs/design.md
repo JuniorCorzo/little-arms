@@ -44,8 +44,9 @@ One row, about 36px tall:
 - Each pane is a rounded card with a few pixels of inset from its neighbours and from the window edge.
 - **Pane header:** program glyph and title on the left ("zsh ~/Dev/drucial-dots"). On the right are line icons for split right, split down, float, zoom and close. Settings control whether the header is always shown, shown on hover, or hidden.
 - **Focused pane:** no outline by default. The focused pane has the solid cursor and the others a hollow one. An accent border is a setting ("Highlight Focused Pane").
-- **Inactive panes:** not faded by default.
-- **Floating panes:** a card above the layout with a soft shadow. Minimized ones sit in a small capsule taskbar in a corner.
+- **Inactive panes:** their surface fades into the window by default, so only the focused pane is a lighter card. Measured on Rex for Mac: an unfocused pane is `#0a0d12` like the chrome, with a barely visible edge and a dimmer header title. Fading the content too is a setting.
+- **Floating panes:** a card above the layout with a soft shadow drawn behind the card, never over the terminal. Drag the header to move one, any edge to resize it. Minimized ones wait as capsules in a corner of the tab (Settings > Interface > Floating Windows).
+- **Moving panes:** drag a pane's header onto another pane. Near an edge it splits there; in the middle the two swap. Dropping it on a tab in the sidebar or tab strip moves it into that tab.
 - **Zoomed pane:** a small floating control in the pane's top-right with an un-zoom button and close.
 
 ## Command palette
@@ -106,5 +107,6 @@ Outside Omarchy, Little Arms falls back to its own built-in themes and a default
 ## Icons
 
 - Line icons at about 1.5px stroke: [Lucide](https://lucide.dev) (ISC license).
-- Program icons for common tools (Claude Code, Codex, nvim, node...) are drawn by us or taken from each project's own permissively licensed marks.
-- Pick icons by process name from `terminal.process_changed`.
+- Program glyphs are Rex for Mac's own 173 glyphs, imported by `scripts/import-rex-glyphs.py` (see `app/resources/glyphs/README.md`). Tabs show them on small beveled tiles; Claude Code and Codex get their brand tiles, shells get the terminal glyph in the theme's green. Pane headers show the bare glyph.
+- A tab running several programs stacks their tiles, focused pane in front and the others peeking out above it.
+- Glyphs are picked by process name, with Rex's aliases (nvim is neovim, cargo is rust) and Claude Code spotted by its title.
