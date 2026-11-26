@@ -37,7 +37,10 @@ Item {
     function takeFocus() { term.forceActiveFocus(); }
     function act(name) { Workspace.runAction(name, JSON.stringify({ block_id: card.blockId })); }
 
-    HoverHandler { id: hover }
+    HoverHandler {
+        id: hover
+        onHoveredChanged: if (hovered && Prefs.focusFollowsMouse && !card.focused) Workspace.focusBlock(card.blockId)
+    }
 
     Rectangle {
         id: body
@@ -152,7 +155,7 @@ Item {
         cursorColor: Style.t.brightForeground
         active: card.focused
         interceptKeys: card.leaderActive
-        opacity: card.fadeContent ? 0.6 : 1
+        opacity: card.fadeContent ? 1 - Math.max(0, Math.min(0.9, Prefs.inactivePaneFadeStrength)) : 1
         Behavior on opacity { NumberAnimation { duration: Style.ms(140) } }
 
         onKeyInput: json => Workspace.sendKey(card.blockId, json)

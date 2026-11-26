@@ -18,17 +18,27 @@ Settings {
     // JSON list of session ids collapsed in the sidebar.
     property string collapsedSessions: "[]"
 
-    // Panes. Fade: "off", "surface", "content" or "both".
-    property string fadeInactivePanes: "surface"
-    // "always", "hover" or "hidden".
-    property string paneHeaderVisibility: "always"
-    // Where minimized floating panes wait: "bottom-right", "bottom-left", "top-right", "top-left".
-    property string floatingTaskbarCorner: "bottom-right"
-
-    // Activity (the eye).
-    property bool sidebarShowsActivity: false
-    // "priority" or "session".
-    property string activityGrouping: "priority"
-    property bool showsIdleProgramsInActivity: false
+    // Settings window. Names follow Rex for Mac's keys; SettingsSchema.js
+    // says where each one shows and what it does.
+    property string clientLabel: ""                   // rex.client.label; empty for none
+    property string animationStyle: "snappy"          // snappy, natural, off
+    property string paneHeaderVisibility: "always"    // always, hover, hidden
+    property string fadeInactivePanes: "surface"      // off, surface, content, both
+    property real inactivePaneFadeStrength: 0.35      // how far an unfocused pane fades, 0..1
+    property bool usesInactivePaneStylesInInactiveWindows: true
+    property bool focusFollowsMouse: false
+    property string floatingTaskbarCorner: "bottom-right" // top-left, top-right, bottom-left, bottom-right
+    property string themeSource: "omarchy"            // omarchy, rex
+    property bool showsKeySequenceHints: true
+    property bool prefersGeneratedTitles: true
     property bool showsProgramStatusInTabs: true
+    property bool showsIdleProgramsInActivity: false
+    property string activityGrouping: "priority"      // priority, session
+    property bool showsProgramActivityNotifications: true
+    property bool allowsTerminalNotifications: true
+    property bool developerModeEnabled: false
+    property bool agentsNameSessions: false           // rex.agents.names-sessions
+
+    // Activity (the eye): the sidebar shows it in place of the tabs.
+    property bool sidebarShowsActivity: false
 }

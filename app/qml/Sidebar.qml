@@ -131,6 +131,7 @@ Item {
                     { title: "Add Remote Host…", icon: "globe", enabled: false },
                     { separator: true },
                     { title: "Toolbar Layout…", icon: "panel-left", run: () => sidebar.paletteRequested("toolbar-layout", "") },
+                    { title: "Settings…", icon: "settings", shortcut: "Ctrl+,", run: () => sidebar.paletteRequested("settings", "") },
                 ];
                 sidebarMenu.openAt(list, mouse.x, mouse.y);
             }

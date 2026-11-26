@@ -1,3 +1,4 @@
+mod integrations;
 mod platform;
 mod terminal_ffi;
 mod theme;
@@ -17,8 +18,9 @@ fn main() {
     }
 
     let mut app = QGuiApplication::new();
-    if let Some(app) = app.as_mut() {
-        app.set_application_name(&QString::from("little-arms"));
+    if let Some(mut app) = app.as_mut() {
+        app.as_mut().set_application_name(&QString::from("little-arms"));
+        app.as_mut().set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     }
 
     platform::set_desktop_file_name("little-arms");

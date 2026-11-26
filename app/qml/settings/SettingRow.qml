@@ -1,0 +1,185 @@
+import QtQuick
+import LittleArms
+
+// One settings row: title and description on the left, a control on the
+// right. Give it a schema row (`spec`) and it builds and wires the control
+// to Prefs; or set title/desc and put your own control inside it.
+Item {
+    id: row
+    property var spec: null
+    property string title: spec ? spec.title : ""
+    property string desc: spec ? (spec.desc || "") : ""
+    property bool lit: false
+    default property alias trailing: slot.data
+    signal linkActivated(string page)
+
+    readonly property var value: spec && spec.key ? Prefs[spec.key] : undefined
+    function set(v) { if (spec && spec.key) Prefs[spec.key] = v; }
+
+    width: parent ? parent.width : 400
+    implicitHeight: Math.max(46, texts.implicitHeight + 20)
+
+    Rectangle {
+        visible: !row.Positioner.isFirstItem
+        x: 14
+        width: parent.width - 14
+        height: 1
+        color: Style.t.divider
+        opacity: 0.45
+    }
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 3
+        radius: Style.r(7)
+        color: Qt.alpha(Style.t.accent, 0.12)
+        visible: row.lit
+    }
+
+    Column {
+        id: texts
+        anchors.left: parent.left
+        anchors.leftMargin: 14
+        anchors.right: slot.left
+        anchors.rightMargin: 18
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 2
+        Text {
+            width: parent.width
+            text: row.title
+            color: Style.t.text
+            font.family: Style.uiFont
+            font.pixelSize: 13
+            wrapMode: Text.Wrap
+            renderType: Text.NativeRendering
+        }
+        Text {
+            visible: !!row.desc
+            width: parent.width
+            text: row.desc
+            color: Style.t.textTertiary
+            font.family: Style.uiFont
+            font.pixelSize: 11
+            lineHeight: 1.1
+            wrapMode: Text.Wrap
+            renderType: Text.NativeRendering
+        }
+    }
+
+    Item {
+        id: slot
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.max(childrenRect.width, 1)
+        height: childrenRect.height
+
+        Loader {
+            active: !!row.spec && !!row.spec.control
+            sourceComponent: {
+                switch (row.spec ? row.spec.control : "") {
+                case "switch": return switchControl;
+                case "segmented": return segmentedControl;
+                case "menu": return menuControl;
+                case "slider": return sliderControl;
+                case "stepper": return stepperControl;
+                case "link": return linkControl;
+                case "text": return textControl;
+                }
+                return null;
+            }
+        }
+    }
+
+    Component {
+        id: switchControl
+        SettingSwitch { checked: !!row.value; onToggled: c => row.set(c) }
+    }
+    Component {
+        id: segmentedControl
+        SettingSegmented { choices: row.spec.choices; value: row.value; onPicked: id => row.set(id) }
+    }
+    Component {
+        id: menuControl
+        SettingMenu { choices: row.spec.choices; value: row.value; onPicked: id => row.set(id) }
+    }
+    Component {
+        id: sliderControl
+        SettingSlider {
+            from: row.spec.min
+            to: row.spec.max
+            stepSize: row.spec.step || 0
+            unit: row.spec.unit || ""
+            value: row.value
+            onMoved: v => row.set(v)
+        }
+    }
+    Component {
+        id: stepperControl
+        // The font size: the base size from the theme plus Prefs.fontDelta.
+        Row {
+            spacing: 6
+            SettingButton {
+                text: "Reset"
+                visible: row.value !== 0
+                onClicked: row.set(0)
+            }
+            SettingButton { text: "−"; implicitWidth: 30; enabled: row.value > row.spec.min; onClicked: row.set(row.value - 1) }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 46
+                horizontalAlignment: Text.AlignHCenter
+                text: (Style.t.monoSize + row.value) + " px"
+                color: Style.t.text
+                font.family: Style.uiFont
+                font.pixelSize: 12
+                renderType: Text.NativeRendering
+            }
+            SettingButton { text: "+"; implicitWidth: 30; enabled: row.value < row.spec.max; onClicked: row.set(row.value + 1) }
+        }
+    }
+    Component {
+        id: textControl
+        Rectangle {
+            width: 190
+            height: 26
+            radius: Style.r(7)
+            color: Style.t.field
+            border.width: 1
+            border.color: input.activeFocus ? Qt.alpha(Style.t.accent, 0.8) : Style.t.popoverBorder
+            TextInput {
+                id: input
+                anchors.fill: parent
+                anchors.leftMargin: 9
+                anchors.rightMargin: 9
+                verticalAlignment: TextInput.AlignVCenter
+                text: row.value || ""
+                color: Style.t.text
+                selectionColor: Style.t.accent
+                selectedTextColor: Style.t.onAccent
+                font.family: Style.uiFont
+                font.pixelSize: 12
+                clip: true
+                maximumLength: row.spec.maxLength || 256
+                onEditingFinished: if (text !== row.value) row.set(text)
+                Text {
+                    visible: !input.text && !input.activeFocus
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: row.spec.placeholder || ""
+                    color: Style.t.textTertiary
+                    font: input.font
+                }
+            }
+        }
+    }
+    Component {
+        id: linkControl
+        Icon { name: "chevron-right"; size: 15; color: Style.t.textTertiary }
+    }
+
+    MouseArea {
+        visible: !!row.spec && row.spec.control === "link"
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        onClicked: row.linkActivated(row.spec.page)
+    }
+}

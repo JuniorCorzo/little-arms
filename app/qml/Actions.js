@@ -1,5 +1,6 @@
 .pragma library
 .import "Programs.js" as Programs
+.import "SettingsSchema.js" as Schema
 
 // Client actions, named like Rex for Mac's so init.lua, `rex do` and agents
 // carry over. Keys are our Linux defaults, derived from Rex's (Ctrl+Shift
@@ -47,33 +48,28 @@ var list = [
     { name: "client.sidebar.activity.by_session", title: "Show Activity by Session", category: "View", keys: "" },
     { name: "client.sidebar.activity.by_priority", title: "Show Activity by Priority", category: "View", keys: "" },
     { name: "client.tab_style.toggle", title: "Switch Tab Layout", category: "View", keys: "Ctrl+Shift+S" },
-    { name: "client.setting.toolbar_layout", title: "Toolbar Layout", category: "Settings", keys: "", page: "toolbar-layout", setting: "toolbarLayout" },
-    { name: "client.setting.corner_style", title: "Corner Style", category: "Settings", keys: "", page: "corner-style", setting: "cornerStyle" },
-    { name: "client.setting.highlight_pane", title: "Highlight Focused Pane", category: "Settings", keys: "", setting: "highlightFocusedPane" },
+    { name: "client.settings", title: "Settings…", category: "Settings", keys: "Ctrl+," },
     { name: "client.font.increase", title: "Increase Font Size", category: "View", keys: "Ctrl+=" },
     { name: "client.font.decrease", title: "Decrease Font Size", category: "View", keys: "Ctrl+-" },
     { name: "client.font.reset", title: "Reset Font Size", category: "View", keys: "Ctrl+0" },
     { name: "client.theme.reload", title: "Reload Theme", category: "View", keys: "" },
 ];
 
-// Choices for the setting pages.
-var pages = {
-    "toolbar-layout": { title: "Toolbar Layout", setting: "toolbarLayout", choices: [
-        { id: "above", title: "Above" }, { id: "left", title: "Left" },
-        { id: "right", title: "Right" }, { id: "below", title: "Below" } ] },
-    "corner-style": { title: "Corner Style", setting: "cornerStyle", choices: [
-        { id: "rex", title: "Rex" }, { id: "hyprland", title: "Match Hyprland" } ] },
-};
+// Choices for the setting pages: one per choice setting in SettingsSchema.js
+// ("setting:<key>"), plus the older names menus still open.
+var pages = {};
+(function () {
+    for (var i = 0; i < Schema.rows.length; i++) {
+        var r = Schema.rows[i];
+        if (r.key && r.choices)
+            pages["setting:" + r.key] = { title: r.paletteTitle || r.title, setting: r.key, choices: r.choices };
+    }
+    pages["toolbar-layout"] = pages["setting:toolbarLayout"];
+    pages["corner-style"] = pages["setting:cornerStyle"];
+})();
 
 function settingLabel(key, value) {
-    if (key === "highlightFocusedPane")
-        return value ? "On" : "Off";
-    for (var p in pages) {
-        if (pages[p].setting !== key) continue;
-        for (var i = 0; i < pages[p].choices.length; i++)
-            if (pages[p].choices[i].id === value) return pages[p].choices[i].title;
-    }
-    return "";
+    return Schema.label(key, value);
 }
 
 // Subsequence match, preferring a contiguous hit and word starts.
@@ -182,7 +178,12 @@ function shortPath(path) {
 
 // Titles shells set on their own ("ryan@host:~/src", "zsh") say less than
 // Rex's generated "program directory" title, so those give way to it.
+// Settings > Terminal > Titles: when off, a title the shell set wins too.
+var preferGenerated = true;
+
 function isGenericTitle(title, program) {
+    if (!preferGenerated)
+        return false;
     return /^[\w.-]+@[\w.-]+[:\s]/.test(title) || title === program || /^-?(zsh|bash|fish|sh|nu)$/.test(title);
 }
 
@@ -209,3 +210,16 @@ function windowLabel(window) {
 function tabTitle(window, blocks) {
     return windowLabel(window) || displayTitle(blocks[window.focused_block_id]) || "shell";
 }
+
+// Every setting with a Rex palette id becomes a palette command: switches
+// flip, choices open a page, and the rest open Settings at their page.
+(function () {
+    for (var i = 0; i < Schema.rows.length; i++) {
+        var r = Schema.rows[i];
+        if (!r.action) continue;
+        var entry = { name: r.action, title: r.paletteTitle || r.title, category: "Settings", keys: "" };
+        if (r.control === "switch" || r.choices) entry.setting = r.key;
+        if (r.choices) entry.page = "setting:" + r.key;
+        list.push(entry);
+    }
+})();
