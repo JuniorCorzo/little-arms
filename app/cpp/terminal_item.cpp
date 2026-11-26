@@ -389,11 +389,20 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     }
 
     bool haveTerminal = false;
+    bool haveStreamBg = false;
+    QColor streamBg;
     if (m_core) {
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
             ghostty_render_state_update(m_renderState, m_core->terminal);
             haveTerminal = true;
+            // The default background, ignoring a program's OSC 11 override.
+            GhosttyColorRgb rgb;
+            if (ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT, &rgb)
+                == GHOSTTY_SUCCESS) {
+                streamBg = toQColor(rgb);
+                haveStreamBg = true;
+            }
         }
     }
     if (!haveTerminal) {
@@ -408,7 +417,14 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
     QColor defaultBg = toQColor(colors.background);
-    if (m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb())
+    // Draw the card's color in place of the theme's background while the
+    // program leaves the background alone. Compare against the default the
+    // stream itself carries, which is the theme it was rendered with: right
+    // after a theme change the stream can still hold the old one, and
+    // `themeBackground` already names the new one.
+    const bool streamDefault = haveStreamBg && defaultBg.rgb() == streamBg.rgb();
+    const bool themeDefault = m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb();
+    if (streamDefault || themeDefault)
         defaultBg = m_background;
     const QColor defaultFg = toQColor(colors.foreground);
     root->background->setColor(defaultBg);
