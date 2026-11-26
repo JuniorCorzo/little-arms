@@ -26,6 +26,37 @@ use crate::terminal_ffi;
 
 pub(super) const LOCAL: &str = "local";
 
+/// Every live control connection, so quitting can hang them all up at once
+/// instead of waiting behind a host's queued work.
+static LIVE: std::sync::Mutex<Vec<Control>> = std::sync::Mutex::new(Vec::new());
+/// Set while quitting, so no host starts a new connection.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn track(control: &Control) {
+    let mut live = LIVE.lock().unwrap();
+    live.retain(|c| !c.is_hung_up());
+    live.push(control.clone());
+}
+
+fn quitting() -> bool {
+    QUITTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Close every control connection from any thread, and wait (up to
+/// `deadline`) for each writer to send its close frame. A server then drops
+/// this client at once instead of listing it as "connection lost".
+pub(super) fn hang_up_all(deadline: Duration) {
+    QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let live = std::mem::take(&mut *LIVE.lock().unwrap());
+    for control in &live {
+        control.close();
+    }
+    let until = std::time::Instant::now() + deadline;
+    while std::time::Instant::now() < until && live.iter().any(|c| !c.is_hung_up()) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// The client label from Settings, shared with every host task so each
 /// hello (reconnects included) carries it.
 type Label = Arc<Mutex<Option<String>>>;
@@ -288,6 +319,9 @@ impl HostTask {
                 self.parked = false;
                 delay = Duration::from_millis(400);
             }
+            if quitting() {
+                return;
+            }
             // Keep taking commands while connecting, so a slow host still
             // follows show/hide and theme changes.
             let connecting = connect(self.local, &endpoints, client_info(&self.label));
@@ -305,6 +339,11 @@ impl HostTask {
 
             match result {
                 Ok((control, endpoint, mut events, boot, status)) => {
+                    track(&control);
+                    if quitting() {
+                        control.close();
+                        return;
+                    }
                     delay = Duration::from_millis(400);
                     self.decided = None;
                     match self.state.as_mut() {

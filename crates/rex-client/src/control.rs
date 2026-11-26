@@ -275,6 +275,12 @@ impl Control {
         let _ = self.stop.send(true);
     }
 
+    /// Whether the writer has finished, including its attempt to send the
+    /// close frame after `close()`.
+    pub fn is_hung_up(&self) -> bool {
+        self.out.is_closed()
+    }
+
     /// Whether the connection has gone away.
     pub fn is_closed(&self) -> bool {
         self.pending.lock().unwrap().closed || self.out.is_closed()

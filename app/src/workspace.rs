@@ -261,11 +261,10 @@ static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
 pub fn shutdown(timeout: Duration) {
     let Some(runtime) = RUNTIME.lock().unwrap().take() else { return };
     // Hang up properly first, so each server drops this client at once
-    // rather than listing it as "connection lost". The close frames need a
-    // moment on the network thread.
-    if runtime.commands.send(Command::Quit).is_ok() {
-        std::thread::sleep(Duration::from_millis(150));
-    }
+    // rather than listing it as "connection lost". This doesn't go through
+    // the host tasks, which may be waiting on a slow call.
+    let _ = runtime.commands.send(Command::Quit);
+    hub::hang_up_all(Duration::from_millis(600));
     let _ = runtime.stop.send(());
     if runtime.done.recv_timeout(timeout).is_err() {
         eprintln!("little-arms: network thread didn't stop in {timeout:?}");
