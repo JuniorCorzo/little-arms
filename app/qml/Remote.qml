@@ -94,7 +94,10 @@ QtObject {
         delete host.updated_at;
         delete host.source;
         host.label = label;
-        host.endpoints = [address];
+        // The sheet edits the first address; the host's other addresses
+        // (fallbacks it was saved with elsewhere) stay as they were.
+        const rest = (host.endpoints || []).slice(1).filter(e => e !== address);
+        host.endpoints = [address].concat(rest);
         if (hostId) host.host_id = hostId;
         if (!host.added_from) host.added_from = "Little Arms on " + (localHost ? localHost.label : "Linux");
         request("local", "hosts.put", { host: host }, cb);
