@@ -10,7 +10,7 @@ Early. The scaffold builds and opens a window; the real client is being built on
 
 ## Building
 
-You need Rust, Qt 6.8+ (`qt6-base`, `qt6-declarative`, `qt6-wayland`, `qt6-svg`, `qt6-shadertools`) and `libghostty-vt`, which ships with the `ghostty` package on Arch.
+You need Rust, Qt 6.9+ (`qt6-base`, `qt6-declarative`, `qt6-wayland`, `qt6-svg`, `qt6-shadertools`) and `libghostty-vt`, which ships with the `ghostty` package on Arch.
 
 ```sh
 cargo run -p little-arms

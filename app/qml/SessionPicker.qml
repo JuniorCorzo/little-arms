@@ -23,10 +23,14 @@ C.Popup {
     }
     readonly property int rowCount: shown.length + 2
 
+    // Below its button, or above it when the toolbar sits at the bottom;
+    // `margins` keeps it inside the window either way.
+    margins: 8
     function openUnder(anchor) {
         parent = anchor;
         x = 0;
-        y = anchor.height + 6;
+        const below = anchor.mapToItem(null, 0, 0).y < (anchor.Window.height || 800) / 2;
+        y = below ? anchor.height + 6 : -implicitHeight - 6;
         field.text = "";
         current = Math.max(0, sessions.findIndex(s => s.session_id === currentSessionId));
         open();

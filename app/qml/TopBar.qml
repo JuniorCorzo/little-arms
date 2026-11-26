@@ -212,6 +212,48 @@ Item {
                 }
             }
         }
+
+        // A mouse wheel scrolls the strip sideways too.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.NoButton
+            enabled: stripView.interactive
+            onWheel: wheel => {
+                const d = wheel.angleDelta.x !== 0 ? wheel.angleDelta.x : wheel.angleDelta.y;
+                stripView.contentX = Math.max(0, Math.min(stripView.contentWidth - stripView.width,
+                                                          stripView.contentX - d));
+            }
+        }
+
+        // When tabs overflow, a chevron at each hidden end scrolls the strip
+        // over a couple of tabs, over a fade so it reads as more to come.
+        component StripEdge: Rectangle {
+            id: edge
+            property bool leading: false
+            readonly property bool shown: stripView.interactive
+                && (leading ? stripView.contentX > 1 : stripView.contentX < stripView.contentWidth - stripView.width - 1)
+            visible: shown
+            width: 34
+            height: parent.height
+            radius: Style.capsule(height)
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: edge.leading ? Style.t.container : Qt.alpha(Style.t.container, 0) }
+                GradientStop { position: 0.45; color: Style.t.container }
+                GradientStop { position: 1; color: edge.leading ? Qt.alpha(Style.t.container, 0) : Style.t.container }
+            }
+            IconButton {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: edge.leading ? -3 : 3
+                implicitWidth: 22; implicitHeight: 22; iconSize: 14
+                icon: "chevron-right"
+                rotation: edge.leading ? 180 : 0
+                onClicked: stripView.contentX = Math.max(0, Math.min(stripView.contentWidth - stripView.width,
+                    stripView.contentX + (edge.leading ? -2 : 2) * strip.tabWidth))
+            }
+        }
+        StripEdge { leading: true; anchors.left: parent.left }
+        StripEdge { anchors.right: parent.right }
     }
 
     Row {

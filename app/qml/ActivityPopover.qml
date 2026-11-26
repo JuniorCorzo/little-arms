@@ -15,10 +15,14 @@ C.Popup {
     focus: true
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
 
+    // Below its button, or above it when the toolbar sits at the bottom;
+    // `margins` keeps it inside the window either way.
+    margins: 8
     function openUnder(anchor) {
         parent = anchor;
         x = Math.min(0, anchor.width - width);
-        y = anchor.height + 6;
+        const below = anchor.mapToItem(null, 0, 0).y < (anchor.Window.height || 800) / 2;
+        y = below ? anchor.height + 6 : -implicitHeight - 6;
         open();
     }
 
