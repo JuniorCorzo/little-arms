@@ -362,8 +362,11 @@ Item {
                         spacing: 1
                         Text {
                             width: parent.width
-                            text: row.selected ? Actions.escapeHtml(row.kind === "create" ? row.html : row.title) : row.html
-                            textFormat: row.selected && row.kind !== "create" ? Text.PlainText : Text.StyledText
+                            // Selected rows drop the match highlighting, so they're
+                            // plain text: no escaping, or "&" shows as "&amp;".
+                            text: !row.selected ? row.html
+                                : row.kind === "create" ? "Create “" + row.title + "”" : row.title
+                            textFormat: row.selected ? Text.PlainText : Text.StyledText
                             elide: Text.ElideRight
                             color: row.fg
                             font.family: Style.uiFont
