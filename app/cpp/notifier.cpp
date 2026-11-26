@@ -5,6 +5,7 @@
 #include <QProcess>
 #include <QQmlEngine>
 #include <QStandardPaths>
+#include <QTimer>
 
 #include <mutex>
 
@@ -26,9 +27,17 @@ Notifier::Notifier(QObject *parent) : QObject(parent)
 
 Notifier::~Notifier()
 {
-    std::lock_guard lock(g_mutex);
-    if (g_notifier == this)
-        g_notifier = nullptr;
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_notifier == this)
+            g_notifier = nullptr;
+    }
+    // Stop waiting on notifications still up; they stay on screen.
+    for (QProcess *proc : findChildren<QProcess *>()) {
+        proc->disconnect(this);
+        proc->kill();
+        proc->waitForFinished(100);
+    }
 }
 
 Notifier *Notifier::instance()
@@ -64,7 +73,21 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
     // nothing to replace yet, so the newest waits for it.
     QString replaceId;
     if (auto it = m_pending.find(key); it != m_pending.end() && it->id.isEmpty()) {
+        const bool first = !it->next;
         it->next = Next{title, body, sessionId, windowId};
+        // A notify-send that never prints its id mustn't hold the tab's
+        // notifications forever: after a few seconds, show the newest anyway.
+        if (first) {
+            QTimer::singleShot(3000, this, [this, key, proc = it->proc] {
+                auto it = m_pending.find(key);
+                if (it == m_pending.end() || it->proc != proc || !it->id.isEmpty() || !it->next)
+                    return;
+                const Next next = *it->next;
+                m_pending.erase(it); // it keeps running for its own click
+                m_order.removeAll(key);
+                send(next.title, next.body, next.sessionId, next.windowId);
+            });
+        }
         return;
     }
     if (auto it = m_pending.find(key); it != m_pending.end()) {

@@ -390,8 +390,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
     bool haveTerminal = false;
     bool haveStreamBg = false;
-    bool hasBg = true, hasFg = true;
-    QColor streamBg;
+    bool hasBg = true, hasFg = true, reverse = false;
+    QColor streamBg, effectiveBg, effectiveFg;
     if (m_core) {
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
@@ -409,8 +409,15 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             // OSC 10/11), draw it in the card's colors, not libghostty's black.
             hasBg = ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND, &rgb)
                 == GHOSTTY_SUCCESS;
+            if (hasBg)
+                effectiveBg = toQColor(rgb);
             hasFg = ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND, &rgb)
                 == GHOSTTY_SUCCESS;
+            if (hasFg)
+                effectiveFg = toQColor(rgb);
+            GhosttyTerminalModeConfig query{GHOSTTY_MODE_REVERSE_COLORS, false};
+            reverse = ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_MODE, &query) == GHOSTTY_SUCCESS
+                && query.value;
         }
     }
     if (!haveTerminal) {
@@ -432,9 +439,20 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     // `themeBackground` already names the new one.
     const bool streamDefault = haveStreamBg && defaultBg.rgb() == streamBg.rgb();
     const bool themeDefault = m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb();
-    if (streamDefault || themeDefault || !hasBg)
+    if (streamDefault || themeDefault)
         defaultBg = m_background;
-    const QColor defaultFg = hasFg ? toQColor(colors.foreground) : m_foreground;
+    QColor defaultFg = toQColor(colors.foreground);
+    if (!hasBg || !hasFg) {
+        // The render state falls back to white on black for whichever color
+        // is missing, so build the pair from what the terminal has and the
+        // card's colors for the rest, then honor reverse video.
+        QColor bg = hasBg && !(haveStreamBg && effectiveBg.rgb() == streamBg.rgb()) ? effectiveBg : m_background;
+        QColor fg = hasFg ? effectiveFg : m_foreground;
+        if (reverse)
+            std::swap(bg, fg);
+        defaultBg = bg;
+        defaultFg = fg;
+    }
     root->background->setColor(defaultBg);
 
     GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
