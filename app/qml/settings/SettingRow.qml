@@ -25,7 +25,11 @@ Item {
     // description (and any problem) keeps the row's full width.
     // The control's own width decides it, never the laid-out slot, which
     // moves with this and would loop.
-    readonly property real controlWidth: control.item ? Math.max(control.item.implicitWidth, control.item.width) : 0
+    // Controls that narrow report the width they want (naturalWidth), which
+    // doesn't change as they narrow.
+    readonly property real controlWidth: !control.item ? 0
+        : control.item.naturalWidth !== undefined ? control.item.naturalWidth
+        : Math.max(control.item.implicitWidth, control.item.width)
     readonly property bool stacked: controlWidth > 0 && width - controlWidth - 50 < 220
     implicitHeight: stacked ? texts.implicitHeight + slot.height + 28 : Math.max(46, texts.implicitHeight + 20)
 
@@ -170,7 +174,10 @@ Item {
     Component {
         id: textControl
         Rectangle {
-            width: 190
+            // Narrows to a stacked row's width.
+            property real maxWidth: 0
+            readonly property real naturalWidth: 190
+            width: maxWidth > 0 ? Math.min(190, maxWidth) : 190
             height: 26
             radius: Style.r(7)
             color: Style.t.field

@@ -20,9 +20,9 @@ function rank(state) {
     return i < 0 ? order.length - 1 : i;
 }
 
-// The most pressing record across some blocks, or null. Among records of
-// the same state, an unread one (isUnread, optional) beats a newer read one,
-// so a tab's row leads to the pane that still needs looking at.
+// The most pressing record across some blocks, or null. An unread record
+// (isUnread, optional) comes first, so a tab's row leads to the pane that
+// still needs looking at, then state, then recency.
 function topRecord(blockIds, blocks, isUnread) {
     var best = null;
     var unread = function (b, id, r) { return isUnread ? !!isUnread(b, id, r) : false; };
@@ -34,13 +34,15 @@ function topRecord(blockIds, blocks, isUnread) {
             if (!r || !r.state)
                 continue;
             var u = unread(blockIds[i], id, r);
-            var better = !best || rank(r.state) < rank(best.record.state);
-            if (!better && rank(r.state) === rank(best.record.state)) {
-                if (u !== best.unread)
-                    better = u;
-                else
-                    better = (r.updated_at || "") > (best.record.updated_at || "");
-            }
+            // Unread first, whatever its state, then the most pressing state,
+            // then the newest.
+            var better = !best;
+            if (!better && u !== best.unread)
+                better = u;
+            else if (!better && rank(r.state) !== rank(best.record.state))
+                better = rank(r.state) < rank(best.record.state);
+            else if (!better)
+                better = (r.updated_at || "") > (best.record.updated_at || "");
             if (better)
                 best = { record: r, blockId: blockIds[i], unread: u };
         }

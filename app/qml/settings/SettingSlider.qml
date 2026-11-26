@@ -11,6 +11,10 @@ Row {
     property real value: 0
     property string unit: ""
     signal moved(real value)
+    // 0: the usual 150px track. Otherwise the whole control fits this width
+    // (a stacked row in a narrow Settings card).
+    property real maxWidth: 0
+    readonly property real naturalWidth: 48 + spacing + 150
 
     spacing: 10
 
@@ -38,7 +42,7 @@ Row {
 
     Item {
         id: track
-        width: 150
+        width: control.maxWidth > 0 ? Math.max(60, Math.min(150, control.maxWidth - 48 - control.spacing)) : 150
         height: 20
         anchors.verticalCenter: parent.verticalCenter
         readonly property real fraction: (control.value - control.from) / Math.max(1e-9, control.to - control.from)
