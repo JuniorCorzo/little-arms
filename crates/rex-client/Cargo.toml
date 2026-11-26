@@ -4,6 +4,7 @@ description = "Client for the Rex control and data protocols"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
 base64 = "0.23.1"

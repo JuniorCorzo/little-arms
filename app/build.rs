@@ -43,6 +43,16 @@ const SINGLETONS: &[&str] = &["qml/Style.qml", "qml/Prefs.qml", "qml/Remote.qml"
 const JS: &[&str] = &["qml/Actions.js", "qml/Icons.js", "qml/Programs.js", "qml/Glyphs.js", "qml/Activity.js", "qml/SettingsSchema.js"];
 
 fn main() {
+    // libghostty-vt from the system by default. LIBGHOSTTY_VT_DIR points at
+    // a prefix with include/ghostty/vt.h and lib/libghostty-vt.so instead,
+    // for a system whose ghostty package doesn't ship it.
+    println!("cargo::rerun-if-env-changed=LIBGHOSTTY_VT_DIR");
+    let vt_dir = std::env::var_os("LIBGHOSTTY_VT_DIR").map(std::path::PathBuf::from);
+    if let Some(dir) = &vt_dir {
+        let lib = dir.join("lib");
+        println!("cargo::rustc-link-search=native={}", lib.display());
+        println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib.display());
+    }
     println!("cargo::rustc-link-lib=ghostty-vt");
     for f in QML.iter().chain(SINGLETONS).chain(JS) {
         println!("cargo::rerun-if-changed={f}");
@@ -57,7 +67,7 @@ fn main() {
     let module = QmlModule::new("LittleArms")
         .qml_files(QML.iter().copied())
         .qml_files(SINGLETONS.iter().map(|f| QmlFile::from(*f).singleton(true)));
-    CxxQtBuilder::new_qml_module(module)
+    let builder = CxxQtBuilder::new_qml_module(module)
         .qt_module("Quick")
         .qrc_resources(JS.iter().copied())
         .qrc_resources(glyphs.iter().map(String::as_str))
@@ -65,6 +75,10 @@ fn main() {
         .cpp_files(["cpp/notifier.cpp", "cpp/platform.cpp", "cpp/terminal_core.cpp", "cpp/terminal_item.cpp"])
         .cpp_file(CppFile::from("cpp/notifier.h").moc_arguments(MocArguments::default().uri("LittleArms")))
         .cpp_file(CppFile::from("cpp/terminal_item.h").moc_arguments(MocArguments::default().uri("LittleArms")))
-        .include_dir("cpp")
-        .build();
+        .include_dir("cpp");
+    let builder = match &vt_dir {
+        Some(dir) => builder.include_dir(dir.join("include")),
+        None => builder,
+    };
+    builder.build();
 }
