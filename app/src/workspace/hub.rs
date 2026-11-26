@@ -46,8 +46,9 @@ struct Slot {
     record: Value,
     label: String,
     endpoints: Vec<String>,
-    /// connecting, online, reconnecting, offline, or this_computer (a saved
-    /// host that turned out to be the local server).
+    /// connecting, online, reconnecting, offline, this_computer (a saved
+    /// host that turned out to be the local server), or duplicate (the same
+    /// server as another host; `error` names it).
     phase: &'static str,
     error: String,
     status: Value,
@@ -62,7 +63,7 @@ impl Slot {
         self.key == LOCAL
     }
     fn listed(&self) -> bool {
-        self.state.is_some() && self.phase != "this_computer"
+        self.state.is_some() && self.phase != "this_computer" && self.phase != "duplicate"
     }
 }
 
@@ -579,6 +580,12 @@ impl Hub {
 
     async fn ready(&mut self, key: &str, control: Control, endpoint: Endpoint, boot: Value, status: Value) {
         let local_host_id = self.slot(LOCAL).map(|s| s.status["host_id"].clone()).unwrap_or(Value::Null);
+        // Two saved hosts can lead to the same server; list its sessions once.
+        let duplicate_of = self
+            .slots
+            .iter()
+            .find(|s| s.key != key && !s.local() && s.listed() && !status["host_id"].is_null() && s.status["host_id"] == status["host_id"])
+            .map(|s| s.label.clone());
         let theme = self.theme.clone();
         let Some(slot) = self.slot_mut(key) else { return };
         slot.status = status;
@@ -586,6 +593,14 @@ impl Hub {
         // A saved host whose address leads back to this machine.
         if !slot.local() && !local_host_id.is_null() && slot.status["host_id"] == local_host_id {
             slot.phase = "this_computer";
+            slot.state = None;
+            self.publish_hosts();
+            self.publish_sessions();
+            return;
+        }
+        if let Some(other) = duplicate_of {
+            slot.phase = "duplicate";
+            slot.error = other;
             slot.state = None;
             self.publish_hosts();
             self.publish_sessions();
