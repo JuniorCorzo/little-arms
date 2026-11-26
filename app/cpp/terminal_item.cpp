@@ -390,6 +390,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
     bool haveTerminal = false;
     bool haveStreamBg = false;
+    bool hasBg = true, hasFg = true;
     QColor streamBg;
     if (m_core) {
         std::lock_guard lock(m_core->mutex);
@@ -403,6 +404,13 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 streamBg = toQColor(rgb);
                 haveStreamBg = true;
             }
+            // A fresh block's first snapshot can arrive before its theme, with
+            // no colors at all. Until it has some (a theme or a program's own
+            // OSC 10/11), draw it in the card's colors, not libghostty's black.
+            hasBg = ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND, &rgb)
+                == GHOSTTY_SUCCESS;
+            hasFg = ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND, &rgb)
+                == GHOSTTY_SUCCESS;
         }
     }
     if (!haveTerminal) {
@@ -424,9 +432,9 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     // `themeBackground` already names the new one.
     const bool streamDefault = haveStreamBg && defaultBg.rgb() == streamBg.rgb();
     const bool themeDefault = m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb();
-    if (streamDefault || themeDefault)
+    if (streamDefault || themeDefault || !hasBg)
         defaultBg = m_background;
-    const QColor defaultFg = toQColor(colors.foreground);
+    const QColor defaultFg = hasFg ? toQColor(colors.foreground) : m_foreground;
     root->background->setColor(defaultBg);
 
     GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
