@@ -14,6 +14,12 @@ version=1.0.2
 src_sha256=1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e
 deps_sha256=c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d
 
+zig=$(zig version 2>/dev/null || echo none)
+case "$zig" in
+  0.1[7-9]* | 0.[2-9][0-9]* | [1-9]*) ;;
+  *) echo "libghostty-vt $version needs zig 0.17 or newer (found $zig)" >&2; exit 1 ;;
+esac
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 prefix=${1:-$root/third_party/libghostty-vt}
 work=$root/third_party/build
@@ -47,5 +53,28 @@ zig build \
   -Doptimize=ReleaseFast \
   -Dcpu=baseline \
   -Dversion-string="$version"
+
+# Linking it in statically ships its code, and the code it links, so keep
+# every license alongside: the ones the release's own third-party manifest
+# (deps/libghostty-vt-third-party.json) marks as linked.
+licenses="$prefix/share/licenses/libghostty-vt"
+d="$work/deps/libghostty-vt-$version-deps"
+mkdir -p "$licenses"
+cp LICENSE "$licenses/LICENSE"
+for pair in \
+  "highway:$d/N-V-__8AAGmZhABbsPJLfbqrh6JTHsXhY6qCaLAQyx25e0XE" \
+  "simdutf:pkg/simdutf/vendor" \
+  "translate_c:$d/translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5" \
+  "uucode:$d/uucode-0.2.0-ZZjBPm6FVgBcY-79AHV8ckQj86z0JwOyVyj89VeZrEiv" \
+  "wuffs:$d/N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI"; do
+  name=${pair%%:*}
+  dir=${pair#*:}
+  mkdir -p "$licenses/$name"
+  found=0
+  for f in "$dir"/LICENSE*; do
+    [ -f "$f" ] && cp "$f" "$licenses/$name/" && found=1
+  done
+  [ "$found" = 1 ] || { echo "no license found for $name in $dir" >&2; exit 1; }
+done
 
 echo "libghostty-vt $version is in $prefix"
