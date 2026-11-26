@@ -57,6 +57,7 @@ private:
         std::optional<Next> next;
     };
     void sendQueued(const QString &key);
+    void stopHelper(QObject *helper);
     QHash<QString, Pending> m_pending; // by tab
     QList<QString> m_order;            // tabs, oldest first
 };

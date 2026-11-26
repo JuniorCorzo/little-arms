@@ -85,11 +85,7 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
                 const Next next = *it->next;
                 // A helper that hasn't printed an id by now is stuck; stop it
                 // so stuck ones can't pile up.
-                if (auto *stuck = qobject_cast<QProcess *>(it->proc)) {
-                    stuck->disconnect(this);
-                    stuck->kill();
-                    stuck->deleteLater();
-                }
+                stopHelper(it->proc);
                 m_pending.erase(it);
                 m_order.removeAll(key);
                 send(next.title, next.body, next.sessionId, next.windowId);
@@ -99,21 +95,13 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
     }
     if (auto it = m_pending.find(key); it != m_pending.end()) {
         replaceId = it->id;
-        if (auto *old = qobject_cast<QProcess *>(it->proc)) {
-            old->disconnect(this);
-            old->kill();
-            old->deleteLater();
-        }
+        stopHelper(it->proc);
         m_pending.erase(it);
         m_order.removeAll(key);
     }
     while (m_order.size() >= kMaxWaiting) {
         const QString oldest = m_order.takeFirst();
-        if (auto *old = qobject_cast<QProcess *>(m_pending.take(oldest).proc)) {
-            old->disconnect(this);
-            old->kill();
-            old->deleteLater();
-        }
+        stopHelper(m_pending.take(oldest).proc);
     }
 
     // --wait keeps notify-send running until the notification is clicked or
@@ -163,6 +151,22 @@ void Notifier::send(const QString &title, const QString &body, const QString &se
             finish();
     });
     proc->start();
+}
+
+// kill() only asks; the helper is deleted once it has actually exited, so
+// Qt never destroys a running process.
+void Notifier::stopHelper(QObject *helper)
+{
+    auto *proc = qobject_cast<QProcess *>(helper);
+    if (!proc)
+        return;
+    proc->disconnect(this);
+    if (proc->state() == QProcess::NotRunning) {
+        proc->deleteLater();
+        return;
+    }
+    connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
+    proc->kill();
 }
 
 void Notifier::sendQueued(const QString &key)
