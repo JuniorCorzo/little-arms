@@ -197,6 +197,7 @@ private:
     // Buttons whose press went to the program, so their release does too.
     Qt::MouseButtons m_reportedButtons;
     QPoint m_lastMouseCell{-1, -1};
+    QPointF m_lastMousePos; // where the program last heard the pointer was
 
     GhosttySelectionGesture m_gesture = nullptr;
     uint64_t m_gestureSerial = 0; // core->terminalSerial the gesture belongs to

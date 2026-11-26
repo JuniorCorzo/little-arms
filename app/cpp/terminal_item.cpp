@@ -1311,6 +1311,7 @@ void TerminalItem::sendMouse(const char *action, Qt::MouseButton button, Qt::Mou
     const int col = std::clamp(int(pos.x() / m_cellWidth), 0, qMax(0, m_columns - 1));
     const int row = std::clamp(int(pos.y() / m_cellHeight), 0, qMax(0, m_rows - 1));
     m_lastMouseCell = QPoint(col, row);
+    m_lastMousePos = pos;
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
 
     QJsonObject buttons;
@@ -1560,6 +1561,9 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
     emit pressed();
+    // A reported button that isn't held anymore, or is being pressed again,
+    // lost its release somewhere; don't send one later for this press.
+    m_reportedButtons &= event->buttons() & ~event->button();
     // Ctrl+click opens a link, and never reaches a program tracking the mouse.
     if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
         if (const QString url = linkAt(event->position(), nullptr); !url.isEmpty()) {
@@ -1623,9 +1627,17 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
     event->accept();
 }
 
-// The press lost its grab (a popup, a window change): end the drag there.
+// The press lost its grab (a popup, a window change, the item disabled):
+// its release won't come here. Release what the program saw pressed, where
+// it last saw the pointer, and end a drag there.
 void TerminalItem::mouseUngrabEvent()
 {
+    for (const Qt::MouseButton b : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton}) {
+        if (m_reportedButtons & b) {
+            m_reportedButtons &= ~b;
+            sendMouse("release", b, m_reportedButtons, m_lastMousePos, {});
+        }
+    }
     if (m_selectDrag != SelectDrag::None)
         selectRelease(m_selectPos, false);
     QQuickItem::mouseUngrabEvent();
@@ -1843,5 +1855,8 @@ void TerminalItem::focusInEvent(QFocusEvent *event)
 void TerminalItem::focusOutEvent(QFocusEvent *event)
 {
     QQuickItem::focusOutEvent(event);
+    // Ctrl's release goes to whatever has focus now, so stop counting on it.
+    m_ctrlHeld = false;
+    updateHoverLink();
     update();
 }
