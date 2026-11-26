@@ -548,9 +548,9 @@ impl HostTask {
                     st.retry_stream(block, connection);
                 }
             }
-            HostInput::Vanished { blocks, connection } => {
+            HostInput::Vanished { blocks } => {
                 if let Some(st) = self.state.as_mut() {
-                    st.vanished(blocks, connection);
+                    st.vanished(blocks);
                 }
             }
             HostInput::Hub(cmd) => self.hub_cmd(cmd).await,
@@ -704,6 +704,8 @@ impl State {
             streams: HashMap::new(),
             wanted: HashSet::new(),
             retry_pending: HashSet::new(),
+            vanishing: HashMap::new(),
+            next_vanish: 0,
             retries: HashMap::new(),
             next_stream: 1,
             connection: 0,
@@ -746,6 +748,9 @@ impl State {
         self.prune();
         self.dirty = Dirty { view: true, blocks: true, sessions: true };
         for block in had {
+            if self.streams.contains_key(&block) {
+                continue;
+            }
             if let Some(session) = self.session_of(&block) {
                 self.open_stream(session, block);
             }

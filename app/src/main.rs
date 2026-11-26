@@ -30,11 +30,15 @@ fn main() {
         engine.load(&QUrl::from("qrc:/qt/qml/LittleArms/qml/Main.qml"));
     }
 
-    if let Some(app) = app.as_mut() {
-        app.exec();
-    }
+    let code = app.as_mut().map(|app| app.exec()).unwrap_or(0);
 
     // The network thread feeds terminals and the notifier; stop it while
     // they're still alive. The engine and app drop after this.
     workspace::shutdown(std::time::Duration::from_secs(1));
+    drop(engine);
+    drop(app);
+    // Qt.exit(code) from QML (a failed --screenshot) reaches the shell.
+    if code != 0 {
+        std::process::exit(code);
+    }
 }

@@ -307,8 +307,9 @@ enum HostInput {
     StreamEnded { block: String, connection: u64, stream: u64, healthy: bool },
     /// Time to try a failed stream again.
     RetryStream { block: String, connection: u64 },
-    /// Blocks that left every session a moment ago; release any still gone.
-    Vanished { blocks: Vec<String>, connection: u64 },
+    /// Blocks that left every session a moment ago, each with its mark;
+    /// release any still gone since then.
+    Vanished { blocks: Vec<(String, u64)> },
 }
 
 /// A block's open (or opening) data stream. Dropping it stops the stream.
@@ -358,6 +359,9 @@ struct State {
     wanted: HashSet<String>,
     /// Blocks whose stream is waiting out a retry backoff.
     retry_pending: HashSet<String>,
+    /// Blocks that left every session, with the mark of that disappearance.
+    vanishing: HashMap<String, u64>,
+    next_vanish: u64,
     /// Failed attempts in a row per block, for backing off.
     retries: HashMap<String, u32>,
     next_stream: u64,
@@ -560,13 +564,25 @@ impl State {
     /// still gone a little later; meanwhile its stream keeps running.
     fn prune(&mut self) {
         let now: HashSet<String> = self.views.values().flat_map(Self::terminal_blocks).collect();
-        let gone: Vec<String> = self.known.difference(&now).cloned().collect();
+        // Each disappearance gets its own mark; one that comes back clears
+        // it, so an older timer can't release it during a later absence.
+        self.vanishing.retain(|b, _| !now.contains(b));
+        let gone: Vec<(String, u64)> = self
+            .known
+            .difference(&now)
+            .map(|b| {
+                self.next_vanish += 1;
+                (b.clone(), self.next_vanish)
+            })
+            .collect();
+        for (block, mark) in &gone {
+            self.vanishing.insert(block.clone(), *mark);
+        }
         if !gone.is_empty() {
             let inbox = self.inbox.clone();
-            let connection = self.connection;
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                let _ = inbox.send(HostInput::Vanished { blocks: gone, connection });
+                let _ = inbox.send(HostInput::Vanished { blocks: gone });
             });
         }
         // A wanted block that turned up again, maybe in another session, gets
@@ -586,12 +602,19 @@ impl State {
         }
     }
 
-    /// Release blocks that are still gone from every session.
-    fn vanished(&mut self, blocks: Vec<String>, connection: u64) {
-        if connection != self.connection {
-            return;
+    /// Release blocks that are still gone from every session, from the same
+    /// disappearance the timer was set for. Reconnects don't matter: the
+    /// marks outlive them.
+    fn vanished(&mut self, blocks: Vec<(String, u64)>) {
+        let still: Vec<String> = blocks
+            .into_iter()
+            .filter(|(b, mark)| self.vanishing.get(b) == Some(mark) && !self.known.contains(b))
+            .map(|(b, _)| b)
+            .collect();
+        for gone in &still {
+            self.vanishing.remove(gone);
         }
-        for gone in blocks.iter().filter(|b| !self.known.contains(*b)) {
+        for gone in still.iter() {
             self.streams.remove(gone);
             self.retries.remove(gone);
             self.owned.remove(gone);
@@ -1111,9 +1134,22 @@ impl State {
         // The focused pane of the session the action names, which may not be
         // the one on screen (a `rex do` for another session).
         let focused = args["block_id"].as_str().map(str::to_string).or_else(|| self.focused_block_in(&s));
+        // A named pane has to exist, and its window is the one window-scoped
+        // actions act on, so a stale id can't fall back to whatever is on
+        // screen.
+        if let Some(block) = args["block_id"].as_str()
+            && self.views.get(&s).and_then(|v| layer_of(v, block)).is_none()
+        {
+            return Err(rex_client::Error::Protocol(format!("there's no pane {block}")));
+        }
+        let block_window = args["block_id"]
+            .as_str()
+            .and_then(|b| self.views.get(&s).and_then(|v| layer_of(v, b)))
+            .and_then(|(w, _)| w["window_id"].as_str().map(str::to_string));
         let active_window = args["window_id"]
             .as_str()
             .map(str::to_string)
+            .or(block_window)
             .or_else(|| self.views.get(&s).and_then(|v| v["active_window_id"].as_str().map(str::to_string)));
         let new_block = json!({"block": {"flavor": SHELL}});
         let split = |direction: &str, side: &str| {
