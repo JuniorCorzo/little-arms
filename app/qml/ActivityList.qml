@@ -122,7 +122,7 @@ Column {
                             width: parent.width
                             text: Activity.stateLabel(row.modelData)
                                   + (row.modelData.message ? " · " + row.modelData.message : "")
-                                  + (list.grouping === "session" ? "" : "  ·  " + row.modelData.sessionLabel)
+                                  + (list.grouping === "session" && !row.modelData.unread ? "" : "  ·  " + row.modelData.sessionLabel)
                             elide: Text.ElideRight
                             textFormat: Text.PlainText
                             color: row.modelData.state === "blocked" ? Style.t.accent
