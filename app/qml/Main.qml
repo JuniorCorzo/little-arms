@@ -40,6 +40,10 @@ Window {
     readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open
     // When an overlay closes, the keyboard goes to the topmost one still
     // open, else back to the focused pane.
+    // An overlay taking the keyboard cancels a waiting leader, so a key typed
+    // after it closes goes to the program, not to a leader action.
+    onModalOpenChanged: if (modalOpen) { leaderActive = false; leaderTimeout.stop(); }
+
     function refocus() {
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();

@@ -49,7 +49,7 @@ Item {
         }
         items.push({ separator: true });
         items.push({ title: h.local ? "Server Settings…" : "Remote Hosts Settings…", icon: h.local ? "server" : "globe",
-                     run: () => sidebar.settingsRequested(h.local ? "server" : "remote-hosts") });
+                     run: () => sidebar.settingsRequested(h.local ? "server" : "remoteHosts") });
         hostMenuPopup.items = items;
         hostMenuPopup.openAt(item, x, y);
     }
@@ -64,7 +64,7 @@ Item {
                      run: () => Prefs.sidebarOnlyOnlineHosts = !Prefs.sidebarOnlyOnlineHosts });
         items.push({ separator: true });
         items.push({ title: "Add Remote Host…", icon: "plus", run: () => Remote.addHost() });
-        items.push({ title: "Remote Hosts Settings…", icon: "globe", run: () => sidebar.settingsRequested("remote-hosts") });
+        items.push({ title: "Remote Hosts Settings…", icon: "globe", run: () => sidebar.settingsRequested("remoteHosts") });
         hostMenuPopup.items = items;
         let h = 10;
         for (const i of items) h += i.separator ? 9 : 26;

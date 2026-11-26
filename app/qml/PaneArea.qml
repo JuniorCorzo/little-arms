@@ -163,8 +163,9 @@ Item {
         return best;
     }
 
-    function dropFor(p) {
-        const c = cardAt(p, dragBlockId);
+    // `source` is the dragged pane, never a target of its own drop.
+    function dropFor(p, source) {
+        const c = cardAt(p, source === undefined ? dragBlockId : source);
         if (!c) return null;
         const u = (p.x - c.x) / c.width, v = (p.y - c.y) / c.height;
         if (u > 0.3 && u < 0.7 && v > 0.3 && v < 0.7)
@@ -213,7 +214,7 @@ Item {
         }
         // Hit-test again: the pane under the pointer may have closed or
         // moved since the last pointer move.
-        const target = dropFor(p);
+        const target = dropFor(p, card.blockId);
         drop = null;
         if (!target) {
             if (p.x < 0 || p.y < 0 || p.x > width || p.y > height) area.paneDroppedOutside(card.blockId, p);

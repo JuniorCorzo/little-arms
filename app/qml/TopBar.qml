@@ -82,105 +82,131 @@ Item {
     }
 
     // One capsule holding the tabs; each tab is as wide as Rex's (about
-    // 238pt) until they have to share the space.
+    // 238pt) until they have to share the space. Tabs never get narrower than
+    // their icon and a few letters; past that the strip scrolls sideways and
+    // keeps the active tab in view.
     Rectangle {
         id: strip
         readonly property var windows: bar.view && bar.view.windows ? bar.view.windows : []
         readonly property real available: Math.max(0, trailing.x - leading.x - leading.width - 16)
-        readonly property real tabWidth: windows.length ? Math.min(238, available / windows.length) : 0
+        readonly property real minTab: 96
+        readonly property real tabWidth: windows.length ? Math.max(minTab, Math.min(238, available / windows.length)) : 0
+        readonly property int activeIndex: windows.findIndex(w => bar.view && w.window_id === bar.view.active_window_id)
         anchors.left: leading.right
         anchors.leftMargin: 8
         anchors.verticalCenter: parent.verticalCenter
         height: 32
-        width: tabWidth * windows.length
+        width: Math.min(available, tabWidth * windows.length)
         radius: Style.capsule(32)
         color: Style.t.container
+        clip: true
 
-        Row {
+        function revealActive() {
+            if (activeIndex < 0) return;
+            const left = activeIndex * tabWidth, right = left + tabWidth;
+            if (left < stripView.contentX) stripView.contentX = left;
+            else if (right > stripView.contentX + stripView.width) stripView.contentX = right - stripView.width;
+        }
+        onActiveIndexChanged: Qt.callLater(revealActive)
+        onWidthChanged: Qt.callLater(revealActive)
+
+        Flickable {
+            id: stripView
             anchors.fill: parent
-            Repeater {
-                model: strip.windows
-                delegate: Item {
-                    id: tab
-                    required property var modelData
-                    required property int index
-                    readonly property var info: bar.blocks[modelData.focused_block_id] || ({})
-                    readonly property bool active: modelData.window_id === bar.view.active_window_id
-                    readonly property bool nextActive: index + 1 < strip.windows.length
-                                                       && strip.windows[index + 1].window_id === bar.view.active_window_id
-                    readonly property var status: Activity.tabStatus(modelData, bar.blocks)
-                    readonly property bool dropHover: {
-                        const p = mapFromItem(bar, bar.dragPoint.x, bar.dragPoint.y);
-                        return bar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height
-                               && bar.acceptsDrop(bar.currentSessionId, modelData.window_id);
-                    }
-                    onDropHoverChanged: {
-                        if (dropHover)
-                            bar.dropTarget = { session_id: bar.currentSessionId, window_id: modelData.window_id,
-                                               focused_block_id: modelData.focused_block_id };
-                        else if (bar.dropTarget && bar.dropTarget.window_id === modelData.window_id)
-                            bar.dropTarget = null;
-                    }
-                    width: strip.tabWidth
-                    height: strip.height
+            contentWidth: strip.tabWidth * strip.windows.length
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentWidth > width
+            Row {
+                height: parent.height
+                Repeater {
+                    model: strip.windows
+                    delegate: Item {
+                        id: tab
+                        required property var modelData
+                        required property int index
+                        readonly property var info: bar.blocks[modelData.focused_block_id] || ({})
+                        readonly property bool active: modelData.window_id === bar.view.active_window_id
+                        readonly property bool nextActive: index + 1 < strip.windows.length
+                                                           && strip.windows[index + 1].window_id === bar.view.active_window_id
+                        readonly property var status: Activity.tabStatus(modelData, bar.blocks)
+                        readonly property bool dropHover: {
+                            const p = mapFromItem(bar, bar.dragPoint.x, bar.dragPoint.y);
+                            // Only the part of the strip that's showing counts.
+                            const scrolled = stripView.contentX;
+                            const v = strip.mapFromItem(bar, bar.dragPoint.x, bar.dragPoint.y);
+                            return bar.dragPoint.x >= 0 && p.x >= 0 && p.y >= 0 && p.x < width && p.y < height
+                                   && v.x >= 0 && v.x < strip.width
+                                   && bar.acceptsDrop(bar.currentSessionId, modelData.window_id);
+                        }
+                        onDropHoverChanged: {
+                            if (dropHover)
+                                bar.dropTarget = { session_id: bar.currentSessionId, window_id: modelData.window_id,
+                                                   focused_block_id: modelData.focused_block_id };
+                            else if (bar.dropTarget && bar.dropTarget.window_id === modelData.window_id)
+                                bar.dropTarget = null;
+                        }
+                        width: strip.tabWidth
+                        height: strip.height
 
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: Style.capsule(height)
-                        color: tab.dropHover ? Qt.alpha(Style.t.accent, 0.25)
-                             : tab.active ? Style.t.containerActive
-                             : tabMouse.containsMouse ? Qt.alpha(Style.t.text, 0.04) : "transparent"
-                        border.width: tab.active || tab.dropHover ? 1 : 0
-                        border.color: tab.dropHover ? Style.t.accent : Qt.alpha(Style.t.text, 0.1)
-                    }
-                    ProgramIcon {
-                        id: tabIcon
-                        anchors.left: parent.left
-                        anchors.leftMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        glyphs: Programs.tabGlyphs(tab.modelData, bar.blocks)
-                        size: 17
-                        fan: "right"
-                    }
-                    StatusDot {
-                        visible: Prefs.showsProgramStatusInTabs && !!tab.status && tab.status.record.state !== "idle"
-                        x: tabIcon.x + tabIcon.size - 5
-                        y: tabIcon.y + tabIcon.height - 6
-                        z: 2
-                        status: tab.status ? tab.status.record.state : ""
-                        progress: tab.status && tab.status.record.progress !== undefined ? tab.status.record.progress : null
-                    }
-                    FadeText {
-                        id: tabText
-                        anchors.left: tabIcon.right
-                        anchors.leftMargin: 9
-                        anchors.right: parent.right
-                        anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: Actions.tabTitle(tab.modelData, bar.blocks)
-                        color: tab.active ? Style.t.text : Qt.alpha(Style.t.text, 0.85)
-                        font.family: Style.uiFont
-                        font.pixelSize: 13
-                    }
-                    // Dividers sit between tabs that aren't the active one.
-                    Rectangle {
-                        visible: tab.index < strip.windows.length - 1 && !tab.active && !tab.nextActive
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 1
-                        height: 16
-                        color: Style.t.divider
-                    }
-                    MouseArea {
-                        id: tabMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-                        onClicked: mouse => {
-                            if (mouse.button === Qt.MiddleButton)
-                                Workspace.runAction("client.tab.close", JSON.stringify({ window_id: tab.modelData.window_id }));
-                            else
-                                Workspace.focusWindow(bar.currentSessionId, tab.modelData.window_id);
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Style.capsule(height)
+                            color: tab.dropHover ? Qt.alpha(Style.t.accent, 0.25)
+                                 : tab.active ? Style.t.containerActive
+                                 : tabMouse.containsMouse ? Qt.alpha(Style.t.text, 0.04) : "transparent"
+                            border.width: tab.active || tab.dropHover ? 1 : 0
+                            border.color: tab.dropHover ? Style.t.accent : Qt.alpha(Style.t.text, 0.1)
+                        }
+                        ProgramIcon {
+                            id: tabIcon
+                            anchors.left: parent.left
+                            anchors.leftMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            glyphs: Programs.tabGlyphs(tab.modelData, bar.blocks)
+                            size: 17
+                            fan: "right"
+                        }
+                        StatusDot {
+                            visible: Prefs.showsProgramStatusInTabs && !!tab.status && tab.status.record.state !== "idle"
+                            x: tabIcon.x + tabIcon.size - 5
+                            y: tabIcon.y + tabIcon.height - 6
+                            z: 2
+                            status: tab.status ? tab.status.record.state : ""
+                            progress: tab.status && tab.status.record.progress !== undefined ? tab.status.record.progress : null
+                        }
+                        FadeText {
+                            id: tabText
+                            anchors.left: tabIcon.right
+                            anchors.leftMargin: 9
+                            anchors.right: parent.right
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Actions.tabTitle(tab.modelData, bar.blocks)
+                            color: tab.active ? Style.t.text : Qt.alpha(Style.t.text, 0.85)
+                            font.family: Style.uiFont
+                            font.pixelSize: 13
+                        }
+                        // Dividers sit between tabs that aren't the active one.
+                        Rectangle {
+                            visible: tab.index < strip.windows.length - 1 && !tab.active && !tab.nextActive
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 1
+                            height: 16
+                            color: Style.t.divider
+                        }
+                        MouseArea {
+                            id: tabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                            onClicked: mouse => {
+                                if (mouse.button === Qt.MiddleButton)
+                                    Workspace.runAction("client.tab.close", JSON.stringify({ window_id: tab.modelData.window_id }));
+                                else
+                                    Workspace.focusWindow(bar.currentSessionId, tab.modelData.window_id);
+                            }
                         }
                     }
                 }

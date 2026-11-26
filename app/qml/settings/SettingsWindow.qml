@@ -16,7 +16,7 @@ Item {
     visible: open || card.opacity > 0
 
     function show(p) {
-        if (p) pageId = p;
+        if (p) pageId = Schema.page(p) ? p : "general";
         search.text = "";
         open = true;
         search.forceActiveFocus();
