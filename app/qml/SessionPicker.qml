@@ -15,7 +15,8 @@ C.Popup {
     padding: 6
     width: 220
     focus: true
-    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
+    // A press on its own button doesn't close it; the button toggles it.
+    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutsideParent
 
     readonly property var shown: {
         const q = field.text.toLowerCase();
@@ -47,16 +48,8 @@ C.Popup {
         function onHeightChanged() { Qt.callLater(picker.measure); }
         function onWidthChanged() { Qt.callLater(picker.measure); }
     }
-    // Same toggle guard as Activity: the press that closes it is followed
-    // by a click on the button, which mustn't reopen it.
-    property real closedAt: 0
-    // A Connections, not onClosed, which Main sets on this popup itself.
-    property Connections closeTracker: Connections {
-        target: picker
-        function onClosed() { picker.closedAt = Date.now(); }
-    }
     function openUnder(anchor) {
-        if (Date.now() - closedAt < 250 && anchor === parent) return;
+        if (opened && parent === anchor) { close(); return; }
         parent = anchor;
         x = 0;
         measure();
@@ -132,6 +125,9 @@ C.Popup {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             interactive: contentHeight > height
+            // A shorter list (the window shrank) must still show the row
+            // Enter would pick.
+            onHeightChanged: if (picker.current < picker.shown.length) Qt.callLater(() => list.reveal(picker.current))
             function reveal(i) {
                 const top = i * 26, bottom = top + 26;
                 if (top < contentY) contentY = top;

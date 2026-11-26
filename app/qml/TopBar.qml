@@ -101,10 +101,13 @@ Item {
         color: Style.t.container
         clip: true
 
+        // Too narrow for the active tab and both chevrons: drop the chevrons
+        // (the wheel still scrolls) rather than cover the tab.
+        readonly property bool roomForChevrons: width >= tabWidth + 68
         function revealActive() {
             if (activeIndex < 0) return;
             // Leave room for the chevron an end shows while tabs hide past it.
-            const edge = 34;
+            const edge = roomForChevrons ? 34 : 0;
             const left = Math.max(0, activeIndex * tabWidth - (activeIndex > 0 ? edge : 0));
             const right = Math.min(stripView.contentWidth,
                                    (activeIndex + 1) * tabWidth + (activeIndex < windows.length - 1 ? edge : 0));
@@ -235,7 +238,7 @@ Item {
         component StripEdge: Rectangle {
             id: edge
             property bool leading: false
-            readonly property bool shown: stripView.interactive
+            readonly property bool shown: stripView.interactive && strip.roomForChevrons
                 && (leading ? stripView.contentX > 1 : stripView.contentX < stripView.contentWidth - stripView.width - 1)
             visible: shown
             width: 34
@@ -271,10 +274,7 @@ Item {
             id: eye
             icon: "eye"
             active: activityPopover.opened
-            // A press on the eye closes the open popover before the click
-            // lands; don't let that click open it again.
-            onClicked: activityPopover.opened ? activityPopover.close()
-                     : Date.now() - activityPopover.closedAt > 250 ? activityPopover.openUnder(eye) : undefined
+            onClicked: activityPopover.opened ? activityPopover.close() : activityPopover.openUnder(eye)
             Rectangle {
                 visible: bar.attention.length > 0
                 width: 7; height: 7; radius: 3.5
@@ -295,8 +295,6 @@ Item {
 
     ActivityPopover {
         id: activityPopover
-        property real closedAt: 0
-        onClosed: closedAt = Date.now()
         sessions: bar.sessions
         blocks: bar.blocks
     }

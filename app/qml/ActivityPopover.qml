@@ -13,7 +13,8 @@ C.Popup {
     padding: 6
     modal: false
     focus: true
-    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
+    // A press on the eye doesn't close it; the eye toggles it.
+    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutsideParent
 
     // Below its button, or above it when the toolbar sits at the bottom;
     // `margins` keeps it inside the window either way.
