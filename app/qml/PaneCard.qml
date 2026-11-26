@@ -27,8 +27,11 @@ Item {
     signal resizeReleased()
 
     readonly property string fadeMode: Prefs.fadeInactivePanes || "surface"
-    readonly property bool fadeSurface: !focused && !floatingPane && (fadeMode === "surface" || fadeMode === "both")
-    readonly property bool fadeContent: !focused && (fadeMode === "content" || fadeMode === "both")
+    // With Fade Panes for Inactive Windows on, every pane fades while another
+    // window has focus.
+    readonly property bool lit: focused && (Window.active || !Prefs.usesInactivePaneStylesInInactiveWindows)
+    readonly property bool fadeSurface: !lit && !floatingPane && (fadeMode === "surface" || fadeMode === "both")
+    readonly property bool fadeContent: !lit && (fadeMode === "content" || fadeMode === "both")
     readonly property string headerMode: Prefs.paneHeaderVisibility || "always"
     readonly property bool headerShown: headerMode === "always" || floatingPane
                                         || (headerMode === "hover" && hover.hovered)
