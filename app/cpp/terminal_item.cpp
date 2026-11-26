@@ -461,7 +461,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
     GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
-    QColor defaultBg = toQColor(colors.background);
+    // In reverse video libghostty hands back the pair already swapped.
+    // Resolve the pair the right way round, then swap it back at the end,
+    // so reverse video still uses our card and text colors.
+    const bool swapped = reverse && hasBg && hasFg;
+    QColor defaultBg = toQColor(swapped ? colors.foreground : colors.background);
     // Draw the card's color in place of the theme's background while the
     // program leaves the background alone. Compare against the default the
     // stream itself carries, which is the theme it was rendered with: right
@@ -469,7 +473,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     // `themeBackground` already names the new one.
     const bool streamDefault = haveStreamBg && defaultBg.rgb() == streamBg.rgb();
     const bool themeDefault = m_themeBackground.isValid() && defaultBg.rgb() == m_themeBackground.rgb();
-    QColor defaultFg = toQColor(colors.foreground);
+    QColor defaultFg = toQColor(swapped ? colors.background : colors.foreground);
     const bool onOurCard = streamDefault || themeDefault;
     // An ANSI color (0-15) the program hasn't redefined, in our palette when
     // we draw on our own card; otherwise what the stream resolved.
@@ -492,6 +496,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         if (!haveStreamFg || defaultFg.rgb() == streamFg.rgb())
             defaultFg = m_foreground;
     }
+    if (swapped)
+        std::swap(defaultBg, defaultFg);
     if (!hasBg || !hasFg) {
         // The render state falls back to white on black for whichever color
         // is missing, so build the pair from what the terminal has and the
