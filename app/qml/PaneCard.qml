@@ -141,6 +141,7 @@ Item {
             width: Math.max(0, Math.min(implicitWidth, buttons.x - 8 - x))
             anchors.verticalCenter: parent.verticalCenter
             text: Actions.displayTitle(card.info) || "shell"
+            textFormat: Text.PlainText
             elide: Text.ElideRight
             color: card.focused || card.floatingPane ? Style.t.text : Style.t.textSecondary
             font.family: Style.uiFont

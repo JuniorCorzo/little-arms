@@ -95,8 +95,8 @@ Item {
             anchors.right: hhButtons.left
             anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
-            text: Remote.hostName(hh.host) + (hh.host && !hh.online ? "  <font color=\"" + Style.t.textTertiary + "\">"
-                  + Remote.stateLabel(hh.host) + "</font>" : "")
+            text: Actions.escapeHtml(Remote.hostName(hh.host)) + (hh.host && !hh.online ? "  <font color=\"" + Style.t.textTertiary + "\">"
+                  + Actions.escapeHtml(Remote.stateLabel(hh.host)) + "</font>" : "")
             textFormat: Text.StyledText
             elide: Text.ElideRight
             color: hh.online ? Style.t.text : Style.t.textSecondary
@@ -294,6 +294,7 @@ Item {
                             anchors.right: headerButtons.left
                             anchors.verticalCenter: parent.verticalCenter
                             text: group.modelData.label || "untitled"
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: Style.t.textSecondary
                             font.family: Style.uiFont
@@ -405,6 +406,7 @@ Item {
                                 anchors.rightMargin: 6
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: row.title
+                                textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 color: Style.t.text
                                 font.family: Style.uiFont

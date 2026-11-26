@@ -61,6 +61,7 @@ Item {
                     visible: sessionButton.named
                     anchors.verticalCenter: parent.verticalCenter
                     text: bar.sessionLabel
+                    textFormat: Text.PlainText
                     color: Style.t.text
                     font.family: Style.uiFont
                     font.pixelSize: 13

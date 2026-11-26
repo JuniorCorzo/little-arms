@@ -93,6 +93,7 @@ C.Popup {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.modelData.title || ""
+                        textFormat: Text.PlainText
                         color: row.lit ? Style.t.onAccent : Style.t.text
                         font.family: Style.uiFont
                         font.pixelSize: 13

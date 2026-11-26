@@ -96,6 +96,7 @@ Item {
             Text {
                 width: parent.width
                 text: srow.title
+                textFormat: Text.PlainText
                 color: Style.t.text
                 elide: Text.ElideRight
                 font.family: Style.uiFont

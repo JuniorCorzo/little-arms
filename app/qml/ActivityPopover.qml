@@ -75,6 +75,7 @@ C.Popup {
                             id: label
                             anchors.centerIn: parent
                             text: parent.modelData.title
+                            textFormat: Text.PlainText
                             color: parent.on ? Style.t.text : Style.t.textSecondary
                             font.family: Style.uiFont
                             font.pixelSize: 11

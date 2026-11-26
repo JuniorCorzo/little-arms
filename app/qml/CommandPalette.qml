@@ -362,11 +362,12 @@ Item {
                         spacing: 1
                         Text {
                             width: parent.width
-                            // Selected rows drop the match highlighting, so they're
-                            // plain text: no escaping, or "&" shows as "&amp;".
+                            // On the accent pill the matched letters turn bold
+                            // instead of accent colored. The html is already
+                            // escaped, so names show as typed.
                             text: !row.selected ? row.html
-                                : row.kind === "create" ? "Create “" + row.title + "”" : row.title
-                            textFormat: row.selected ? Text.PlainText : Text.StyledText
+                                : row.html.replace(/<font color="[^"]*">(.*?)<\/font>/g, "<b>$1</b>")
+                            textFormat: Text.StyledText
                             elide: Text.ElideRight
                             color: row.fg
                             font.family: Style.uiFont
@@ -377,6 +378,7 @@ Item {
                             visible: !!row.subtitle
                             width: parent.width
                             text: row.subtitle
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: row.selected ? Qt.alpha(Style.t.onAccent, 0.75) : Style.t.textSecondary
                             font.family: Style.uiFont

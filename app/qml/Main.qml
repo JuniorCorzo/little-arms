@@ -347,6 +347,7 @@ Window {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Reconnecting to " + (Workspace.hostKey === "local" ? "the server" : Workspace.hostLabel) + "…"
+                textFormat: Text.PlainText
                 color: Style.t.textSecondary
                 font.family: Style.uiFont
                 font.pixelSize: 12

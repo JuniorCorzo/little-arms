@@ -108,9 +108,10 @@ C.Popup {
                     anchors.right: num.left
                     anchors.verticalCenter: parent.verticalCenter
                     // With remote hosts, say where each session lives.
-                    text: (srow.modelData.label || "untitled")
+                    // Styled for the host name's color, so names are escaped.
+                    text: Actions.escapeHtml(srow.modelData.label || "untitled")
                           + (Remote.hasRemotes ? "  <font color=\"" + (picker.current === srow.index ? Qt.alpha(Style.t.onAccent, 0.7) : Style.t.textTertiary)
-                             + "\">" + Remote.hostName(Remote.host(srow.modelData.host)) + "</font>" : "")
+                             + "\">" + Actions.escapeHtml(Remote.hostName(Remote.host(srow.modelData.host))) + "</font>" : "")
                     textFormat: Text.StyledText
                     elide: Text.ElideRight
                     color: srow.fg
@@ -160,6 +161,7 @@ C.Popup {
                     anchors.leftMargin: 30
                     anchors.verticalCenter: parent.verticalCenter
                     text: arow.modelData.title
+                    textFormat: Text.PlainText
                     color: arow.fg
                     font.family: Style.uiFont
                     font.pixelSize: 13

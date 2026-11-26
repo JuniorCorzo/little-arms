@@ -55,6 +55,7 @@ Column {
 
             Text {
                 text: section.modelData.title
+                textFormat: Text.PlainText
                 leftPadding: 12
                 topPadding: 8
                 bottomPadding: 4
@@ -99,6 +100,7 @@ Column {
                         Text {
                             width: parent.width
                             text: row.modelData.title
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: Style.t.text
                             font.family: Style.uiFont

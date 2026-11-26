@@ -19,6 +19,7 @@ Item {
         width: Math.max(root.width, implicitWidth)
         anchors.verticalCenter: parent.verticalCenter
         renderType: Text.NativeRendering
+        textFormat: Text.PlainText
         visible: !root.overflowing
     }
 
