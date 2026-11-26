@@ -66,6 +66,32 @@ fn quitting() -> bool {
     QUITTING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Handshakes under way. Quitting waits for these too: one that finishes
+/// registers, sees `QUITTING` and hangs up.
+static CONNECTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Connect and register the connection before anything else can happen
+/// to it. Refuses to start once the app is quitting.
+async fn handshake(
+    endpoint: &Endpoint,
+    info: ClientInfo,
+) -> rex_client::Result<(Control, rex_client::Welcome, mpsc::UnboundedReceiver<Event>)> {
+    struct Counted;
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            CONNECTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    CONNECTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _counted = Counted;
+    if quitting() {
+        return Err(rex_client::Error::Closed);
+    }
+    let connected = Control::connect(endpoint, info).await?;
+    track(&connected.0);
+    Ok(connected)
+}
+
 /// Close every control connection from any thread, and wait (up to
 /// `deadline`) for each writer to send its close frame. A server then drops
 /// this client at once instead of listing it as "connection lost".
@@ -84,7 +110,8 @@ pub(super) fn hang_up_all(deadline: Duration) {
             closing.push(control);
         }
         closing.retain(|c| !c.is_hung_up());
-        if closing.is_empty() || std::time::Instant::now() >= until {
+        let connecting = CONNECTING.load(std::sync::atomic::Ordering::SeqCst);
+        if (closing.is_empty() && connecting == 0) || std::time::Instant::now() >= until {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -284,8 +311,7 @@ async fn connect(local: bool, endpoints: &[String], info: ClientInfo) -> rex_cli
     let mut last = rex_client::Error::Protocol("no addresses".into());
     for endpoint in candidates {
         let attempt = async {
-            let (control, _welcome, events) = Control::connect(&endpoint, info.clone()).await?;
-            track(&control);
+            let (control, _welcome, events) = handshake(&endpoint, info.clone()).await?;
             let guard = CloseUnlessKept(Some(control.clone()));
             let listed = control.call("session.list", json!({})).await?;
             let ids: Vec<Value> = listed["sessions"]
@@ -959,8 +985,7 @@ impl Hub {
                 let mut last = rex_client::Error::Protocol("no addresses".into());
                 for endpoint in endpoints {
                     let attempt = async {
-                        let (control, _w, _events) = Control::connect(&endpoint, info.clone()).await?;
-                        track(&control);
+                        let (control, _w, _events) = handshake(&endpoint, info.clone()).await?;
                         // Closed however this ends, timeout included.
                         let _guard = CloseUnlessKept(Some(control.clone()));
                         control.call("server.status", json!({})).await

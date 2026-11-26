@@ -79,8 +79,8 @@ fn close_pending(pending: &Pending) {
 /// See [`Control::hangup`].
 #[derive(Clone)]
 pub struct Hangup {
-    out: mpsc::WeakUnboundedSender<Message>,
     stop: Arc<watch::Sender<bool>>,
+    written: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Hangup {
@@ -89,9 +89,11 @@ impl Hangup {
         let _ = self.stop.send(true);
     }
 
-    /// Whether the writer has finished (or the connection is gone).
+    /// Whether the writer has finished, close frame attempt included. Set
+    /// by the writer itself, so it stays false until then even after every
+    /// `Control` is dropped.
     pub fn is_hung_up(&self) -> bool {
-        self.out.upgrade().is_none_or(|out| out.is_closed())
+        self.written.load(Ordering::SeqCst)
     }
 }
 
@@ -104,6 +106,7 @@ pub struct Control {
     next_id: Arc<AtomicU64>,
     timeout: Duration,
     stop: Arc<watch::Sender<bool>>,
+    written: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Control {
@@ -165,6 +168,8 @@ impl Control {
         // interleave. It also pings, so a server that goes quiet is noticed.
         let writer_stop = stop_tx.clone();
         let mut writer_stopped = stop_rx.clone();
+        let written = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer_written = written.clone();
         tokio::spawn(async move {
             let mut ping = tokio::time::interval(PING_INTERVAL);
             ping.tick().await;
@@ -189,6 +194,7 @@ impl Control {
             }
             let _ = writer_stop.send(true);
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.close()).await;
+            writer_written.store(true, Ordering::SeqCst);
         });
 
         // Reader: route responses to their callers and events to the channel.
@@ -254,6 +260,7 @@ impl Control {
             next_id: Arc::new(AtomicU64::new(1)),
             timeout: CALL_TIMEOUT,
             stop: stop_tx,
+            written,
         };
         Ok((control, welcome, event_rx))
     }
@@ -297,13 +304,13 @@ impl Control {
     /// Whether the writer has finished, including its attempt to send the
     /// close frame after `close()`.
     pub fn is_hung_up(&self) -> bool {
-        self.out.is_closed()
+        self.written.load(Ordering::SeqCst)
     }
 
     /// A handle that can hang this connection up later without keeping it
     /// open: once every `Control` is dropped the connection closes as usual.
     pub fn hangup(&self) -> Hangup {
-        Hangup { out: self.out.downgrade(), stop: self.stop.clone() }
+        Hangup { stop: self.stop.clone(), written: self.written.clone() }
     }
 
     /// Whether the connection has gone away.
@@ -463,6 +470,29 @@ mod tests {
         // The reader is gone too, so the event channel ends.
         assert!(tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().is_none());
         assert!(control.is_closed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A single thread, so the writer can't run until the test yields: a
+    // dropped connection must not look hung up before its writer finishes.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_hangup_waits_for_the_writer() {
+        let dir = std::env::temp_dir().join(format!("rex-client-hangup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sock");
+        let _hang_up = mute_server(&path).await;
+        let (control, _welcome, _events) = Control::connect_unix(&path, info()).await.unwrap();
+        let hangup = control.hangup();
+        drop(control);
+        assert!(!hangup.is_hung_up());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !hangup.is_hung_up() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
