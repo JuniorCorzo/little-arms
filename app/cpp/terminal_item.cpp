@@ -16,6 +16,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 
@@ -632,7 +633,15 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &cy);
         GhosttyRenderStateCursorVisualStyle cstyle = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
-        const QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
+        QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
+        // Reverse video (or a program's colors) can put the background on
+        // the cursor's own color; draw it in the text color then, so it
+        // never disappears.
+        const auto near = [](const QColor &a, const QColor &b) {
+            return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue()) < 48;
+        };
+        if (near(cursorColor, defaultBg))
+            cursorColor = near(defaultFg, defaultBg) ? (defaultBg.lightnessF() > 0.5 ? Qt::black : Qt::white) : defaultFg;
         const QRectF cell(cx * m_cellWidth, cy * m_cellHeight, m_cellWidth, m_cellHeight);
         m_cursorPos = cell.topLeft();
 
