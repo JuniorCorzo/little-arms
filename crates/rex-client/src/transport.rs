@@ -130,6 +130,12 @@ impl Endpoint {
 
     async fn ssh_stdio(&self) -> Result<ChildIo> {
         let Endpoint::Ssh { target, port, socket } = self else { unreachable!() };
+        // Parsing already checked these; check again so a hand-built
+        // endpoint can't slip an option or a shell command past ssh.
+        check_ssh_target(target)?;
+        if let Some(s) = socket {
+            check_ssh_socket(s)?;
+        }
         let ssh = std::env::var("LITTLE_ARMS_SSH").unwrap_or_else(|_| "ssh".into());
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
         let control_dir = PathBuf::from(runtime).join("little-arms");
@@ -144,14 +150,10 @@ impl Endpoint {
         if let Some(p) = port {
             cmd.args(["-p", &p.to_string()]);
         }
-        // Find rex on the far side the way the CLI does: PATH, then ~/.local/bin.
-        let server = socket.as_ref().map(|s| format!(" -S {}", shell_quote(s))).unwrap_or_default();
-        let remote = format!(
-            "sh -c 'if command -v rex >/dev/null 2>&1; then exec rex __internal dial-stdio{server}; \
-             else exec \"$HOME/.local/bin/rex\" __internal dial-stdio{server}; fi'"
-        );
-        cmd.arg(target)
-            .arg(remote)
+        // `--` ends ssh's options, so the destination is never read as one.
+        cmd.arg("--")
+            .arg(target)
+            .arg(remote_command(socket.as_deref()))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -162,6 +164,22 @@ impl Endpoint {
         let stderr = child.stderr.take();
         Ok(ChildIo { child, stdin, stdout, stderr })
     }
+}
+
+/// The command ssh runs on the far side. ssh joins its arguments into one
+/// string for the remote login shell, so this is that string. The script
+/// finds rex the way the CLI does (PATH, then ~/.local/bin) and takes its
+/// arguments as `"$@"`, so the socket path reaches rex as one literal word
+/// after a single layer of quoting.
+fn remote_command(socket: Option<&str>) -> String {
+    const SCRIPT: &str = "if command -v rex >/dev/null 2>&1; then exec rex __internal dial-stdio \"$@\"; \
+                          else exec \"$HOME/.local/bin/rex\" __internal dial-stdio \"$@\"; fi";
+    let mut cmd = format!("sh -c {} rex-dial", shell_quote(SCRIPT));
+    if let Some(s) = socket {
+        cmd.push_str(" -S ");
+        cmd.push_str(&shell_quote(s));
+    }
+    cmd
 }
 
 /// Any byte stream a WebSocket can run over.
@@ -202,12 +220,42 @@ fn parse_ssh(rest: &str) -> Result<Endpoint> {
         }
     };
     let target = userhost.replace(['[', ']'], "");
+    check_ssh_target(&target)?;
+    if let Some(s) = &socket {
+        check_ssh_socket(s)?;
+    }
     Ok(Endpoint::Ssh { target, port, socket })
 }
 
+/// An ssh destination that ssh can't mistake for an option and that holds
+/// nothing a shell or ssh_config token would split or expand.
+fn check_ssh_target(target: &str) -> Result<()> {
+    if target.is_empty() {
+        return Err(Error::Protocol("no host in ssh address".into()));
+    }
+    if target.starts_with('-') {
+        return Err(Error::Protocol(format!("ssh host can't start with '-': {target}")));
+    }
+    if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(Error::Protocol(format!("ssh host can't hold spaces or control characters: {target:?}")));
+    }
+    Ok(())
+}
+
+/// A remote socket path. Quoting makes any character safe for the remote
+/// shell, but a newline or other control character could still end the
+/// command early in some login shells, so those are refused.
+fn check_ssh_socket(socket: &str) -> Result<()> {
+    if socket.chars().any(char::is_control) {
+        return Err(Error::Protocol(format!("ssh socket path can't hold control characters: {socket:?}")));
+    }
+    Ok(())
+}
+
+/// Quote `s` as one word for a POSIX shell: wrap it in single quotes and
+/// write each `'` inside as `'\''`.
 fn shell_quote(s: &str) -> String {
-    // Inside a single-quoted sh -c string; socket paths can't hold quotes.
-    s.replace('\'', "")
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// ssh's stdin and stdout as one duplex stream. The child dies with it.
@@ -270,5 +318,65 @@ mod tests {
         }]);
         assert_eq!(Endpoint::parse("studio:7297").unwrap().len(), 2);
         assert_eq!(Endpoint::parse("studio").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn refuses_hostile_ssh_targets() {
+        for bad in [
+            "ssh://-oProxyCommand=touch$IFS/tmp/pwned",
+            "ssh://-oProxyCommand=x@box",
+            "ssh://-p:22",
+            "ssh://[-oProxyCommand=x]:22",
+            "ssh://box\tname",
+            "ssh://box\nname",
+            "ssh://me@box/run/rex\n.sock",
+        ] {
+            assert!(Endpoint::parse(bad).is_err(), "{bad:?} should be refused");
+        }
+        // Built by hand, past the parser: ssh_stdio checks again.
+        let ep = Endpoint::Ssh { target: "-oProxyCommand=x".into(), port: None, socket: None };
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        assert!(rt.block_on(ep.ssh_stdio()).is_err());
+    }
+
+    /// Run `cmd` the way the remote login shell would, with `rex` stubbed
+    /// out to print its arguments one per line.
+    fn run_remote(cmd: &str) -> Vec<String> {
+        static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("rex-client-quote-{}-{run}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rex = dir.join("rex");
+        std::fs::write(&rex, "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&rex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(cmd).env("PATH", path).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn socket_path_reaches_rex_as_one_word() {
+        assert_eq!(run_remote(&remote_command(None)), ["__internal", "dial-stdio"]);
+        for socket in [
+            "/run/rex.sock",
+            "/tmp/a b.sock",
+            "/tmp/$(touch /tmp/pwned).sock",
+            "/tmp/`id`.sock",
+            "/tmp/x;id",
+            "/tmp/it's.sock",
+            "/tmp/'; id; '",
+            "/tmp/\"$HOME\"\\.sock",
+        ] {
+            assert_eq!(run_remote(&remote_command(Some(socket))), ["__internal", "dial-stdio", "-S", socket]);
+        }
+    }
+
+    #[test]
+    fn quotes_for_sh() {
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }
