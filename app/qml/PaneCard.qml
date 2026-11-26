@@ -209,12 +209,14 @@ Item {
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
         onPressed: Workspace.claimBlock(card.blockId)
         onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)
+        onPasteRequested: text => Workspace.paste(card.blockId, text)
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
         onActiveFocusChanged: if (activeFocus && !card.focused) Workspace.focusBlock(card.blockId)
         onGridChanged: resizeTimer.restart()
         onContextMenuRequested: (x, y) => {
             paneMenu.items = [
-                { title: "Copy", icon: "copy", enabled: false },
+                { title: "Copy", icon: "copy", shortcut: "Ctrl+Shift+C", enabled: term.hasSelection(),
+                  run: () => term.copySelection() },
                 { title: "Paste", icon: "clipboard-paste", shortcut: "Ctrl+Shift+V",
                   run: () => { const text = term.clipboardText(); if (text) Workspace.paste(card.blockId, text); } },
                 { separator: true },

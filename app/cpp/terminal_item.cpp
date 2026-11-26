@@ -234,6 +234,42 @@ GhosttySelectionGestureEvent gestureEvent(GhosttySelectionGestureEvent &event, G
     return event;
 }
 
+// The selected text as plain text, wrapped lines joined and trailing
+// spaces trimmed, as Ghostty copies it. Call with the core's mutex held.
+QString selectedText(GhosttyTerminal t)
+{
+    GhosttySelection sel{};
+    if (!t || ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) != GHOSTTY_SUCCESS)
+        return {};
+    GhosttyFormatter formatter = nullptr;
+    if (ghostty_formatter_terminal_new(nullptr, &formatter, t) != GHOSTTY_SUCCESS)
+        return {};
+    const GhosttyFormatterFormat plain = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+    const bool on = true;
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &plain);
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &on);
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &on);
+    QString text;
+    if (ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &sel) == GHOSTTY_SUCCESS) {
+        uint8_t *buf = nullptr;
+        size_t len = 0;
+        if (ghostty_formatter_format_alloc(formatter, nullptr, &buf, &len) == GHOSTTY_SUCCESS) {
+            text = QString::fromUtf8(reinterpret_cast<const char *>(buf), qsizetype(len));
+            ghostty_free(nullptr, buf, len);
+        }
+    }
+    ghostty_formatter_free(formatter);
+    return text;
+}
+
+QString selectedText(TerminalCore *core)
+{
+    if (!core)
+        return {};
+    std::lock_guard lock(core->mutex);
+    return selectedText(core->terminal);
+}
+
 void deleteChildren(QSGNode *node)
 {
     while (QSGNode *child = node->firstChild()) {
@@ -485,6 +521,25 @@ bool TerminalItem::hasSelection() const
     GhosttySelection sel{};
     return m_core->terminal
         && ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS;
+}
+
+bool TerminalItem::copySelection() const
+{
+    const QString text = selectedText(m_core.get());
+    if (text.isEmpty())
+        return false;
+    QGuiApplication::clipboard()->setText(text);
+    return true;
+}
+
+bool TerminalItem::copyBlockSelection(const QString &blockId) const
+{
+    const auto core = TerminalCore::find(blockId);
+    const QString text = selectedText(core.get());
+    if (text.isEmpty())
+        return false;
+    QGuiApplication::clipboard()->setText(text);
+    return true;
 }
 
 void TerminalItem::clearSelection()
@@ -1393,26 +1448,36 @@ void TerminalItem::selectAutoscroll()
     update();
 }
 
+// The end of a selecting press. What's selected goes to the primary
+// selection, as on any Linux desktop, for a middle click to paste.
 void TerminalItem::selectRelease(QPointF pos, bool inside)
 {
     m_autoscroll.stop();
     const SelectDrag was = m_selectDrag;
     m_selectDrag = SelectDrag::None;
-    if (!m_core || was != SelectDrag::Gesture)
+    if (!m_core || was == SelectDrag::None)
         return;
-    std::lock_guard lock(m_core->mutex);
-    GhosttyTerminal t = m_core->terminal;
-    if (!t)
-        return;
-    GhosttySelectionGesture g = gestureLocked();
-    GhosttySelectionGestureEvent e = gestureEvent(m_releaseEvent, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
-    if (!g || !e)
-        return;
-    GhosttyPointCoordinate cell{};
-    GhosttyGridRef ref{};
-    const bool onCell = inside && viewportCell(t, pos, m_cellWidth, m_cellHeight, cell) && viewportRef(t, cell, ref);
-    ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, onCell ? &ref : nullptr);
-    ghostty_selection_gesture_event(g, t, e, nullptr);
+    QString text;
+    {
+        std::lock_guard lock(m_core->mutex);
+        GhosttyTerminal t = m_core->terminal;
+        if (!t)
+            return;
+        GhosttySelectionGesture g = was == SelectDrag::Gesture ? gestureLocked() : nullptr;
+        GhosttySelectionGestureEvent e = gestureEvent(m_releaseEvent, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
+        if (g && e) {
+            GhosttyPointCoordinate cell{};
+            GhosttyGridRef ref{};
+            const bool onCell =
+                inside && viewportCell(t, pos, m_cellWidth, m_cellHeight, cell) && viewportRef(t, cell, ref);
+            ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, onCell ? &ref : nullptr);
+            ghostty_selection_gesture_event(g, t, e, nullptr);
+        }
+        text = selectedText(t);
+    }
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    if (!text.isEmpty() && clipboard->supportsSelection())
+        clipboard->setText(text, QClipboard::Selection);
 }
 
 void TerminalItem::mousePressEvent(QMouseEvent *event)
@@ -1433,9 +1498,14 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
         event->accept();
         return;
     }
-    if (event->button() == Qt::LeftButton)
+    if (event->button() == Qt::LeftButton) {
         selectPress(event->position(), event->modifiers() & Qt::ShiftModifier);
-    else if (event->button() == Qt::RightButton)
+    } else if (event->button() == Qt::MiddleButton) {
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        const QString text = clipboard->supportsSelection() ? clipboard->text(QClipboard::Selection) : QString();
+        if (!text.isEmpty())
+            emit pasteRequested(text);
+    } else if (event->button() == Qt::RightButton)
         emit contextMenuRequested(event->position().x(), event->position().y());
     event->accept();
 }

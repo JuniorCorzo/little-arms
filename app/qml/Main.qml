@@ -592,6 +592,14 @@ Window {
     Shortcut { sequence: "Ctrl+-"; enabled: !root.modalOpen; onActivated: root.run("client.font.decrease") }
     Shortcut { sequence: "Ctrl+0"; enabled: !root.modalOpen; onActivated: root.run("client.font.reset") }
     Shortcut {
+        sequence: "Ctrl+Shift+C"
+        enabled: !root.modalOpen
+        onActivated: {
+            const block = panes.focusedBlockId;
+            if (block) clipboardProbe.copyBlockSelection(block);
+        }
+    }
+    Shortcut {
         sequences: ["Ctrl+Shift+V", "Shift+Insert"]
         enabled: !root.modalOpen
         onActivated: {

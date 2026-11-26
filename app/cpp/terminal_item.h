@@ -82,6 +82,10 @@ public:
     // terminal, so every view of a block shares it.
     Q_INVOKABLE bool hasSelection() const;
     Q_INVOKABLE void clearSelection();
+    // Copy the selected text to the clipboard. False if nothing's selected.
+    Q_INVOKABLE bool copySelection() const;
+    // The same for any block, by id, for a shortcut that isn't in the pane.
+    Q_INVOKABLE bool copyBlockSelection(const QString &blockId) const;
 
 signals:
     // Any press in the terminal, whether or not a program tracks the mouse.
@@ -105,6 +109,8 @@ signals:
     void mouseInput(const QString &payloadJson);
     // A right click, for the pane's context menu (item coordinates).
     void contextMenuRequested(qreal x, qreal y);
+    // A middle click: paste this (the primary selection) into the terminal.
+    void pasteRequested(const QString &text);
 
 public slots:
     void onOutput();
