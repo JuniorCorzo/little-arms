@@ -44,7 +44,9 @@ fn client_info(label: &Label) -> ClientInfo {
 pub(super) enum HostCmd {
     /// The host is listed: finish setting up and publish.
     Activate,
-    /// The host is this computer or a duplicate: drop its sessions.
+    /// The host is this computer or a duplicate: drop its sessions and
+    /// hang up, so the same app doesn't show up twice in `client ls`. The
+    /// task stays idle until its wake fires.
     Park,
     /// Show this session. `token` orders shows and hides; updates carry the
     /// last one the task saw, so the hub can tell stale ones apart.
@@ -122,7 +124,10 @@ impl Slot {
         self.key == LOCAL
     }
     fn listed(&self) -> bool {
-        self.cache.is_some() && self.phase != "this_computer" && self.phase != "duplicate"
+        self.cache.is_some() && !self.parked()
+    }
+    fn parked(&self) -> bool {
+        self.phase == "this_computer" || self.phase == "duplicate"
     }
     fn send(&self, cmd: HostCmd) {
         let _ = self.inbox.send(HostInput::Hub(cmd));
@@ -256,6 +261,8 @@ struct HostTask {
     /// Whether the hub has listed this connection (Some(true)), parked it
     /// (Some(false)), or not decided yet.
     decided: Option<bool>,
+    /// Parked by the hub: no connection until `wake` fires.
+    parked: bool,
     ready: bool,
     switched: bool,
 }
@@ -266,6 +273,19 @@ impl HostTask {
         let endpoints = self.endpoints.clone();
         let wake = self.wake.clone();
         loop {
+            if self.parked {
+                loop {
+                    tokio::select! {
+                        _ = wake.notified() => break,
+                        input = inbox.recv() => {
+                            let Some(input) = input else { return };
+                            self.input(input).await;
+                        }
+                    }
+                }
+                self.parked = false;
+                delay = Duration::from_millis(400);
+            }
             // Keep taking commands while connecting, so a slow host still
             // follows show/hide and theme changes.
             let connecting = connect(self.local, &endpoints, client_info(&self.label));
@@ -315,6 +335,9 @@ impl HostTask {
                                 let Some(input) = input else { return };
                                 let undecided = self.decided.is_none();
                                 self.input(input).await;
+                                if self.parked {
+                                    break;
+                                }
                                 if undecided && self.decided.is_some() {
                                     for event in std::mem::take(&mut held) {
                                         self.event(event).await;
@@ -323,6 +346,9 @@ impl HostTask {
                             }
                         }
                         self.flush();
+                    }
+                    if self.parked {
+                        continue;
                     }
                     let lost = HostMsg::Lost { key: self.key.clone(), generation: self.generation, error: "connection closed".into() };
                     if self.hub.send(lost).is_err() {
@@ -346,6 +372,9 @@ impl HostTask {
                     input = inbox.recv() => {
                         let Some(input) = input else { return };
                         self.input(input).await;
+                        if self.parked {
+                            break;
+                        }
                         self.flush();
                     }
                 }
@@ -403,7 +432,10 @@ impl HostTask {
             HostCmd::Park => {
                 // Its sessions are another host's; don't free their emulators.
                 self.decided = Some(false);
-                self.state = None;
+                self.parked = true;
+                if let Some(st) = self.state.take() {
+                    st.control.close();
+                }
             }
             HostCmd::Theme(theme) => {
                 self.theme = Some(theme.clone());
@@ -593,6 +625,7 @@ impl Hub {
             theme: self.theme.clone(),
             token: 0,
             decided: None,
+            parked: false,
             ready: false,
             switched: false,
         };
@@ -876,9 +909,12 @@ impl Hub {
                     return;
                 }
                 if let Some(slot) = self.slot_mut(&key) {
-                    slot.phase = "reconnecting";
-                    slot.error = error;
                     slot.control = None;
+                    // Lost before it heard it was parked; it's idle now.
+                    if !slot.parked() {
+                        slot.phase = "reconnecting";
+                        slot.error = error;
+                    }
                 }
                 self.publish_hosts();
                 self.dirty.sessions = true;
@@ -919,9 +955,9 @@ impl Hub {
             .find(|s| s.key != key && !s.local() && s.listed() && !status["host_id"].is_null() && s.status["host_id"] == status["host_id"])
             .map(|s| s.label.clone());
         let Some(slot) = self.slot_mut(key) else { return };
+        let old_host_id = slot.status["host_id"].clone();
         slot.status = status;
         slot.error.clear();
-        slot.control = Some(control);
         slot.endpoint = Some(endpoint);
         // A saved host whose address leads back to this machine.
         let this_computer = !slot.local() && !local_host_id.is_null() && slot.status["host_id"] == local_host_id;
@@ -929,18 +965,34 @@ impl Hub {
             slot.phase = if this_computer { "this_computer" } else { "duplicate" };
             slot.error = duplicate_of.unwrap_or_default();
             slot.cache = None;
+            slot.control = None;
             slot.send(HostCmd::Park);
             self.dirty.blocks = true;
             self.publish_hosts();
             self.publish_sessions();
             return;
         }
+        slot.control = Some(control);
+        // Reconnected to a different server: a host parked as a copy of the
+        // old one may not be a copy any more.
+        let moved = !old_host_id.is_null() && old_host_id != slot.status["host_id"];
         slot.phase = "online";
         slot.cache.get_or_insert_with(Cache::default);
         slot.send(HostCmd::Activate);
         // The host keeps its last state on screen until its first update.
         self.publish_hosts();
         self.dirty.sessions = true;
+        if moved {
+            self.retry_parked();
+        }
+    }
+
+    /// Have every parked host connect again and see whether it's still a
+    /// copy of another one.
+    fn retry_parked(&self) {
+        for slot in self.slots.iter().filter(|s| s.parked()) {
+            slot.wake.notify_one();
+        }
     }
 
     fn update(&mut self, key: &str, update: Update) {
@@ -1032,6 +1084,7 @@ impl Hub {
     /// Match the slots to the local server's host list.
     fn apply_hosts(&mut self, hosts: Vec<Value>) {
         let mut seen = HashSet::new();
+        let mut changed = false;
         for host in hosts {
             let Some(id) = host["id"].as_str().map(str::to_string) else { continue };
             if id == LOCAL {
@@ -1047,21 +1100,32 @@ impl Hub {
                 .collect();
             match self.slot_mut(&id) {
                 Some(slot) if slot.endpoints == endpoints => {
+                    changed |= slot.record != host;
                     slot.label = label;
                     slot.record = host;
                 }
                 Some(_) => {
                     // The address changed: start over with a new connection.
+                    changed = true;
                     self.drop_slot(&id);
                     self.add_slot(id, host, label, endpoints);
                 }
-                None => self.add_slot(id, host, label, endpoints),
+                None => {
+                    changed = true;
+                    self.add_slot(id, host, label, endpoints);
+                }
             }
         }
         let gone: Vec<String> =
             self.slots.iter().filter(|s| !s.local() && !seen.contains(&s.key)).map(|s| s.key.clone()).collect();
+        changed |= !gone.is_empty();
         for key in gone {
             self.drop_slot(&key);
+        }
+        if changed {
+            // A removed or edited host may have been the one a parked host
+            // copied.
+            self.retry_parked();
         }
         self.slots.sort_by_key(|s| (!s.local(), s.label.to_lowercase()));
         self.publish_hosts();

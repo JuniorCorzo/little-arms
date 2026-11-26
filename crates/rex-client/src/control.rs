@@ -84,6 +84,7 @@ pub struct Control {
     pending: Pending,
     next_id: Arc<AtomicU64>,
     timeout: Duration,
+    stop: Arc<watch::Sender<bool>>,
 }
 
 impl Control {
@@ -173,6 +174,7 @@ impl Control {
 
         // Reader: route responses to their callers and events to the channel.
         let reader_pending = pending.clone();
+        let reader_stop = stop_tx.clone();
         let mut reader_stopped = stop_rx;
         tokio::spawn(async move {
             loop {
@@ -224,11 +226,16 @@ impl Control {
             // Fail everything still waiting so callers don't hang, and stop
             // the writer so later calls fail right away.
             close_pending(&reader_pending);
-            let _ = stop_tx.send(true);
+            let _ = reader_stop.send(true);
         });
 
-        let control =
-            Control { out: out_tx, pending, next_id: Arc::new(AtomicU64::new(1)), timeout: CALL_TIMEOUT };
+        let control = Control {
+            out: out_tx,
+            pending,
+            next_id: Arc::new(AtomicU64::new(1)),
+            timeout: CALL_TIMEOUT,
+            stop: stop_tx,
+        };
         Ok((control, welcome, event_rx))
     }
 
@@ -260,6 +267,12 @@ impl Control {
     pub fn with_timeout(mut self, timeout: Duration) -> Control {
         self.timeout = timeout;
         self
+    }
+
+    /// Hang up. Every clone stops working, calls still waiting fail, and
+    /// the socket closes.
+    pub fn close(&self) {
+        let _ = self.stop.send(true);
     }
 
     /// Whether the connection has gone away.
@@ -396,6 +409,29 @@ mod tests {
         assert!(matches!(err, Error::Closed), "{err}");
         assert!(control.is_closed());
         assert!(matches!(control.call("server.status", json!({})).await, Err(Error::Closed)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn close_hangs_up() {
+        let dir = std::env::temp_dir().join(format!("rex-client-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sock");
+        let _hang_up = mute_server(&path).await;
+        let (control, _welcome, mut events) = Control::connect_unix(&path, info()).await.unwrap();
+        let waiting = {
+            let control = control.clone();
+            tokio::spawn(async move { control.call("session.list", json!({})).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        control.close();
+        let err = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap().unwrap_err();
+        assert!(matches!(err, Error::Closed), "{err}");
+        // The reader is gone too, so the event channel ends.
+        assert!(tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().is_none());
+        assert!(control.is_closed());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
