@@ -410,8 +410,9 @@ Window {
     // Ctrl+Space as the leader. A binding in init.lua will replace these once
     // the client reads its keymap from the server.
     Shortcut { sequence: "Ctrl+Space"; enabled: !root.modalOpen; onActivated: root.startLeader() }
-    Shortcut { sequence: "Ctrl+Shift+P"; onActivated: root.run("client.palette.toggle") }
-    Shortcut { sequence: "Ctrl+,"; onActivated: root.run("client.settings") }
+    // The host sheet sits above both; it keeps the keyboard until it closes.
+    Shortcut { sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open; onActivated: root.run("client.palette.toggle") }
+    Shortcut { sequence: "Ctrl+,"; enabled: !hostSheet.open; onActivated: root.run("client.settings") }
     Shortcut { sequence: "Ctrl+Shift+K"; enabled: !root.modalOpen; onActivated: root.run("session.switch") }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: !root.modalOpen; onActivated: root.run("session.new") }
     Shortcut { sequence: "Ctrl+Shift+T"; enabled: !root.modalOpen; onActivated: root.run("client.tab.new") }
