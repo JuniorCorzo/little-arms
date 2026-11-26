@@ -13,10 +13,13 @@ const QML: &[&str] = &[
     "qml/Icon.qml",
     "qml/IconButton.qml",
     "qml/ProgramIcon.qml",
+    "qml/HostSheet.qml",
+    "qml/settings/ServerPage.qml",
+    "qml/settings/RemoteHostsPage.qml",
 ];
 
 // Shared design tokens and settings, as QML singletons.
-const SINGLETONS: &[&str] = &["qml/Style.qml", "qml/Prefs.qml"];
+const SINGLETONS: &[&str] = &["qml/Style.qml", "qml/Prefs.qml", "qml/Remote.qml"];
 
 // Plain JS libraries ride along as resources at the module's path.
 const JS: &[&str] = &["qml/Actions.js", "qml/Icons.js"];

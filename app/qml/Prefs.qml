@@ -17,4 +17,6 @@ Settings {
     property string lastSessionId: ""
     // JSON list of session ids collapsed in the sidebar.
     property string collapsedSessions: "[]"
+    // Hide hosts that aren't connected from the sidebar.
+    property bool sidebarOnlyOnlineHosts: false
 }

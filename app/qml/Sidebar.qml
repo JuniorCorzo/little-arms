@@ -12,12 +12,121 @@ Item {
     property bool onRight: false
     signal paletteRequested(string page, string sessionId)
     signal newSessionRequested()
+    signal settingsRequested(string page)
 
     property string filter: ""
     property bool filtering: false
     property var collapsed: JSON.parse(Prefs.collapsedSessions || "[]")
 
     function isCollapsed(id) { return collapsed.indexOf(id) >= 0; }
+
+    // Hosts: headers appear once there's a remote host, like Rex's "This Mac".
+    function hostShown(key) {
+        const h = Remote.host(key);
+        return !Prefs.sidebarOnlyOnlineHosts || !h || h.local || h.state === "online";
+    }
+    function hostMenu(h, item, x, y) {
+        const items = [
+            { title: "New Session", icon: "gallery-vertical-end", enabled: h.state === "online",
+              run: () => Workspace.runAction("session.new", JSON.stringify({ host: h.key })) },
+        ];
+        if (!h.local) {
+            items.push({ title: "Reconnect", icon: "refresh-cw", enabled: h.state !== "online", run: () => Workspace.retryHost(h.key) });
+            items.push({ separator: true });
+            items.push({ title: "Edit Host…", icon: "pencil", run: () => Remote.editHost(h) });
+            items.push({ title: "Remove Host", icon: "trash-2", run: () => Remote.removeHost(h.key) });
+        }
+        items.push({ separator: true });
+        items.push({ title: h.local ? "Server Settings…" : "Remote Hosts Settings…", icon: h.local ? "server" : "globe",
+                     run: () => sidebar.settingsRequested(h.local ? "server" : "remote-hosts") });
+        hostMenuPopup.items = items;
+        hostMenuPopup.openAt(item, x, y);
+    }
+    function openHostsMenu(anchor) {
+        const items = [];
+        for (const h of Remote.remoteHosts) {
+            if (h.state === "this_computer" || h.state === "duplicate") continue;
+            items.push({ title: h.label, icon: "server", shortcut: Remote.stateLabel(h), run: () => Remote.openHost(h, sidebar.sessions) });
+        }
+        if (items.length) items.push({ separator: true });
+        items.push({ title: "Show Only Online Hosts", icon: Prefs.sidebarOnlyOnlineHosts ? "check" : "",
+                     run: () => Prefs.sidebarOnlyOnlineHosts = !Prefs.sidebarOnlyOnlineHosts });
+        items.push({ separator: true });
+        items.push({ title: "Add Remote Host…", icon: "plus", run: () => Remote.addHost() });
+        items.push({ title: "Remote Hosts Settings…", icon: "globe", run: () => sidebar.settingsRequested("remote-hosts") });
+        hostMenuPopup.items = items;
+        let h = 10;
+        for (const i of items) h += i.separator ? 9 : 26;
+        hostMenuPopup.openAt(anchor, 0, -h - 6);
+    }
+
+    component HostHeader: Item {
+        id: hh
+        property var host: null
+        property Item owner: null      // the sidebar; inline components can't see its id
+        width: parent ? parent.width : 0
+        height: 28
+        readonly property bool online: !!host && (host.local || host.state === "online")
+        HoverHandler { id: hhHover }
+        Icon {
+            id: hhIcon
+            anchors.left: parent.left
+            anchors.leftMargin: 18
+            anchors.verticalCenter: parent.verticalCenter
+            name: hh.host && hh.host.local ? "laptop" : "server"
+            size: 14
+            color: hh.online ? Style.t.text : Style.t.textTertiary
+        }
+        Text {
+            id: hhLabel
+            anchors.left: hhIcon.right
+            anchors.leftMargin: 7
+            anchors.right: hhButtons.left
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            text: Remote.hostName(hh.host) + (hh.host && !hh.online ? "  <font color=\"" + Style.t.textTertiary + "\">"
+                  + Remote.stateLabel(hh.host) + "</font>" : "")
+            textFormat: Text.StyledText
+            elide: Text.ElideRight
+            color: hh.online ? Style.t.text : Style.t.textSecondary
+            font.family: Style.uiFont
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+            renderType: Text.NativeRendering
+        }
+        Rectangle {
+            visible: !!hh.host && !hh.host.local
+            x: hhIcon.x + hhIcon.width - 3
+            y: hhIcon.y + hhIcon.height - 5
+            width: 7; height: 7; radius: 3.5
+            border.width: 1.5
+            border.color: Style.t.chrome
+            color: !hh.host ? "transparent" : hh.host.state === "online" ? "#3fb950"
+                 : hh.host.state === "offline" ? "#e5534b" : "#e0a030"
+        }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: mouse => {
+                if (mouse.button === Qt.RightButton) hh.owner.hostMenu(hh.host, hh, mouse.x, mouse.y);
+                else if (!hh.online) Workspace.retryHost(hh.host.key);
+            }
+        }
+        Row {
+            id: hhButtons
+            anchors.right: parent.right
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            opacity: hhHover.hovered ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
+            IconButton {
+                implicitWidth: 22; implicitHeight: 22; iconSize: 14
+                icon: hh.online ? "circle-plus" : "refresh-cw"
+                onClicked: hh.online ? Workspace.runAction("session.new", JSON.stringify({ host: hh.host.key }))
+                                     : Workspace.retryHost(hh.host.key)
+            }
+        }
+    }
     function toggleCollapsed(id) {
         const next = collapsed.slice();
         const at = next.indexOf(id);
@@ -106,7 +215,7 @@ Item {
                     { title: "Close Session", icon: "x", run: () => Workspace.runAction("session.close", "{}") },
                     { separator: true },
                     { title: "New Session", icon: "gallery-vertical-end", shortcut: "Ctrl+Shift+N", run: () => sidebar.newSessionRequested() },
-                    { title: "Add Remote Host…", icon: "globe", enabled: false },
+                    { title: "Add Remote Host…", icon: "globe", run: () => Remote.addHost() },
                     { separator: true },
                     { title: "Toolbar Layout…", icon: "panel-left", run: () => sidebar.paletteRequested("toolbar-layout", "") },
                 ];
@@ -124,10 +233,19 @@ Item {
                 delegate: Column {
                     id: group
                     required property var modelData
+                    required property int index
                     readonly property string sid: modelData.session_id
                     readonly property bool collapsed: sidebar.isCollapsed(sid)
+                    readonly property bool firstOfHost: index === 0 || sidebar.sessions[index - 1].host !== modelData.host
+                    visible: sidebar.hostShown(modelData.host)
                     width: groups.width
                     spacing: 2
+
+                    HostHeader {
+                        visible: Remote.hasRemotes && group.firstOfHost
+                        host: Remote.host(group.modelData.host)
+                        owner: sidebar
+                    }
 
                     // Session header: its label, with new-tab and collapse on hover.
                     Item {
@@ -258,6 +376,18 @@ Item {
                     }
                 }
             }
+
+            // Remote hosts with no sessions to show: away, connecting, or empty.
+            Repeater {
+                model: Remote.remoteHosts.filter(h => h.state !== "this_computer" && h.state !== "duplicate"
+                                                 && !sidebar.sessions.some(s => s.host === h.key)
+                                                 && sidebar.hostShown(h.key))
+                delegate: HostHeader {
+                    required property var modelData
+                    host: modelData
+                    owner: sidebar
+                }
+            }
         }
     }
 
@@ -284,10 +414,11 @@ Item {
             x: sidebar.onRight ? 10 : parent.width - width - 10
             spacing: 2
             IconButton { icon: "gallery-vertical-end"; onClicked: sidebar.newSessionRequested() }
-            IconButton { icon: "globe"; restOpacity: 0.35 }
+            IconButton { id: globe; icon: "globe"; onClicked: sidebar.openHostsMenu(globe) }
         }
     }
 
     ContextMenu { id: sessionMenu }
     ContextMenu { id: sidebarMenu }
+    ContextMenu { id: hostMenuPopup }
 }
