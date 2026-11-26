@@ -997,13 +997,21 @@ impl Hub {
             }
             Command::OpenLink(block, url) => {
                 // The host whose terminal it is, not necessarily the shown one.
+                // A pane no host lists any more (its host was removed) opens
+                // nothing: guessing a host could open a remote host's link
+                // on this computer.
                 let host = self
                     .slots
                     .iter()
                     .find(|s| s.listed() && s.cache.as_ref().is_some_and(|c| c.blocks.contains_key(&block)))
-                    .map(|s| s.key.clone())
-                    .unwrap_or_else(|| self.active.clone());
-                self.send(&host, HostCmd::Command(Command::OpenLink(block, url)));
+                    .map(|s| s.key.clone());
+                match host {
+                    Some(host) => self.send(&host, HostCmd::Command(Command::OpenLink(block, url))),
+                    None => {
+                        let (url, error) = (QString::from(&url), QString::from("that terminal is gone"));
+                        let _ = self.qt.queue(move |ws| ws.link_ready(QString::default(), QString::default(), url, false, error));
+                    }
+                }
             }
             Command::RetryHost(host) => {
                 if let Some(slot) = self.slot(&host) {

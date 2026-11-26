@@ -57,7 +57,10 @@ impl Link {
                 None => (hostport, None),
             }
         };
-        if host.is_empty() {
+        // A DNS name may end in the root's dot ("localhost."); it names the
+        // same host.
+        let host = if host.starts_with('[') { host } else { host.strip_suffix('.').unwrap_or(host) };
+        if host.is_empty() || host.ends_with('.') {
             return None;
         }
         let scheme = scheme.to_ascii_lowercase();
@@ -175,11 +178,14 @@ impl Forwards {
                 None => {
                     let id = inner.next;
                     inner.next += 1;
-                    let target_url = link.rewrite(url, &target);
+                    // Only host:port goes to rex: the URL's path, query and
+                    // any userinfo can hold secrets, and a child's arguments
+                    // are readable by anyone on this computer for as long as
+                    // the forward runs. The full URL stays here.
                     #[cfg(test)]
-                    let child = spawn(inner.program.as_deref().unwrap_or("rex".as_ref()), server, session, &target_url)?;
+                    let child = spawn(inner.program.as_deref().unwrap_or("rex".as_ref()), server, session, &target)?;
                     #[cfg(not(test))]
-                    let child = spawn("rex".as_ref(), server, session, &target_url)?;
+                    let child = spawn("rex".as_ref(), server, session, &target)?;
                     let (tx, rx) = watch::channel(Phase::Starting);
                     let (stop, stopped) = oneshot::channel();
                     inner.by_target.insert(target.clone(), Entry { id, phase: rx.clone(), _stop: stop });
@@ -198,7 +204,7 @@ impl Forwards {
     }
 }
 
-fn spawn(program: &std::path::Path, server: &str, session: Option<&str>, target_url: &str) -> Result<Child, String> {
+fn spawn(program: &std::path::Path, server: &str, session: Option<&str>, target: &str) -> Result<Child, String> {
     let mut cmd = Command::new(program);
     // Flags as one word each, so no value can read as another flag.
     cmd.arg(format!("--server={server}"))
@@ -208,7 +214,7 @@ fn spawn(program: &std::path::Path, server: &str, session: Option<&str>, target_
     if let Some(s) = session {
         cmd.arg(format!("--session={s}"));
     }
-    cmd.arg(target_url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg(target).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // If the app dies without stopping it, the forward goes too.
     // SAFETY: prctl is async-signal-safe and touches nothing but this process.
     unsafe {
@@ -320,7 +326,11 @@ mod tests {
         assert_eq!(Link::parse("http://0.0.0.0:3000/").unwrap().target(), "localhost:3000");
         assert_eq!(Link::parse("http://[::]:3000/").unwrap().target(), "localhost:3000");
         assert_eq!(Link::parse("HTTP://LocalHost:1").unwrap().host, "localhost");
-        for bad in ["localhost:3000", "http://", "http://:80", "http://x:99999", "http://x:0", "http://[::1]x", "gopher://x"] {
+        let dotted = Link::parse("http://localhost.:5173/x").unwrap();
+        assert_eq!((dotted.target(), dotted.is_local_web()), ("localhost:5173".into(), true));
+        assert_eq!(dotted.rewrite("http://localhost.:5173/x", "localhost:9"), "http://localhost:9/x");
+        assert!(Link::parse("http://127.0.0.1.:80").unwrap().is_local_web());
+        for bad in ["localhost:3000", "http://", "http://:80", "http://x:99999", "http://x:0", "http://[::1]x", "gopher://x", "http://.:80", "http://localhost..:80"] {
             assert!(Link::parse(bad).is_none(), "{bad}");
         }
     }
@@ -337,10 +347,10 @@ for last; do :; done
 echo $$ >> {d}/pids
 printf '%s\n' "$@" > {d}/args
 case "$last" in
-  *:9/*) echo "Error: no such port" >&2; exit 3 ;;
+  *:9) echo "Error: no such port" >&2; exit 3 ;;
 esac
-# Swap the target's host:port for where this "forward" listens.
-echo "$last" | sed -E 's#//[^/]+#//localhost:40001#'
+# rex takes host:port as http, and prints it with where it listens.
+echo "http://localhost:40001"
 trap 'echo term >> {d}/terms; exit 0' TERM
 while :; do sleep 0.05; done
 "#,
@@ -371,7 +381,7 @@ while :; do sleep 0.05; done
             assert_eq!(
                 args.lines().collect::<Vec<_>>(),
                 ["--server=ssh://box", "--autostart=false", "--color=never", "forward", "open", "--url-only",
-                 "--session=s1", "http://localhost:5173/app?x=1"]
+                 "--session=s1", "localhost:5173"]
             );
             // The same target again reuses the forward, with the new path,
             // however the link names the server's own address.

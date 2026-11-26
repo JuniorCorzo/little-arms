@@ -477,6 +477,7 @@ Window {
 
     LinkNotice {
         id: linkNotice
+        maxWidth: panes.width - 32
         anchors.horizontalCenter: panes.horizontalCenter
         anchors.bottom: panes.bottom
         anchors.bottomMargin: 14

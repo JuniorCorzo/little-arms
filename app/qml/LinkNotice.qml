@@ -25,7 +25,8 @@ Rectangle {
         hideTimer.restart();
     }
 
-    readonly property real maxWidth: (parent ? parent.width : 400) - 32
+    // The widest it may be; Main sizes it to the pane area it centers on.
+    property real maxWidth: 400
     width: row.implicitWidth + 28
     height: 34
     radius: Style.capsule(34)
