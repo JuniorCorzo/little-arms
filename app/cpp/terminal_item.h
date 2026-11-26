@@ -32,7 +32,7 @@ class TerminalItem : public QQuickItem
     // Our theme's 16 ANSI colors. A terminal another client owns carries
     // that client's palette; while we draw it on our card, ANSI colors the
     // program didn't redefine come from here instead.
-    Q_PROPERTY(QVariantList palette READ palette WRITE setPalette NOTIFY colorsChanged)
+    Q_PROPERTY(QVariantList ansiPalette READ ansiPalette WRITE setAnsiPalette NOTIFY colorsChanged)
     Q_PROPERTY(QColor foreground READ foreground WRITE setForeground NOTIFY colorsChanged)
     Q_PROPERTY(QColor cursorColor READ cursorColor WRITE setCursorColor NOTIFY colorsChanged)
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
@@ -55,8 +55,8 @@ public:
     QColor background() const { return m_background; }
     void setBackground(const QColor &c);
     QColor themeBackground() const { return m_themeBackground; }
-    QVariantList palette() const { return m_paletteList; }
-    void setPalette(const QVariantList &list);
+    QVariantList ansiPalette() const { return m_paletteList; }
+    void setAnsiPalette(const QVariantList &list);
     void setThemeBackground(const QColor &c);
     QColor foreground() const { return m_foreground; }
     void setForeground(const QColor &c);

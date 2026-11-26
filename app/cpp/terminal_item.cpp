@@ -264,7 +264,7 @@ void TerminalItem::setFontSize(qreal size)
     emit fontChanged();
 }
 
-void TerminalItem::setPalette(const QVariantList &list)
+void TerminalItem::setAnsiPalette(const QVariantList &list)
 {
     if (list == m_paletteList) return;
     m_paletteList = list;
@@ -576,6 +576,18 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             if (ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &rgb) == GHOSTTY_SUCCESS) {
                 cell.bg = toQColor(rgb);
                 cell.hasBg = true;
+                // A cleared cell (EL/ED with a palette background) keeps its
+                // index in the raw cell, not in a style.
+                GhosttyCellContentTag tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
+                GhosttyColorPaletteIndex index = 0;
+                if (ghostty_cell_get(raw, GHOSTTY_CELL_DATA_CONTENT_TAG, &tag) == GHOSTTY_SUCCESS
+                    && tag == GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE
+                    && ghostty_cell_get(raw, GHOSTTY_CELL_DATA_COLOR_PALETTE, &index) == GHOSTTY_SUCCESS) {
+                    GhosttyStyleColor c{};
+                    c.tag = GHOSTTY_STYLE_COLOR_PALETTE;
+                    c.value.palette = index;
+                    cell.bg = ansi(c, cell.bg);
+                }
             }
 
             bool styled = false;

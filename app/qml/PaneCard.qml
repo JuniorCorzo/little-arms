@@ -193,7 +193,7 @@ Item {
         fontSize: card.fontSize
         background: card.surface
         themeBackground: Style.t.background
-        palette: Style.t.palette || []
+        ansiPalette: Style.t.palette || []
         foreground: Style.t.text
         cursorColor: Style.t.brightForeground
         active: card.focused

@@ -323,16 +323,11 @@ void TerminalCore::handleRexMessage(const QByteArray &json)
             ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &rgb);
         const QJsonArray palette = msg.value(u"palette").toArray();
         if (!palette.isEmpty()) {
-            GhosttyColorRgb colors[256];
-            GhosttyRenderState state = nullptr;
-            // Start from the terminal's current palette and overlay the changes.
-            if (ghostty_render_state_new(nullptr, &state) == GHOSTTY_SUCCESS) {
-                ghostty_render_state_update(state, terminal);
-                GhosttyRenderStateColors current = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
-                ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLORS, &current);
-                std::memcpy(colors, current.palette, sizeof(colors));
-                ghostty_render_state_free(state);
-            }
+            // Start from the default palette (not the effective one, which
+            // holds a program's OSC 4 changes) and overlay the theme's, so a
+            // program's later reset still goes back to the theme's color.
+            GhosttyColorRgb colors[256] = {};
+            ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, colors);
             for (const auto &entry : palette) {
                 const QStringList parts = entry.toString().split(u'=');
                 bool ok = false;
