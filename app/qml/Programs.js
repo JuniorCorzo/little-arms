@@ -41,7 +41,11 @@ function exists(name) {
 function glyphFor(program, title) {
     var p = String(program || "").toLowerCase().replace(/^-/, "");
     var t = String(title || "");
-    if (/^[✳✶✻✽✢·*]\s/.test(t) || /claude code/i.test(t) || /^\d+\.\d+\.\d+$/.test(p))
+    // The title only counts when the process could be Claude Code (unknown,
+    // or the node it runs on): a shell titled "* Build output" is a shell.
+    if (/^\d+\.\d+\.\d+$/.test(p) || p === "claude" || aliases[p] === "claude")
+        return "claude";
+    if ((!p || p === "node") && (/^[✳✶✻✽✢·*]\s/.test(t) || /claude code/i.test(t)))
         return "claude";
     if (!p || shells[p])
         return "terminal";
@@ -95,9 +99,9 @@ function windowBlockIds(window) {
         return window.block_ids;
     var out = [];
     var layers = window.layers || [];
+    // Minimized floating panes count, as they do in the sessions list: a
+    // pane waiting for you still marks its tab while it's tucked away.
     for (var i = 0; i < layers.length; i++) {
-        if (layers[i].state === "minimized")
-            continue;
         var blocks = layers[i].blocks || [];
         for (var j = 0; j < blocks.length; j++)
             out.push(blocks[j].block_id);
