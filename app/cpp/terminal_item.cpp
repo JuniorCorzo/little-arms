@@ -1193,6 +1193,8 @@ void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
         return;
     }
     if (!event->commitString().isEmpty()) {
+        // Committed text is typing, so it clears the selection too.
+        clearSelection();
         scrollToBottom();
         emit textInput(event->commitString());
     }
@@ -1419,6 +1421,8 @@ void TerminalItem::selectDrag(QPointF pos)
                 sel.end = ref;
                 ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, &sel);
             }
+            // Past the top or bottom, scroll as a plain drag does.
+            autoscroll = pos.y() < 0 || pos.y() >= height();
         } else {
             GhosttySelectionGesture g = gestureLocked();
             GhosttySelectionGestureEvent e = gestureEvent(m_dragEvent, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
@@ -1456,13 +1460,38 @@ void TerminalItem::selectDrag(QPointF pos)
 // carry the selection to the row now under the pointer.
 void TerminalItem::selectAutoscroll()
 {
-    if (!m_core || m_selectDrag != SelectDrag::Gesture) {
+    if (!m_core || m_selectDrag == SelectDrag::None) {
         m_autoscroll.stop();
         return;
     }
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     bool more = false;
-    {
+    if (m_selectDrag == SelectDrag::Extend) {
+        // A Shift drag has no gesture: scroll a row ourselves and move the
+        // far end to the edge row under the pointer. The anchor stays put.
+        const bool up = m_selectPos.y() < 0;
+        more = up || m_selectPos.y() >= height();
+        std::lock_guard lock(m_core->mutex);
+        GhosttyTerminal t = m_core->terminal;
+        GhosttySelection sel{};
+        if (more && t && ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS) {
+            GhosttyTerminalScrollViewport delta{};
+            delta.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
+            delta.value.delta = up ? -1 : 1;
+            ghostty_terminal_scroll_viewport(t, delta);
+            GhosttyPointCoordinate cell{};
+            GhosttyGridRef ref{};
+            // Untracked refs only last until the terminal changes, so read
+            // the selection again after the scroll.
+            if (viewportCell(t, m_selectPos, m_cellWidth, m_cellHeight, cell) && viewportRef(t, cell, ref)
+                && ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS) {
+                sel.end = ref;
+                ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, &sel);
+            }
+        } else {
+            more = false;
+        }
+    } else {
         std::lock_guard lock(m_core->mutex);
         GhosttyTerminal t = m_core->terminal;
         GhosttyPointCoordinate cell{};
