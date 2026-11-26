@@ -1,6 +1,7 @@
 #include "terminal_core.h"
 #include "notifier.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -15,7 +16,14 @@ std::mutex g_registryMutex;
 QHash<QString, std::shared_ptr<TerminalCore>> g_registry;
 // Released blocks: the stream generation at release. Older streams still
 // starting up mustn't recreate them.
-QHash<QString, uint64_t> g_floors;
+struct Floor {
+    uint64_t generation;
+    qint64 at; // ms since epoch
+};
+QHash<QString, Floor> g_floors;
+// A stream starts (data.connect, then the socket) within two call
+// timeouts, about 40s; after that no older stream can still begin.
+constexpr qint64 kFloorLifetimeMs = 120000;
 
 const QByteArray kApcStart = QByteArrayLiteral("\x1b_rex1;");
 const QByteArray kSt = QByteArrayLiteral("\x1b\\");
@@ -72,15 +80,18 @@ void TerminalCore::drop(const QString &blockId, uint64_t floor)
 {
     std::lock_guard lock(g_registryMutex);
     g_registry.remove(blockId);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = g_floors.begin(); it != g_floors.end();)
+        it = now - it->at > kFloorLifetimeMs ? g_floors.erase(it) : std::next(it);
     if (floor)
-        g_floors[blockId] = floor;
+        g_floors[blockId] = {floor, now};
 }
 
 std::shared_ptr<TerminalCore> TerminalCore::forStream(const QString &blockId, uint64_t generation)
 {
     std::lock_guard lock(g_registryMutex);
     if (auto floor = g_floors.find(blockId); floor != g_floors.end()) {
-        if (generation < *floor)
+        if (generation < floor->generation)
             return nullptr;
         g_floors.erase(floor);
     }

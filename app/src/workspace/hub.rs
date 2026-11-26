@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
 
-use super::{order_from, qobject, Command, Dirty, HostInput, State, SHELL};
+use super::{order_from, qobject, Command, Dirty, HostInput, SharedOpened, State, SHELL};
 
 pub(super) const LOCAL: &str = "local";
 
@@ -207,6 +207,8 @@ struct Slot {
     endpoint: Option<Endpoint>,
     control: Option<Control>,
     cache: Option<Cache>,
+    /// The blocks the host's task opened streams for; see `Opened`.
+    opened: SharedOpened,
     generation: u64,
     /// The last show/hide token sent to this host.
     token: u64,
@@ -352,6 +354,7 @@ struct HostTask {
     label: Label,
     hub: mpsc::UnboundedSender<HostMsg>,
     me: mpsc::UnboundedSender<HostInput>,
+    opened: SharedOpened,
     state: Option<State>,
     theme: Option<Value>,
     /// The last show/hide token from the hub.
@@ -413,7 +416,7 @@ impl HostTask {
                     match self.state.as_mut() {
                         Some(st) => st.rebind(control.clone(), endpoint.clone(), &boot),
                         None => {
-                            let mut st = State::new(control.clone(), endpoint.clone(), self.local, self.me.clone());
+                            let mut st = State::new(control.clone(), endpoint.clone(), self.local, self.me.clone(), self.opened.clone());
                             st.rebind(control.clone(), endpoint.clone(), &boot);
                             self.state = Some(st);
                         }
@@ -656,7 +659,13 @@ impl HostTask {
 }
 
 impl State {
-    fn new(control: Control, endpoint: Endpoint, local: bool, inbox: mpsc::UnboundedSender<HostInput>) -> State {
+    fn new(
+        control: Control,
+        endpoint: Endpoint,
+        local: bool,
+        inbox: mpsc::UnboundedSender<HostInput>,
+        opened: SharedOpened,
+    ) -> State {
         State {
             control,
             endpoint,
@@ -675,6 +684,7 @@ impl State {
             theme: None,
             known: HashSet::new(),
             inbox,
+            opened,
         }
     }
 
@@ -724,6 +734,7 @@ impl Hub {
         let generation = self.next_generation;
         self.next_generation += 1;
         let wake = Arc::new(Notify::new());
+        let opened = SharedOpened::default();
         let (inbox, inbox_rx) = mpsc::unbounded_channel();
         let task = HostTask {
             key: key.clone(),
@@ -741,6 +752,7 @@ impl Hub {
             parked: false,
             ready: false,
             switched: false,
+            opened: opened.clone(),
         };
         let task = tokio::spawn(task.run(inbox_rx)).abort_handle();
         self.slots.push(Slot {
@@ -759,6 +771,7 @@ impl Hub {
             wake,
             inbox,
             task,
+            opened,
         });
         // Local first, then remote hosts by label.
         self.slots.sort_by_key(|s| (!s.local(), s.label.to_lowercase()));
@@ -1257,14 +1270,22 @@ impl Hub {
         let Some(pos) = self.slots.iter().position(|s| s.key == key) else { return };
         // Dropping the slot stops its task, which stops its streams.
         let slot = self.slots.remove(pos);
+        // Free the host's emulators: every block it opened a stream for and
+        // every block it published, unless another host lists the same
+        // blocks (the same server reached two ways). Marking it torn down
+        // first stops the task opening another stream meanwhile.
+        let mut mine: HashSet<String> = {
+            let mut opened = slot.opened.lock().unwrap();
+            opened.torn_down = true;
+            std::mem::take(&mut opened.blocks)
+        };
         if let Some(cache) = &slot.cache {
-            // Free the host's emulators, unless another host lists the same
-            // blocks (the same server reached two ways).
-            let elsewhere: HashSet<&String> =
-                self.slots.iter().filter_map(|s| s.cache.as_ref()).flat_map(|c| c.blocks.keys()).collect();
-            for block in cache.blocks.keys().filter(|b| !elsewhere.contains(b)) {
-                super::release_terminal(block);
-            }
+            mine.extend(cache.blocks.keys().cloned());
+        }
+        let elsewhere: HashSet<&String> =
+            self.slots.iter().filter_map(|s| s.cache.as_ref()).flat_map(|c| c.blocks.keys()).collect();
+        for block in mine.iter().filter(|b| !elsewhere.contains(b)) {
+            super::release_terminal(block);
         }
         drop(slot);
         if self.active == key {

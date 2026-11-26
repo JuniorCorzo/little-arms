@@ -12,7 +12,7 @@ mod hub;
 
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
@@ -304,6 +304,17 @@ impl Drop for Stream {
     }
 }
 
+/// Every block a host has opened a terminal stream for, shared between its
+/// task and the hub. When the hub removes the host it marks this torn down,
+/// so no new stream starts, and frees each block from it: the task's own
+/// list, not the last thing it published, which can lag behind.
+#[derive(Default)]
+struct Opened {
+    torn_down: bool,
+    blocks: HashSet<String>,
+}
+type SharedOpened = Arc<Mutex<Opened>>;
+
 /// One server's sessions: the local one or a remote host. Each host's
 /// state lives in its own task (see `hub`), so a slow host only slows itself.
 struct State {
@@ -334,6 +345,7 @@ struct State {
     known: HashSet<String>,
     /// This host's task, for streams to report back to.
     inbox: mpsc::UnboundedSender<HostInput>,
+    opened: SharedOpened,
 }
 
 fn window_of(view: &Value, window_id: &str) -> Option<Value> {
@@ -525,6 +537,7 @@ impl State {
             if std::env::var_os("LITTLE_ARMS_DEBUG").is_some() {
                 eprintln!("little-arms: released {gone}");
             }
+            self.opened.lock().unwrap().blocks.remove(gone);
             release_terminal(gone);
         }
         self.known = now;
@@ -597,6 +610,16 @@ impl State {
     }
 
     fn open_stream(&mut self, session: String, block: String) {
+        // Under the lock, so the hub's teardown sees either this stream (and
+        // its generation below its floor) or a host that won't open more.
+        let generation = {
+            let mut opened = self.opened.lock().unwrap();
+            if opened.torn_down {
+                return;
+            }
+            opened.blocks.insert(block.clone());
+            STREAM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        };
         let id = self.next_stream;
         self.next_stream += 1;
         let control = self.control.clone();
@@ -604,7 +627,6 @@ impl State {
         let inbox = self.inbox.clone();
         let connection = self.connection;
         let key = block.clone();
-        let generation = STREAM_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let task = tokio::spawn(async move {
             let started = Instant::now();
             let opened = run_stream(&control, &endpoint, &session, &block, generation).await;
