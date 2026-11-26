@@ -118,18 +118,41 @@ Column {
                             font.pixelSize: 13
                             renderType: Text.NativeRendering
                         }
-                        Text {
+                        // The status elides on its own, so a long message
+                        // can't push the session's name out of the row.
+                        Item {
                             width: parent.width
-                            text: Activity.stateLabel(row.modelData)
-                                  + (row.modelData.message ? " · " + row.modelData.message : "")
-                                  + (list.grouping === "session" && !row.modelData.unread ? "" : "  ·  " + row.modelData.sessionLabel)
-                            elide: Text.ElideRight
-                            textFormat: Text.PlainText
-                            color: row.modelData.state === "blocked" ? Style.t.accent
-                                 : row.modelData.state === "error" ? Style.t.palette[1] : Style.t.textSecondary
-                            font.family: Style.uiFont
-                            font.pixelSize: 11
-                            renderType: Text.NativeRendering
+                            height: status.implicitHeight
+                            readonly property bool showsSession: !(list.grouping === "session" && !row.modelData.unread)
+                            Text {
+                                id: status
+                                anchors.left: parent.left
+                                anchors.right: sessionName.visible ? sessionName.left : parent.right
+                                anchors.rightMargin: sessionName.visible ? 6 : 0
+                                text: Activity.stateLabel(row.modelData)
+                                      + (row.modelData.message ? " · " + row.modelData.message : "")
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                color: row.modelData.state === "blocked" ? Style.t.accent
+                                     : row.modelData.state === "error" ? Style.t.palette[1] : Style.t.textSecondary
+                                font.family: Style.uiFont
+                                font.pixelSize: 11
+                                renderType: Text.NativeRendering
+                            }
+                            Text {
+                                id: sessionName
+                                visible: parent.showsSession && text !== ""
+                                anchors.right: parent.right
+                                // Up to half the row; the status gets the rest.
+                                width: Math.min(implicitWidth, parent.width / 2)
+                                text: row.modelData.sessionLabel || ""
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                color: Style.t.textTertiary
+                                font.family: Style.uiFont
+                                font.pixelSize: 11
+                                renderType: Text.NativeRendering
+                            }
                         }
                     }
                     MouseArea {

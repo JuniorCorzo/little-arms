@@ -527,6 +527,14 @@ impl State {
             .map(str::to_string)
     }
 
+    /// The attached session that holds a tab, preferring the one on screen.
+    fn session_of_window(&self, window: &str) -> Option<String> {
+        if self.views.get(&self.current).is_some_and(|v| window_of(v, window).is_some()) {
+            return Some(self.current.clone());
+        }
+        self.views.iter().find(|(_, v)| window_of(v, window).is_some()).map(|(id, _)| id.clone())
+    }
+
     fn terminal_blocks(view: &Value) -> Vec<String> {
         let mut out = Vec::new();
         for window in view["windows"].as_array().into_iter().flatten() {
@@ -1152,16 +1160,31 @@ impl State {
                 return Err(rex_client::Error::Protocol(format!("{key} must be a string")));
             }
         }
-        // A request that names a pane but not its session acts in that pane's
-        // session, not the one on screen.
+        if args.get("wrap").is_some_and(|v| !v.is_boolean()) {
+            return Err(rex_client::Error::Protocol("wrap must be true or false".into()));
+        }
+        // A request that names a pane or tab but not its session acts in that
+        // pane's or tab's session, not the one on screen.
         let s = args["session_id"]
             .as_str()
             .map(str::to_string)
             .or_else(|| args["block_id"].as_str().and_then(|b| self.session_of(b)))
+            .or_else(|| args["window_id"].as_str().and_then(|w| self.session_of_window(w)))
             .unwrap_or_else(|| self.current.clone());
+        // The pane the request names: its block, else the focused pane of the
+        // tab it names. A pane action on a named tab acts in that tab, never
+        // in whichever tab happens to be active.
+        let named = match (args["block_id"].as_str(), args["window_id"].as_str()) {
+            (Some(b), _) => Some(b.to_string()),
+            (None, Some(w)) => self.views.get(&s).and_then(|v| window_of(v, w)).and_then(|w| {
+                w["focused_block_id"].as_str().map(str::to_string)
+            }),
+            (None, None) => None,
+        };
         // The focused pane of the session the action names, which may not be
         // the one on screen (a `rex do` for another session).
-        let focused = args["block_id"].as_str().map(str::to_string).or_else(|| self.focused_block_in(&s));
+        let focused =
+            if args["window_id"].is_string() || args["block_id"].is_string() { named.clone() } else { self.focused_block_in(&s) };
         // A named pane has to exist, and its window is the one window-scoped
         // actions act on, so a stale id can't fall back to whatever is on
         // screen.
@@ -1184,6 +1207,12 @@ impl State {
             && w != bw
         {
             return Err(rex_client::Error::Protocol(format!("pane {} isn't in tab {w}", args["block_id"])));
+        }
+        // Actions on a pane need one; a tab with nothing focused in it gets a
+        // refusal, not a request that does nothing.
+        const ON_PANE: [&str; 5] = ["pane.close", "client.close", "pane.zoom", "pane.float", "pane.reset"];
+        if focused.is_none() && (ON_PANE.contains(&name) || name.starts_with("pane.split")) {
+            return Err(rex_client::Error::Protocol(format!("{name}: there's no pane to act on")));
         }
         let active_window = args["window_id"]
             .as_str()
@@ -1308,18 +1337,20 @@ impl State {
             // Waits for that focus, so a pane Rex refuses can't let the move
             // go ahead from wherever focus was.
             "pane.focus.left" | "pane.focus.right" | "pane.focus.up" | "pane.focus.down" => {
-                if let Some(block) = args["block_id"].as_str() {
+                if let Some(block) = &named {
                     c.call("session.focus_block", json!({"session_id": s, "block_id": block})).await?;
                 }
                 let dir = name.rsplit('.').next().unwrap_or("right");
-                send("session.focus_direction", json!({"session_id": s, "direction": dir, "wrap": false}));
+                let wrap = args["wrap"].as_bool().unwrap_or(false);
+                send("session.focus_direction", json!({"session_id": s, "direction": dir, "wrap": wrap}));
             }
             "pane.focus_next" | "pane.focus_previous" => {
-                if let Some(block) = args["block_id"].as_str() {
+                if let Some(block) = &named {
                     c.call("session.focus_block", json!({"session_id": s, "block_id": block})).await?;
                 }
                 let method = if name == "pane.focus_next" { "session.focus_next_pane" } else { "session.focus_previous_pane" };
-                send(method, json!({"session_id": s, "wrap": true}));
+                let wrap = args["wrap"].as_bool().unwrap_or(true);
+                send(method, json!({"session_id": s, "wrap": wrap}));
             }
             "pane.reset" => {
                 if let Some(block) = focused {
