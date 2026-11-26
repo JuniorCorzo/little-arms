@@ -369,7 +369,7 @@ void TerminalItem::scrollToBottom()
     std::lock_guard lock(m_core->mutex);
     if (m_core->terminal) {
         GhosttyTerminalScrollViewport bottom{};
-        bottom.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM;
+        bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
         ghostty_terminal_scroll_viewport(m_core->terminal, bottom);
     }
     update();
@@ -568,12 +568,14 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 cell.width = 2;
             }
 
-            uint32_t len = 0;
-            ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &len);
-            if (len > 0 && len <= 16) {
-                ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, cps);
-                cell.text = QString::fromUcs4(reinterpret_cast<const char32_t *>(cps), len);
-            }
+            // Up to 16 codepoints per cell (base plus combining marks); a
+            // longer cluster keeps its first 16.
+            GhosttyCodepointBuffer graphemes{cps, 16, 0};
+            const GhosttyResult got = ghostty_render_state_row_cells_get(
+                m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, &graphemes);
+            if ((got == GHOSTTY_SUCCESS || got == GHOSTTY_OUT_OF_SPACE) && graphemes.len > 0)
+                cell.text = QString::fromUcs4(reinterpret_cast<const char32_t *>(cps),
+                                              static_cast<qsizetype>(std::min<size_t>(graphemes.len, 16)));
 
             GhosttyColorRgb rgb;
             QColor fg = defaultFg;
@@ -599,11 +601,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             bool styled = false;
             ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_HAS_STYLING, &styled);
             if (styled) {
-                GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
+                GhosttyStyle style{};
                 ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
-                cell.style.bold = style.bold;
-                cell.style.italic = style.italic;
-                cell.style.underline = style.underline;
+                cell.style.bold = (style.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0;
+                cell.style.italic = (style.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0;
+                cell.style.underline = GHOSTTY_STYLE_UNDERLINE(style);
                 if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB)
                     cell.style.underlineColor = toQColor(style.underline_color.value.rgb);
                 else if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_PALETTE)
@@ -612,16 +614,16 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 fg = ansi(style.fg_color, fg);
                 if (cell.hasBg)
                     cell.bg = ansi(style.bg_color, cell.bg);
-                cell.style.strike = style.strikethrough;
-                if (style.inverse) {
+                cell.style.strike = ((style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0);
+                if (style.flags & GHOSTTY_STYLE_FLAG_INVERSE) {
                     const QColor bg = cell.bg;
                     cell.bg = fg;
                     cell.hasBg = true;
                     fg = bg;
                 }
-                if (style.faint)
+                if (style.flags & GHOSTTY_STYLE_FLAG_FAINT)
                     fg.setAlphaF(0.55);
-                if (style.invisible) {
+                if (style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) {
                     // Concealed: draw nothing, and keep it out of the text the
                     // block cursor redraws on top.
                     fg = cell.bg;
@@ -787,7 +789,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         uint16_t cx = 0, cy = 0;
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &cx);
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &cy);
-        GhosttyRenderStateCursorVisualStyle cstyle = GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK;
+        GhosttyCursorStyle cstyle = GHOSTTY_CURSOR_STYLE_BLOCK;
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
         QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
         // Reverse video or a program's colors can put the cell under the
@@ -822,15 +824,15 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             node->setColor(cursorColor);
             root->cursor->appendChildNode(node);
         };
-        if (!focused || cstyle == GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW) {
+        if (!focused || cstyle == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW) {
             const qreal t = 1.0;
             addRect({cell.left(), cell.top(), cell.width(), t});
             addRect({cell.left(), cell.bottom() - t, cell.width(), t});
             addRect({cell.left(), cell.top(), t, cell.height()});
             addRect({cell.right() - t, cell.top(), t, cell.height()});
-        } else if (cstyle == GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR) {
+        } else if (cstyle == GHOSTTY_CURSOR_STYLE_BAR) {
             addRect({cell.left(), cell.top(), 2, cell.height()});
-        } else if (cstyle == GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE) {
+        } else if (cstyle == GHOSTTY_CURSOR_STYLE_UNDERLINE) {
             addRect({cell.left(), cell.bottom() - 2, cell.width(), 2});
         } else {
             addRect(cell);
@@ -1023,7 +1025,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
             GhosttyTerminalScrollViewport delta{};
-            delta.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA;
+            delta.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
             delta.value.delta = whole;
             ghostty_terminal_scroll_viewport(m_core->terminal, delta);
         }
@@ -1039,8 +1041,8 @@ int TerminalItem::mouseMode() const
     std::lock_guard lock(m_core->mutex);
     if (!m_core->terminal)
         return 0;
-    for (const GhosttyMode mode : {GHOSTTY_MODE_ANY_MOUSE, GHOSTTY_MODE_BUTTON_MOUSE, GHOSTTY_MODE_NORMAL_MOUSE,
-                                   GHOSTTY_MODE_X10_MOUSE}) {
+    for (const GhosttyMode mode : {GHOSTTY_MODE_MOUSE_EVENT_ANY, GHOSTTY_MODE_MOUSE_EVENT_BUTTON, GHOSTTY_MODE_MOUSE_EVENT_NORMAL,
+                                   GHOSTTY_MODE_MOUSE_EVENT_X10}) {
         GhosttyTerminalModeConfig query{mode, false};
         if (ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_MODE, &query) == GHOSTTY_SUCCESS
             && query.value)

@@ -43,32 +43,32 @@ const SINGLETONS: &[&str] = &["qml/Style.qml", "qml/Prefs.qml", "qml/Remote.qml"
 const JS: &[&str] = &["qml/Actions.js", "qml/Icons.js", "qml/Programs.js", "qml/Glyphs.js", "qml/Activity.js", "qml/SettingsSchema.js"];
 
 fn main() {
-    // libghostty-vt from the system by default. LIBGHOSTTY_VT_DIR points at
-    // a prefix with include/ghostty/vt.h and lib/libghostty-vt.so instead,
-    // for a system whose ghostty package doesn't ship it.
+    // libghostty-vt, Ghostty's terminal library, built from its own source
+    // release by scripts/build-libghostty-vt.sh into third_party/ and linked
+    // in statically, so the app needs no Ghostty install. LIBGHOSTTY_VT_DIR
+    // names another prefix (relative ones from the workspace root).
     println!("cargo::rerun-if-env-changed=LIBGHOSTTY_VT_DIR");
-    // A relative prefix is taken from the workspace root, where cargo is run.
-    let vt_dir = std::env::var_os("LIBGHOSTTY_VT_DIR").map(|dir| {
-        let dir = std::path::PathBuf::from(dir);
-        let dir = if dir.is_relative() {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(dir)
-        } else {
-            dir
-        };
-        let dir = dir.canonicalize().unwrap_or(dir);
-        assert!(
-            dir.join("include/ghostty/vt.h").is_file(),
-            "LIBGHOSTTY_VT_DIR={} has no include/ghostty/vt.h",
-            dir.display()
-        );
-        dir
-    });
-    if let Some(dir) = &vt_dir {
-        let lib = dir.join("lib");
-        println!("cargo::rustc-link-search=native={}", lib.display());
-        println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib.display());
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let vt_dir = match std::env::var_os("LIBGHOSTTY_VT_DIR") {
+        Some(dir) => workspace.join(std::path::PathBuf::from(dir)),
+        None => workspace.join("third_party/libghostty-vt"),
+    };
+    let vt_dir = vt_dir.canonicalize().unwrap_or(vt_dir);
+    assert!(
+        vt_dir.join("include/ghostty/vt.h").is_file(),
+        "no libghostty-vt in {}: run scripts/build-libghostty-vt.sh, or set LIBGHOSTTY_VT_DIR",
+        vt_dir.display()
+    );
+    let vt_lib = vt_dir.join("lib");
+    println!("cargo::rerun-if-changed={}", vt_lib.join("libghostty-vt.a").display());
+    println!("cargo::rustc-link-search=native={}", vt_lib.display());
+    if vt_lib.join("libghostty-vt.a").is_file() {
+        println!("cargo::rustc-link-lib=static=ghostty-vt");
+    } else {
+        // A shared-only prefix: find it at run time too.
+        println!("cargo::rustc-link-arg=-Wl,-rpath,{}", vt_lib.display());
+        println!("cargo::rustc-link-lib=ghostty-vt");
     }
-    println!("cargo::rustc-link-lib=ghostty-vt");
     for f in QML.iter().chain(SINGLETONS).chain(JS) {
         println!("cargo::rerun-if-changed={f}");
     }
@@ -91,9 +91,7 @@ fn main() {
         .cpp_file(CppFile::from("cpp/notifier.h").moc_arguments(MocArguments::default().uri("LittleArms")))
         .cpp_file(CppFile::from("cpp/terminal_item.h").moc_arguments(MocArguments::default().uri("LittleArms")))
         .include_dir("cpp");
-    let builder = match &vt_dir {
-        Some(dir) => builder.include_dir(dir.join("include")),
-        None => builder,
-    };
-    builder.build();
+    // GHOSTTY_STATIC only changes symbol visibility on Windows; Linux
+    // headers work the same for the static library.
+    builder.include_dir(vt_dir.join("include")).build();
 }

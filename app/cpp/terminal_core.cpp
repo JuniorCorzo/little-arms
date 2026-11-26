@@ -248,7 +248,7 @@ void TerminalCore::installCallbacks()
 void TerminalCore::onDesktopNotification(GhosttyTerminal, void *userdata, const GhosttyTerminalDesktopNotification *n)
 {
     auto *core = static_cast<TerminalCore *>(userdata);
-    if (!core || !n || n->size < sizeof(GhosttyTerminalDesktopNotification))
+    if (!core || !n)
         return;
     auto str = [](const GhosttyString &s) {
         return QString::fromUtf8(reinterpret_cast<const char *>(s.ptr), static_cast<qsizetype>(s.len));
