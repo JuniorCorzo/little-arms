@@ -24,7 +24,8 @@ This patch:
   Screen.cursorScrollAbove, on both its same-page and cross-page paths;
 - marks a selection's ends garbage when one of those scrolls would move
   some of its cells and not the rest, so it can't come back as different
-  text;
+  text. The check places each end against the active area's pages, so a
+  scroll doesn't walk the scrollback to order them;
 - clears a screen's selection when either end is garbage, after each
   ghostty_terminal_vt_write, ghostty_terminal_vt_write_until and
   ghostty_terminal_resize, so the C API reads it as gone. That also covers
@@ -157,7 +158,7 @@ index 122a3e6..5a755ef 100644
          row: *pagepkg.Row,
          cell: *pagepkg.Cell,
 diff --git i/src/terminal/Screen.zig w/src/terminal/Screen.zig
-index a6f8469..fb0cb04 100644
+index a6f8469..c1f749e 100644
 --- i/src/terminal/Screen.zig
 +++ w/src/terminal/Screen.zig
 @@ -1007,6 +1007,15 @@ pub fn cursorDownScroll(self: *Screen) !void {
@@ -203,7 +204,7 @@ index a6f8469..fb0cb04 100644
  
      // Go through each of the pages following our pin, shift all rows
      // down by one, and copy the last row of the previous page. We start
-@@ -1296,6 +1311,100 @@ fn cursorScrollAboveRotate(
+@@ -1296,6 +1311,112 @@ fn cursorScrollAboveRotate(
      self.cursor.page_cell = page_rac.cell;
  }
  
@@ -254,20 +255,25 @@ index a6f8469..fb0cb04 100644
 +    right: usize,
 +) void {
 +    const sel: *Selection = if (self.selection) |*v| v else return;
-+    const tl = sel.topLeft(self);
-+    const br = sel.bottomRight(self);
-+    if (sel.start().garbage or sel.end().garbage) return;
++    const start = sel.start();
++    const end = sel.end();
++    if (start.garbage or end.garbage) return;
 +
 +    // Rows above the active area are row -1 here: they only move when
-+    // everything above `bottom` does.
-+    const ty: isize = if (self.pages.pointFromPin(.active, tl)) |pt|
-+        @intCast(pt.active.y)
++    // everything above `bottom` does. This runs on every scroll, so it
++    // places each end from the active area's few pages and never walks
++    // the scrollback, as ordering the ends with sel.topLeft would.
++    const sy: isize = self.activeRowOrAbove(start);
++    const ey: isize = self.activeRowOrAbove(end);
++    const start_first = if (sy != ey) sy < ey else start.x <= end.x;
++    const ty = @min(sy, ey);
++    const by = @max(sy, ey);
++    const tl_x: usize, const br_x: usize = if (sel.rectangle)
++        .{ @min(start.x, end.x), @max(start.x, end.x) }
++    else if (start_first)
++        .{ start.x, end.x }
 +    else
-+        -1;
-+    const by: isize = if (self.pages.pointFromPin(.active, br)) |pt|
-+        @intCast(pt.active.y)
-+    else
-+        -1;
++        .{ end.x, start.x };
 +    const last_col: usize = self.pages.cols - 1;
 +
 +    var moves = false;
@@ -276,11 +282,11 @@ index a6f8469..fb0cb04 100644
 +    while (y <= by) : (y += 1) {
 +        // The selected columns on this row.
 +        const lo: usize, const hi: usize = if (sel.rectangle)
-+            .{ tl.x, br.x }
++            .{ tl_x, br_x }
 +        else
 +            .{
-+                if (y == ty and ty >= 0) tl.x else 0,
-+                if (y == by and by >= 0) br.x else last_col,
++                if (y == ty and ty >= 0) tl_x else 0,
++                if (y == by and by >= 0) br_x else last_col,
 +            };
 +        const in_rows = if (y < 0)
 +            top == null
@@ -301,10 +307,17 @@ index a6f8469..fb0cb04 100644
 +    }
 +}
 +
++/// The pin's row in the active area, or -1 if it's above it. Only walks
++/// the pages the active area spans.
++fn activeRowOrAbove(self: *const Screen, p: Pin) isize {
++    const pt = self.pages.pointFromPin(.active, p) orelse return -1;
++    return @intCast(pt.active.y);
++}
++
  /// Scroll a full-width scroll region that ends at the cursor row up by
  /// one row. The cursor must be on the bottom row of the region. `limit`
  /// is the number of rows in the region above the cursor (region height
-@@ -1317,6 +1426,12 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
+@@ -1317,6 +1438,12 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
      assert(limit >= 1);
      assert(self.cursor.y >= limit);
      defer self.assertIntegrity();
@@ -317,7 +330,7 @@ index a6f8469..fb0cb04 100644
  
      const pin: *Pin = self.cursor.page_pin;
  
-@@ -1399,15 +1514,18 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
+@@ -1399,15 +1526,18 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
  
      // Update tracked pins within the region since their rows moved up
      // by one. The cursor's own pin is skipped because the cursor stays
@@ -337,7 +350,7 @@ index a6f8469..fb0cb04 100644
  
      // The cursor pin is unchanged, but the Row structure at the pin
      // position now contains the blank row, so we need to refresh our
-@@ -3008,6 +3126,13 @@ pub fn clearSelection(self: *Screen) void {
+@@ -3008,6 +3138,13 @@ pub fn clearSelection(self: *Screen) void {
      self.selection = null;
  }
  
@@ -351,7 +364,7 @@ index a6f8469..fb0cb04 100644
  pub const SelectionString = struct {
      /// The selection to convert to a string.
      sel: Selection,
-@@ -12977,3 +13102,136 @@ test "Screen: scrollClear cursor page pruned keeps per-page hyperlink id" {
+@@ -12977,3 +13114,168 @@ test "Screen: scrollClear cursor page pruned keeps per-page hyperlink id" {
          try testing.expect(list_cell.cell.hyperlink);
      }
  }
@@ -437,6 +450,38 @@ index a6f8469..fb0cb04 100644
 +        false,
 +    ));
 +    try s.cursorScrollAbove();
++    s.clearGarbageSelection();
++    try testing.expect(s.selection != null);
++}
++
++test "Screen: region scroll orders a backward selection's ends" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 10, .rows = 5, .max_scrollback_bytes = 0 });
++    defer s.deinit();
++    try s.testWriteString("1A\n2B\n3C\n4D\n5E");
++    s.cursorAbsolute(0, 3);
++
++    // Made from the bottom up, from inside the region (rows 1 to 3) to
++    // above it, so its start is its bottom end.
++    try s.select(Selection.init(
++        s.pages.pin(.{ .active = .{ .x = 1, .y = 1 } }).?,
++        s.pages.pin(.{ .active = .{ .y = 0 } }).?,
++        false,
++    ));
++    try s.cursorScrollRegionUp(2);
++    try testing.expect(s.selection.?.start().garbage);
++    s.clearGarbageSelection();
++
++    // From the bottom up, all below the region: it stays.
++    try s.select(Selection.init(
++        s.pages.pin(.{ .active = .{ .x = 1, .y = 4 } }).?,
++        s.pages.pin(.{ .active = .{ .y = 4 } }).?,
++        false,
++    ));
++    try s.cursorScrollRegionUp(2);
 +    s.clearGarbageSelection();
 +    try testing.expect(s.selection != null);
 +}
