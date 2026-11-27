@@ -183,6 +183,9 @@ enum HostMsg {
     HostList(Vec<Value>),
     /// A client_perform_requested event, for the UI to answer.
     Perform { key: String, request: Value },
+    /// A close (`true`) or Undo Close (`false`) ran on this host through
+    /// `rex do`, for the hub's close history.
+    CloseHistory { key: String, close: bool },
     /// Text a focused pane's program copied, for the desktop clipboard.
     Clipboard { block: String, text: String },
     /// A link from openLink, ready to open (or not, with `error`).
@@ -527,7 +530,13 @@ impl HostTask {
                 let name = event.payload["action"].as_str().unwrap_or_default();
                 let args = event.payload.get("args").cloned().unwrap_or(Value::Null);
                 match self.state.as_mut() {
-                    Some(st) if State::runs_action(name, &args) => st.perform(&event.payload).await,
+                    Some(st) if State::runs_action(name, &args) => {
+                        st.perform(&event.payload).await;
+                        let close = matches!(name, "pane.close" | "client.close" | "client.tab.close" | "session.close");
+                        if close || matches!(name, "client.undo_close" | "session.undo_close") {
+                            let _ = self.hub.send(HostMsg::CloseHistory { key: self.key.clone(), close });
+                        }
+                    }
                     _ => {
                         let _ = self.hub.send(HostMsg::Perform { key: self.key.clone(), request: event.payload.clone() });
                     }
@@ -1308,6 +1317,17 @@ impl Hub {
             }
             HostMsg::HostsChanged => self.sync_hosts(),
             HostMsg::HostList(hosts) => self.apply_hosts(hosts),
+            HostMsg::CloseHistory { key, close: true } => {
+                self.closes.push(key);
+                if self.closes.len() > 64 {
+                    self.closes.remove(0);
+                }
+            }
+            HostMsg::CloseHistory { key, close: false } => {
+                if let Some(i) = self.closes.iter().rposition(|h| *h == key) {
+                    self.closes.remove(i);
+                }
+            }
             HostMsg::Perform { key, request } => {
                 let key = QString::from(&key);
                 let request = QString::from(&request.to_string());

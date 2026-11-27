@@ -287,7 +287,9 @@ Item {
         onTextInput: text => Workspace.writeText(card.blockId, text)
         onPaneText: text => Workspace.writeToBlock(card.blockId, text)
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
-        onPressed: Workspace.claimBlock(card.blockId)
+        // A press is a click on this pane even when it already has the
+        // keyboard: a request for another pane may still be on its way.
+        onPressed: { card.requestFocus(card.blockId); Workspace.claimBlock(card.blockId); }
         onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)
         onFocusInput: json => Workspace.blockEvent(card.blockId, "focus", json)
         onPasteRequested: text => card.paste(text)

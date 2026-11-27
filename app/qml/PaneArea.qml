@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Window
 import LittleArms
 import "Actions.js" as Actions
 import "Programs.js" as Programs
@@ -307,14 +308,19 @@ Item {
     }
     function requestFocus(blockId) {
         if (blockId === pendingFocus || (pendingFocus === "" && blockId === focusedBlockId)) return;
-        pendingFocus = blockId === focusedBlockId ? "" : blockId;
-        if (pendingFocus !== "") pendingFocusTimer.restart(); else pendingFocusTimer.stop();
+        // Even back to the pane Rex shows focused now: views of the earlier
+        // request are still coming, and mustn't take the keyboard.
+        pendingFocus = blockId;
+        pendingFocusTimer.restart();
         Workspace.focusBlock(blockId);
     }
 
     // For Rex-side checks on a pane that hasn't reported its grid yet.
-    onWidthChanged: Workspace.setPaneArea(width, height)
-    onHeightChanged: Workspace.setPaneArea(width, height)
+    // In device pixels, like the cell sizes the panes report.
+    function reportArea() { Workspace.setPaneArea(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio); }
+    onWidthChanged: reportArea()
+    onHeightChanged: reportArea()
+    Screen.onDevicePixelRatioChanged: reportArea()
 
     // The pane next to `blockId` in direction `dir` (left, right, up, down)
     // on screen, in its own layer: the nearest one, or "".
