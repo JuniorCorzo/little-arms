@@ -117,6 +117,43 @@ const char *logicalKeyName(int key)
     return nullptr;
 }
 
+// The Rex key name for a keypad key (Qt::KeypadModifier set), from what it
+// typed: with Num Lock off, the keypad's 1 is End and its . is Delete.
+const char *keypadKeyName(int key)
+{
+    switch (key) {
+    case Qt::Key_0: return "numpad_0";
+    case Qt::Key_1: return "numpad_1";
+    case Qt::Key_2: return "numpad_2";
+    case Qt::Key_3: return "numpad_3";
+    case Qt::Key_4: return "numpad_4";
+    case Qt::Key_5: return "numpad_5";
+    case Qt::Key_6: return "numpad_6";
+    case Qt::Key_7: return "numpad_7";
+    case Qt::Key_8: return "numpad_8";
+    case Qt::Key_9: return "numpad_9";
+    case Qt::Key_Period: case Qt::Key_Comma: return "numpad_decimal";
+    case Qt::Key_Plus: return "numpad_add";
+    case Qt::Key_Minus: return "numpad_subtract";
+    case Qt::Key_Asterisk: return "numpad_multiply";
+    case Qt::Key_Slash: return "numpad_divide";
+    case Qt::Key_Equal: return "numpad_equal";
+    case Qt::Key_Enter: case Qt::Key_Return: return "numpad_enter";
+    case Qt::Key_Home: return "numpad_home";
+    case Qt::Key_End: return "numpad_end";
+    case Qt::Key_Up: return "numpad_up";
+    case Qt::Key_Down: return "numpad_down";
+    case Qt::Key_Left: return "numpad_left";
+    case Qt::Key_Right: return "numpad_right";
+    case Qt::Key_PageUp: return "numpad_page_up";
+    case Qt::Key_PageDown: return "numpad_page_down";
+    case Qt::Key_Insert: return "numpad_insert";
+    case Qt::Key_Delete: return "numpad_delete";
+    case Qt::Key_Clear: return "numpad_begin";
+    }
+    return nullptr;
+}
+
 // The US-layout key that types `c`, with or without shift.
 const char *keyForChar(char32_t c)
 {
@@ -1137,14 +1174,21 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     // Trust the scancode only when it agrees with what the key typed: a
     // virtual keyboard (wtype, remote input) can map any keycode to anything.
     const char *name = physicalKeyName(evdev);
-    char32_t ctrlLetter = 0;
+    // The layout's ASCII character for a Ctrl chord, which Rex makes the
+    // control byte from.
+    char32_t ctrlChar = 0;
     const bool physicalPrintable = usUnshifted(evdev) != 0;
     const QString rawText = event->text();
     const bool typesChar = !rawText.isEmpty() && rawText.at(0).unicode() >= 0x20 && rawText.at(0).unicode() != 0x7f;
+    // Keypad keys go by what the keypad typed, which Num Lock decides: End
+    // is numpad_end and 1 is numpad_1, never the main row's key.
+    const char *keypad = (event->modifiers() & Qt::KeypadModifier) ? keypadKeyName(event->key()) : nullptr;
     // Once a printable character arrives on a non-printable scancode, the
     // keymap is virtual (wtype, remote input) and scancodes mean nothing.
     static bool scancodesUntrusted = false;
-    if (typesChar && !physicalPrintable) {
+    if (keypad) {
+        name = keypad;
+    } else if (typesChar && !physicalPrintable) {
         scancodesUntrusted = true;
         name = keyForChar(rawText.toUcs4().value(0));
     } else if (!typesChar) {
@@ -1158,22 +1202,41 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
             // The layout's letter, not the physical key's: on QWERTZ the key
             // in US Y's place is Z, and Ctrl+Z there must send ^Z.
             unshifted = letter;
-            ctrlLetter = letter;
+            ctrlChar = (mods & Qt::ShiftModifier) ? letter - 'a' + 'A' : letter;
         }
+    }
+    // Ctrl+punctuation and Ctrl+digit: the text is a control byte (Ctrl+_
+    // types 0x1f) or gets dropped below, so take the character from Qt's
+    // logical key. Ctrl+Shift+Minus is _ on US and Ctrl+Shift+7 is / on
+    // German, and both must reach Rex as that character to send ^_.
+    const int qtKey = event->key();
+    if (!keypad && !ctrlChar && (mods & Qt::ControlModifier) && qtKey > 0x20 && qtKey < 0x7f
+        && !(qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z)) {
+        ctrlChar = char32_t(qtKey);
+        if (scancodesUntrusted || std::strcmp(name, "unidentified") == 0)
+            name = keyForChar(ctrlChar);
+        if (!(mods & (Qt::ShiftModifier | Qt::AltModifier)))
+            unshifted = ctrlChar;
     }
     if (typesChar && unshifted == 0)
         unshifted = QChar::toLower(char32_t(rawText.toUcs4().value(0)));
 
+    // With Ctrl, the text is the layout's character, as Ghostty passes it:
+    // the encoder makes the control byte from it, and only falls back to the
+    // physical key (right for Cyrillic layouts) without one.
+    QString keyText = (mods & (Qt::ControlModifier | Qt::MetaModifier)) ? QString() : text;
+    const bool sendCtrlChar = ctrlChar && (mods & Qt::ControlModifier) && !(mods & Qt::MetaModifier);
+    if (sendCtrlChar)
+        keyText = QString(QChar(char16_t(ctrlChar)));
+    // Shift made the character when it isn't a letter (_ from -), as
+    // Ghostty's consumed mods say.
+    const bool shiftMadeIt = (mods & Qt::ShiftModifier)
+        && (!text.isEmpty() || (sendCtrlChar && !(ctrlChar >= 'A' && ctrlChar <= 'Z')));
+
     QJsonObject key;
     key[u"key"] = QString::fromLatin1(name);
     key[u"mods"] = modsString(mods);
-    key[u"consumed_mods"] = (!text.isEmpty() && (mods & Qt::ShiftModifier)) ? QStringLiteral("shift") : QString();
-    // With Ctrl, the text is the layout's letter, as Ghostty passes it: the
-    // encoder makes the control byte from it, and only falls back to the
-    // physical key (right for Cyrillic layouts) without one.
-    QString keyText = (mods & (Qt::ControlModifier | Qt::MetaModifier)) ? QString() : text;
-    if (ctrlLetter && (mods & Qt::ControlModifier) && !(mods & Qt::MetaModifier))
-        keyText = QString(QChar(char16_t((mods & Qt::ShiftModifier) ? ctrlLetter - 'a' + 'A' : ctrlLetter)));
+    key[u"consumed_mods"] = shiftMadeIt ? QStringLiteral("shift") : QString();
     key[u"text"] = keyText;
     key[u"unshifted_codepoint"] = qint64(unshifted);
     key[u"composing"] = false;
