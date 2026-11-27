@@ -77,7 +77,9 @@ impl Link {
         }
         let scheme = scheme.to_ascii_lowercase();
         let port = match port.filter(|p| !p.is_empty()) {
-            Some(p) => p.parse().ok().filter(|&p| p != 0)?,
+            // Digits only: Rust would read "+8080" as a port, a browser wouldn't.
+            Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => p.parse().ok().filter(|&p| p != 0)?,
+            Some(_) => return None,
             None => match scheme.as_str() {
                 "http" | "ws" => 80,
                 "https" | "wss" => 443,
@@ -342,7 +344,7 @@ mod tests {
         assert_eq!((dotted.target(), dotted.is_local_web()), ("localhost:5173".into(), true));
         assert_eq!(dotted.rewrite("http://localhost.:5173/x", "localhost:9"), "http://localhost:9/x");
         assert!(Link::parse("http://127.0.0.1.:80").unwrap().is_local_web());
-        for bad in ["localhost:3000", "http://", "http://:80", "http://x:99999", "http://x:0", "http://[::1]x", "gopher://x", "http://.:80", "http://localhost..:80"] {
+        for bad in ["localhost:3000", "http://", "http://:80", "http://x:99999", "http://x:0", "http://[::1]x", "gopher://x", "http://.:80", "http://localhost..:80", "http://localhost:+8080/"] {
             assert!(Link::parse(bad).is_none(), "{bad}");
         }
     }

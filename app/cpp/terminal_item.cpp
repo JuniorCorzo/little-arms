@@ -1705,9 +1705,13 @@ static bool screenRef(GhosttyTerminal t, GhosttyPointCoordinate cell, GhosttyGri
 }
 
 // Whether `c` can't be part of a URL in the text, so one ends before it.
+// The same set the link pattern excludes (`[^\s<>"'`]`, whose \s is ASCII
+// whitespace only), so a no-break space can't end a run here while the
+// pattern carries the URL across it.
 static bool endsUrl(QChar c)
 {
-    return c.isSpace() || QStringView(u"<>\"'`").contains(c);
+    const char16_t u = c.unicode();
+    return u == u' ' || (u >= u'\t' && u <= u'\r') || QStringView(u"<>\"'`").contains(c);
 }
 
 // Whether screen row `row` soft-wraps onto the next. Nullopt if it can't be read.
