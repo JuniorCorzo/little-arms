@@ -65,6 +65,9 @@ Column {
             spacing: 2
 
             Text {
+                width: parent.width
+                elide: Text.ElideRight
+                rightPadding: 12
                 text: section.modelData.title
                 textFormat: Text.PlainText
                 leftPadding: 12

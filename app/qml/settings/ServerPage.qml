@@ -86,14 +86,16 @@ Item {
         property bool divider: true
         default property alias trailing: trailingRow.children
         width: parent ? parent.width : 0
-        height: Math.max(44, texts.implicitHeight + 18)
+        // Too narrow for the text beside its control (at least 120 px of
+        // it): the control goes under the text instead.
+        readonly property bool stacked: width - 14 - 12 - 12 - trailingRow.implicitWidth < 120
+        height: stacked ? texts.implicitHeight + 12 + trailingRow.implicitHeight + 18
+                        : Math.max(44, texts.implicitHeight + 18)
         Column {
             id: texts
-            anchors.left: parent.left
-            anchors.leftMargin: 14
-            anchors.right: trailingRow.left
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
+            x: 14
+            width: srow.stacked ? srow.width - 14 - 12 : srow.width - 14 - 12 - 12 - trailingRow.implicitWidth
+            y: srow.stacked ? 9 : (srow.height - implicitHeight) / 2
             spacing: 2
             Text {
                 width: parent.width
@@ -129,9 +131,8 @@ Item {
         }
         Row {
             id: trailingRow
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
+            x: srow.stacked ? 14 : srow.width - 12 - implicitWidth
+            y: srow.stacked ? texts.y + texts.implicitHeight + 8 : (srow.height - implicitHeight) / 2
             spacing: 8
         }
         Rectangle {

@@ -37,6 +37,9 @@ Item {
     // Keep the chosen page's row in view when the list scrolls (a short
     // window), however it was chosen: click, keys or a command.
     onPageIdChanged: Qt.callLater(revealPage)
+    // And when Settings opens, or the list's room changes (the window was
+    // resized while it was closed or open).
+    onOpenChanged: if (open) Qt.callLater(revealPage)
     function revealPage() {
         const i = Schema.pages.findIndex(p => p.id === pageId);
         if (i < 0 || !pageList) return;
@@ -197,6 +200,7 @@ Item {
                 clip: true
                 interactive: contentHeight > height
                 boundsBehavior: Flickable.StopAtBounds
+                onHeightChanged: Qt.callLater(settings.revealPage)
                 Column {
                     id: pageColumn
                     x: 8

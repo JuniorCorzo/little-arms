@@ -58,7 +58,8 @@ function tabStatus(window, blocks, isUnread) {
 function entries(sessions, blocks, includeIdle, isUnread) {
     var out = [];
     // A label two sessions share (on different hosts) gets its host too.
-    var counts = {};
+    // Without a prototype: a label like "constructor" mustn't find one.
+    var counts = Object.create(null);
     for (var k = 0; k < sessions.length; k++) {
         var l = sessions[k].label || "untitled";
         counts[l] = (counts[l] || 0) + 1;
@@ -72,8 +73,9 @@ function entries(sessions, blocks, includeIdle, isUnread) {
                 continue;
             out.push({
                 sessionId: s.session_id,
+                // The host first, so cutting a long name short keeps it.
                 sessionLabel: counts[s.label || "untitled"] > 1
-                    ? (s.label || "untitled") + " · " + (s.host_local ? "This Computer" : (s.host_label || "Remote host"))
+                    ? (s.host_local ? "This Computer" : (s.host_label || "Remote host")) + " · " + (s.label || "untitled")
                     : (s.label || "untitled"),
                 windowId: windows[j].window_id,
                 blockId: top.blockId,
