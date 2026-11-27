@@ -278,6 +278,7 @@ Item {
                     visible: page.tsOn && page.tsState === "needs_login"
                     title: "Sign in to Tailscale"
                     detail: Remote.signingIn ? "Finish the process in your browser." : "Open Tailscale in your browser to add this server to your tailnet."
+                    problem: Remote.tailscaleError
                     Pill { text: page.ts && page.ts.auth_url ? "Open Browser" : "Sign In…"; icon: "external-link"; primary: true
                            onClicked: page.ts && page.ts.auth_url ? Qt.openUrlExternally(page.ts.auth_url) : Remote.tailscaleSignIn() }
                 }

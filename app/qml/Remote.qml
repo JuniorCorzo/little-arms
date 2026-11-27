@@ -121,15 +121,27 @@ QtObject {
         });
     }
 
+    // Why the last sign-in attempt failed, for Settings to show.
+    property string tailscaleError: ""
+
     function tailscaleSignIn() {
         signingIn = true;
+        tailscaleError = "";
+        // A failed call disarms the pending open, so a later status update
+        // can't launch a browser nobody asked for, and says what went wrong.
+        const failed = result => {
+            signingIn = false;
+            const e = result && (result.message || result.error);
+            tailscaleError = (e && (e.message || String(e))) || "Couldn't reach Tailscale";
+        };
         const go = () => tailscaleCall("server.tailscale.login", {}, (ok, result) => {
+            if (!ok) { failed(result); return; }
             // The status change above may have opened it already.
-            const url = ok && result.tailscale ? result.tailscale.auth_url : "";
+            const url = result.tailscale ? result.tailscale.auth_url : "";
             if (url && signingIn) { signingIn = false; Qt.openUrlExternally(url); }
         });
         if (!tailscale || tailscale.state === "disabled")
-            tailscaleCall("server.tailscale.enable", { allow_tailnet_members: false }, ok => { if (ok) go(); });
+            tailscaleCall("server.tailscale.enable", { allow_tailnet_members: false }, (ok, result) => { if (ok) go(); else failed(result); });
         else
             go();
     }

@@ -172,63 +172,77 @@ Item {
                 }
             }
 
-            Column {
+            // The page list scrolls below Search when the window is too short
+            // to show it all.
+            Flickable {
+                id: pageList
                 anchors.top: searchBox.bottom
                 anchors.topMargin: 12
-                x: 8
-                width: parent.width - 16
-                spacing: 2
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 8
+                width: parent.width
+                contentWidth: width
+                contentHeight: pageColumn.height
+                clip: true
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+                Column {
+                    id: pageColumn
+                    x: 8
+                    width: pageList.width - 16
+                    spacing: 2
 
-                Repeater {
-                    model: Schema.pages
-                    delegate: Rectangle {
-                        id: entry
-                        required property var modelData
-                        readonly property bool chosen: !settings.query && settings.pageId === modelData.id
-                        readonly property bool terminal: modelData.id === "terminal"
-                        width: parent.width
-                        height: 30
-                        radius: Style.capsule(height)
-                        color: chosen ? Style.t.containerActive
-                             : mouse.containsMouse ? Qt.alpha(Style.t.text, 0.05) : "transparent"
-                        border.width: chosen ? 1 : 0
-                        border.color: Qt.lighter(Style.t.containerActive, 1.45)
+                    Repeater {
+                        model: Schema.pages
+                        delegate: Rectangle {
+                            id: entry
+                            required property var modelData
+                            readonly property bool chosen: !settings.query && settings.pageId === modelData.id
+                            readonly property bool terminal: modelData.id === "terminal"
+                            width: parent.width
+                            height: 30
+                            radius: Style.capsule(height)
+                            color: chosen ? Style.t.containerActive
+                                 : mouse.containsMouse ? Qt.alpha(Style.t.text, 0.05) : "transparent"
+                            border.width: chosen ? 1 : 0
+                            border.color: Qt.lighter(Style.t.containerActive, 1.45)
 
-                        Rectangle {
-                            id: tile
-                            x: 7
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 20
-                            height: 20
-                            radius: Style.r(5)
-                            // The terminal tile stays dark, like a terminal, so its green prompt reads.
-                            color: entry.terminal ? (Style.t.mode === "light" ? Style.t.text : Qt.darker(Style.t.field, 1.3)) : Style.t.palette[entry.modelData.tint]
-                            border.width: entry.terminal ? 1 : 0
-                            border.color: Style.t.popoverBorder
-                            Icon {
-                                anchors.centerIn: parent
-                                name: entry.modelData.icon
-                                size: 13
-                                stroke: 2
-                                color: entry.terminal ? Style.t.palette[2] : (Style.t.onPalette ? Style.t.onPalette[entry.modelData.tint] : "#ffffff")
+                            Rectangle {
+                                id: tile
+                                x: 7
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 20
+                                height: 20
+                                radius: Style.r(5)
+                                // The terminal tile stays dark, like a terminal, so its green prompt reads.
+                                color: entry.terminal ? (Style.t.mode === "light" ? Style.t.text : Qt.darker(Style.t.field, 1.3)) : Style.t.palette[entry.modelData.tint]
+                                border.width: entry.terminal ? 1 : 0
+                                border.color: Style.t.popoverBorder
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: entry.modelData.icon
+                                    size: 13
+                                    stroke: 2
+                                    color: entry.terminal ? Style.t.palette[2] : (Style.t.onPalette ? Style.t.onPalette[entry.modelData.tint] : "#ffffff")
+                                }
                             }
-                        }
-                        Text {
-                            anchors.left: tile.right
-                            anchors.leftMargin: 9
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: entry.modelData.title
-                            color: entry.chosen ? Style.t.text : Qt.alpha(Style.t.text, 0.86)
-                            font.family: Style.uiFont
-                            font.pixelSize: 13
-                            font.weight: entry.chosen ? Font.Medium : Font.Normal
-                            renderType: Text.NativeRendering
-                        }
-                        MouseArea {
-                            id: mouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: settings.go(entry.modelData.id)
+                            Text {
+                                anchors.left: tile.right
+                                anchors.leftMargin: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: entry.modelData.title
+                                color: entry.chosen ? Style.t.text : Qt.alpha(Style.t.text, 0.86)
+                                font.family: Style.uiFont
+                                font.pixelSize: 13
+                                font.weight: entry.chosen ? Font.Medium : Font.Normal
+                                renderType: Text.NativeRendering
+                            }
+                            MouseArea {
+                                id: mouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: settings.go(entry.modelData.id)
+                            }
                         }
                     }
                 }
