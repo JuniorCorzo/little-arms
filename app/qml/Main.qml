@@ -740,7 +740,7 @@ Window {
     // the client reads its keymap from the server.
     // Off while the leader waits, so a second Ctrl+Space reaches leaderKey,
     // which sends it through to the program.
-    Shortcut { sequence: "Ctrl+Space"; enabled: !root.modalOpen && !root.leaderActive; onActivated: root.startLeader() }
+    Shortcut { sequence: "Ctrl+Space"; autoRepeat: false; enabled: !root.modalOpen && !root.leaderActive; onActivated: root.startLeader() }
     // The host sheet sits above both; it keeps the keyboard until it closes.
     Shortcut { sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open && !pasteConfirm.open; onActivated: root.run("client.palette.toggle") }
     Shortcut { sequence: "Ctrl+,"; enabled: !hostSheet.open && !pasteConfirm.open; onActivated: root.run("client.settings") }

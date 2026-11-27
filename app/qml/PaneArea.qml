@@ -144,6 +144,13 @@ Item {
         if (edges & 4) r.dw += ddx;
         if (edges & 2) { r.dy += ddy; r.dh -= ddy; }
         if (edges & 8) r.dh += ddy;
+        // The dragged edge stops at the pane area's edge; the opposite edge
+        // stays where it is.
+        const baseX = px(c0.lx, width), baseY = px(c0.ly, height);
+        if ((edges & 1) && baseX + r.dx < 0) { r.dw -= -(baseX + r.dx); r.dx = -baseX; }
+        if ((edges & 2) && baseY + r.dy < 0) { r.dh -= -(baseY + r.dy); r.dy = -baseY; }
+        if ((edges & 4) && baseX + r.dx + baseW + r.dw > width + gap) r.dw = width + gap - baseX - r.dx - baseW;
+        if ((edges & 8) && baseY + r.dy + baseH + r.dh > height + gap) r.dh = height + gap - baseY - r.dy - baseH;
         // Only along the axes the grip moves, and never past where it
         // started: a layer already under its minimum isn't pushed out.
         const floorW = Math.min(minW, baseW), floorH = Math.min(minH, baseH);

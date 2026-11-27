@@ -1406,7 +1406,10 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         updateHoverLink();
     }
     if (m_interceptKeys) {
-        emit interceptedKey(event->text(), event->key(), int(event->modifiers()));
+        // A held key's repeats aren't a second press: holding the leader's
+        // Ctrl+Space mustn't count as pressing it twice.
+        if (!event->isAutoRepeat())
+            emit interceptedKey(event->text(), event->key(), int(event->modifiers()));
         event->accept();
         return;
     }
