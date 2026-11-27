@@ -198,7 +198,7 @@ Window {
         target: Workspace
         // Not a fallback shown while the remembered session's host is still
         // coming up: only once the user uses what's shown.
-        function onSessionIdChanged() { if (Workspace.sessionId && (Nav.engaged || !Prefs.lastSessionId)) Prefs.lastSessionId = Workspace.sessionId; }
+        function onSessionIdChanged() { if (Workspace.sessionId && Nav.engaged) Prefs.lastSessionId = Workspace.sessionId; }
         function onPerformRequested(hostKey, json) { root.performFor(hostKey, json); }
         // A program copied (OSC 52). It reaches the clipboard only while
         // you're in that pane: the window active, nothing over the panes,
@@ -666,7 +666,9 @@ Window {
         anchors.horizontalCenter: panes.horizontalCenter
         y: panes.y + 10
         z: 5
-        width: reconnectRow.implicitWidth + 24
+        // Never wider than the panes it sits on; a long host name elides.
+        width: Math.min(reconnectRow.implicitWidth + 24, panes.width - 24)
+        clip: true
         height: 26
         radius: Style.capsule(26)
         color: Style.t.container
@@ -688,6 +690,8 @@ Window {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, Math.min(implicitWidth, panes.width - 24 - 24 - 20))
+                elide: Text.ElideRight
                 text: "Reconnecting to " + (Workspace.hostKey === "local" ? "the server" : Workspace.hostLabel) + "…"
                 textFormat: Text.PlainText
                 color: Style.t.textSecondary

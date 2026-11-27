@@ -46,6 +46,8 @@ C.Popup {
         function onWidthChanged() { Qt.callLater(pop.measure); }
     }
     function openUnder(anchor) {
+        // Opening it, by click or by Ctrl+., is using the window.
+        Nav.engaged = true;
         parent = anchor;
         measure();
         open();

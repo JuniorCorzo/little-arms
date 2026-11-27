@@ -154,8 +154,12 @@ C.Popup {
                     // own shortcut is off while the picker has the keyboard).
                     if (event.key === Qt.Key_N && (event.modifiers & Qt.ControlModifier)
                             && (event.modifiers & Qt.ShiftModifier)) {
-                        picker.activate(picker.shown.length);
+                        // A fresh press only, held to its release: a New
+                        // Session chord already held mustn't make another.
                         event.accepted = true;
+                        if (event.isAutoRepeat) return;
+                        Nav.holdKey(event.key, event.nativeScanCode);
+                        picker.activate(picker.shown.length);
                         return;
                     }
                     if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }

@@ -20,6 +20,7 @@ C.Popup {
     implicitWidth: menuWidth
 
     function openAt(item, x, y) {
+        Nav.engaged = true;
         parent = item;
         menu.x = x;
         menu.y = y;
