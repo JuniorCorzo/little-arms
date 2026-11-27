@@ -11,6 +11,9 @@ Item {
     property bool open: false
     property string page: ""
     property string targetSessionId: ""
+    // The tab Rename Tab opened on, so switching tabs meanwhile can't
+    // rename another one.
+    property string targetWindowId: ""
     property var sessions: []
     property var blocks: ({})
     property string currentSessionId: ""
@@ -57,7 +60,9 @@ Item {
             const s = sessionById(targetSessionId);
             query.text = s ? s.label : "";
         } else if (page === "rename-tab") {
-            query.text = Actions.windowLabel(activeWindow());
+            const w = activeWindow();
+            targetWindowId = w ? w.window_id : "";
+            query.text = Actions.windowLabel(w);
         } else {
             query.text = "";
         }
@@ -191,7 +196,8 @@ Item {
             if (page === "rename-session")
                 Workspace.runAction("session.rename", JSON.stringify({ session_id: targetSessionId, label: label }));
             else
-                Workspace.runAction("client.tab.rename", JSON.stringify({ label: label }));
+                Workspace.runAction("client.tab.rename", JSON.stringify(targetWindowId
+                    ? { session_id: targetSessionId, window_id: targetWindowId, label: label } : { label: label }));
             hide();
             return;
         }
