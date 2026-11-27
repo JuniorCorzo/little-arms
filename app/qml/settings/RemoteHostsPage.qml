@@ -77,7 +77,7 @@ Item {
                 visible: !!srow.detail
                 width: parent.width
                 text: srow.detail
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
                 color: Style.t.textSecondary
                 font.family: Style.uiFont
                 font.pixelSize: 12

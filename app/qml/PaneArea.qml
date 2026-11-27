@@ -77,12 +77,24 @@ Item {
         while (node && !node.block_id) node = node.split ? node.split.before : null;
         return node ? node.block_id : "";
     }
+    // The share of a subtree that its smallest pane gets along one axis:
+    // splits across that axis divide it, splits along it don't.
+    function smallestShare(node, horizontal) {
+        if (!node || !node.split) return 1;
+        const s = node.split;
+        if ((s.direction === "horizontal") === horizontal)
+            return Math.min(s.ratio * smallestShare(s.before, horizontal),
+                            (1 - s.ratio) * smallestShare(s.after, horizontal));
+        return Math.min(smallestShare(s.before, horizontal), smallestShare(s.after, horizontal));
+    }
     function collectSplits(node, layer, layerIndex, out) {
         if (!node || !node.split) return;
         const s = node.split;
-        out.push({ splitId: s.split_id || "", horizontal: s.direction === "horizontal", ratio: s.ratio,
+        const horizontal = s.direction === "horizontal";
+        out.push({ splitId: s.split_id || "", horizontal: horizontal, ratio: s.ratio,
                    sx: node.rect[0], sy: node.rect[1], sw: node.rect[2], sh: node.rect[3], layerIndex: layerIndex,
-                   layerId: layer.layer_id || "", beforeId: firstLeaf(s.before), afterId: firstLeaf(s.after) });
+                   layerId: layer.layer_id || "", beforeId: firstLeaf(s.before), afterId: firstLeaf(s.after),
+                   beforeShare: smallestShare(s.before, horizontal), afterShare: smallestShare(s.after, horizontal) });
         collectSplits(s.before, layer, layerIndex, out);
         collectSplits(s.after, layer, layerIndex, out);
     }
@@ -343,6 +355,10 @@ Item {
             required property string layerId
             required property string beforeId
             required property string afterId
+            // The smallest pane's share of each side along the drag, so a
+            // side split again still keeps each of its panes usable.
+            required property real beforeShare
+            required property real afterShare
             // Where the pointer has put the border, until the server's layout
             // catches up; -1 otherwise.
             property real liveRatio: -1
@@ -382,7 +398,8 @@ Item {
                 const cellW = area.fontSize * 0.62, cellH = area.fontSize * 1.35;
                 const minPx = horizontal ? 12 * cellW + 18 + area.gap : 4 * cellH + 36 + 18 + area.gap;
                 const span = Math.max(1, horizontal ? area.px(sw, area.width) : area.px(sh, area.height));
-                const lo = Math.min(0.5, minPx / span), hi = Math.max(0.5, 1 - minPx / span);
+                const lo = Math.min(0.5, minPx / (span * Math.max(0.05, beforeShare)));
+                const hi = Math.max(0.5, 1 - minPx / (span * Math.max(0.05, afterShare)));
                 return Math.min(hi, Math.max(lo, r));
             }
             function send() {

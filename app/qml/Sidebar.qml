@@ -17,6 +17,14 @@ Item {
     signal settingsRequested(string page)
     // The filter closed while it had the keyboard: give it back to the panes.
     signal focusReturned()
+    // Hidden (by the button, Ctrl+?, or the toolbar layout) with the filter
+    // open: close it too, and hand the keyboard back, since a hidden field
+    // that keeps it would swallow typing.
+    onVisibleChanged: if (!visible && filtering) {
+        filterInput.text = "";
+        filtering = false;
+        focusReturned();
+    }
     function closeFilter() {
         const had = filterInput.activeFocus;
         filterInput.text = "";

@@ -195,7 +195,8 @@ Window {
         return !seenActivity[blockId + "|" + statusId + "|" + r.state + "|" + (r.updated_at || "")];
     }
     function markSeen() {
-        if (!root.active || !view) return;
+        // Covered by Settings, the palette or a sheet, the pane isn't seen.
+        if (!root.active || !view || root.overlayOpen) return;
         let changed = false;
         const next = Object.assign({}, seenActivity);
         for (const e of unseenAttention) {
@@ -210,6 +211,7 @@ Window {
     onUnseenAttentionChanged: Qt.callLater(markSeen)
     onViewChanged: Qt.callLater(markSeen)
     onActiveChanged: Qt.callLater(markSeen)
+    onOverlayOpenChanged: Qt.callLater(markSeen)
 
     property var seenStates: null   // "block/status id" -> state, once loaded
     onBlocksChanged: {
