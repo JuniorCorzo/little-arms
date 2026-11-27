@@ -1175,6 +1175,9 @@ impl Hub {
     }
 
     fn action(&mut self, name: &str, args: Value) {
+        // Any action the user runs (New Session, a split) is using what's
+        // shown: a remembered session coming up late doesn't take over.
+        self.user_switched = true;
         match name {
             // These move across hosts, so the hub runs them.
             "session.next" | "session.previous" => {

@@ -159,7 +159,7 @@ Window {
         target: Nav
         function onSwitching(sessionId, windowId) { root.parkKeyboard(sessionId, windowId); }
         function onActionRequested(name, args) { root.run(name, args); }
-        function onKeyHeld(key) { panes.swallowHeldKey(key); }
+        function onKeyHeld(key, scan) { clipboardProbe.swallowHeldKey(key, scan); }
     }
     function refocus() {
         if (pasteConfirm.open) { pasteConfirm.refocus(); return; }
@@ -596,7 +596,7 @@ Window {
         // Only while the pane it was approved for is still there.
         confirmPaste: (text, go, blockId, reason) => pasteConfirm.ask(text, key => {
             // The held key's repeats go nowhere, pasted or not.
-            if (key) panes.swallowHeldKey(key);
+            if (key) clipboardProbe.swallowHeldKey(key, 0);
             if (panes.cardFor(blockId)) go(key);
         }, reason)
         refusePaste: message => linkNotice.failure(message, "Too big to paste")
@@ -851,6 +851,7 @@ Window {
             Shortcut { sequence: "Alt+" + (index + 1); enabled: !root.shortcutsOff; onActivated: root.run("client.tab.goto", { index: index + 1 }) }
             Shortcut {
                 sequence: "Alt+Shift+" + (index + 1)
+                autoRepeat: false
                 enabled: !root.shortcutsOff
                 onActivated: if (index < root.sessions.length) Nav.switchSession(root.sessions[index].session_id)
             }

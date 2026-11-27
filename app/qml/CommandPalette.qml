@@ -307,7 +307,7 @@ Item {
                             } else if (event.key === Qt.Key_Up || (event.key === Qt.Key_P && event.modifiers & Qt.ControlModifier)) {
                                 list.decrementCurrentIndex(); event.accepted = true;
                             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                if (!event.isAutoRepeat) Nav.holdKey(event.key);
+                                if (!event.isAutoRepeat) Nav.holdKey(event.key, event.nativeScanCode);
                                 cmd.activate(list.currentIndex); event.accepted = true;
                             } else if (event.key === Qt.Key_Escape) {
                                 if (cmd.page) cmd.show("", ""); else cmd.hide();

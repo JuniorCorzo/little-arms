@@ -92,7 +92,15 @@ public:
     Q_INVOKABLE bool bracketedPaste() const;
     // Drop `key`'s auto-repeats in every terminal until it's released (the
     // Enter that approved a paste, still held).
-    Q_INVOKABLE void swallowHeldKey(int key) { s_swallowedKey = key; }
+    // `scan`: its native scan code, which matches the key's repeats however
+    // the layout reports them (Alt+Shift+1 as "1" or "!").
+    Q_INVOKABLE void swallowHeldKey(int key, int scan = 0) { s_swallowedKey = key; s_swallowedScan = scan; }
+    static bool isSwallowed(const QKeyEvent *event)
+    {
+        if (s_swallowedScan != 0) return int(event->nativeScanCode()) == s_swallowedScan;
+        return s_swallowedKey != 0 && event->key() == s_swallowedKey;
+    }
+    static void clearSwallowed() { s_swallowedKey = 0; s_swallowedScan = 0; }
     // A cell in device pixels on the window's own screen, as Rex wants it.
     Q_INVOKABLE int deviceCellWidth() const;
     Q_INVOKABLE int deviceCellHeight() const;
@@ -288,4 +296,5 @@ public:
     // The key the leader consumed, whose auto-repeats no terminal types
     // until it's released (0 for none).
     static int s_swallowedKey;
+    static int s_swallowedScan;
 };

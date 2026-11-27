@@ -456,8 +456,7 @@ public:
         if (type != QEvent::KeyPress && type != QEvent::KeyRelease && type != QEvent::ShortcutOverride)
             return QObject::eventFilter(watched, event);
         auto *key = static_cast<QKeyEvent *>(event);
-        const int held = TerminalItem::s_swallowedKey;
-        if (held == 0 || key->key() != held)
+        if (!TerminalItem::isSwallowed(key))
             return QObject::eventFilter(watched, event);
         if (key->isAutoRepeat() && type != QEvent::KeyRelease) {
             // Taken, so no shortcut or item sees it.
@@ -465,7 +464,7 @@ public:
             return true;
         }
         if (!key->isAutoRepeat() && type != QEvent::ShortcutOverride)
-            TerminalItem::s_swallowedKey = 0;
+            TerminalItem::clearSwallowed();
         return QObject::eventFilter(watched, event);
     }
 };
@@ -1443,14 +1442,14 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     // The key the leader took keeps repeating while held; its repeats are
     // swallowed until it's released, in whatever pane has the keyboard by
     // then (the action may have moved it).
-    if (event->isAutoRepeat() && s_swallowedKey != 0 && event->key() == s_swallowedKey) {
+    if (event->isAutoRepeat() && isSwallowed(event)) {
         event->accept();
         return;
     }
     // A fresh press of it means it was released somewhere we didn't see
     // (in a field or overlay): stop swallowing.
-    if (!event->isAutoRepeat() && event->key() == s_swallowedKey && !m_interceptKeys)
-        s_swallowedKey = 0;
+    if (!event->isAutoRepeat() && isSwallowed(event) && !m_interceptKeys)
+        clearSwallowed();
     if (m_interceptKeys) {
         // A held key's repeats aren't a second press: holding the leader's
         // Ctrl+Space mustn't count as pressing it twice.
@@ -1460,6 +1459,7 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
                 break;
             default:
                 s_swallowedKey = event->key();
+                s_swallowedScan = int(event->nativeScanCode());
             }
             emit interceptedKey(event->text(), event->key(), int(event->modifiers()));
         }
@@ -1654,11 +1654,12 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
 }
 
 int TerminalItem::s_swallowedKey = 0;
+int TerminalItem::s_swallowedScan = 0;
 
 void TerminalItem::keyReleaseEvent(QKeyEvent *event)
 {
-    if (!event->isAutoRepeat() && event->key() == s_swallowedKey)
-        s_swallowedKey = 0;
+    if (!event->isAutoRepeat() && isSwallowed(event))
+        clearSwallowed();
     if (event->key() == Qt::Key_Control && m_ctrlHeld) {
         m_ctrlHeld = false;
         updateHoverLink();

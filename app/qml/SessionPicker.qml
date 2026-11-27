@@ -133,7 +133,11 @@ C.Popup {
                     const digit = event.nativeScanCode - 8 - 1;
                     if ((event.modifiers & Qt.AltModifier) && (event.modifiers & Qt.ShiftModifier)
                             && digit >= 1 && digit <= 9) {
-                        if (digit <= picker.shown.length) picker.activate(digit - 1);
+                        // A fresh press only; its repeats go nowhere.
+                        if (!event.isAutoRepeat && digit <= picker.shown.length) {
+                            Nav.holdKey(event.key, event.nativeScanCode);
+                            picker.activate(digit - 1);
+                        }
                         event.accepted = true;
                         return;
                     }
@@ -148,7 +152,7 @@ C.Popup {
                     if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        if (!event.isAutoRepeat) Nav.holdKey(event.key);
+                        if (!event.isAutoRepeat) Nav.holdKey(event.key, event.nativeScanCode);
                         picker.activate(picker.current);
                         event.accepted = true;
                     }

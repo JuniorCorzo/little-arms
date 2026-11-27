@@ -158,9 +158,19 @@ Item {
         Row {
             spacing: 6
             readonly property int lo: Math.max(row.spec.min, 7 - Style.t.monoSize)
+            // Narrowed to a stacked row's width, Reset becomes an icon so +
+            // stays inside the group.
+            property real maxWidth: 0
+            readonly property bool narrow: maxWidth > 0 && maxWidth < 190
             SettingButton {
                 text: "Reset"
-                visible: row.value !== 0
+                visible: row.value !== 0 && !parent.narrow
+                onClicked: row.set(0)
+            }
+            IconButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: row.value !== 0 && parent.narrow
+                implicitWidth: 26; implicitHeight: 26; iconSize: 14; icon: "rotate-ccw"
                 onClicked: row.set(0)
             }
             SettingButton { text: "−"; implicitWidth: 30; enabled: row.value > parent.lo; onClicked: row.set(Math.max(parent.lo, row.value - 1)) }
