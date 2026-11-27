@@ -189,6 +189,14 @@ Item {
         if (text) Workspace.paste(blockId, text);
     }
 
+    function cardFor(blockId) {
+        for (let i = 0; i < repeater.count; ++i) {
+            const c = repeater.itemAt(i);
+            if (c && c.blockId === blockId) return c;
+        }
+        return null;
+    }
+
     function hasBlock(blockId) {
         for (let i = 0; i < panes.count; i++)
             if (panes.get(i).blockId === blockId) return true;
@@ -251,7 +259,20 @@ Item {
         // split does: about 12 columns or 4 rows (plus a header) per half.
         const cellW = area.fontSize * 0.62, cellH = area.fontSize * 1.35;
         const across = zone === "left" || zone === "right";
-        const half = (across ? c.width : c.height) / 2;
+        // A pane moved next to its own neighbour gives its room back first:
+        // the two share the space they had between them.
+        let extent = across ? c.width : c.height;
+        const src = cardFor(source === undefined ? dragBlockId : source);
+        if (src && !src.floatingPane && !c.floatingPane) {
+            const near = (a, b) => Math.abs(a - b) < 2;
+            const side = across
+                ? near(src.y, c.y) && near(src.height, c.height)
+                  && (near(src.x + src.width + area.gap, c.x) || near(c.x + c.width + area.gap, src.x))
+                : near(src.x, c.x) && near(src.width, c.width)
+                  && (near(src.y + src.height + area.gap, c.y) || near(c.y + c.height + area.gap, src.y));
+            if (side) extent += (across ? src.width : src.height) + area.gap;
+        }
+        const half = extent / 2;
         if (half < (across ? 12 * cellW + 18 + area.gap : 4 * cellH + 36 + 18 + area.gap))
             return null;
         const r = zone === "left" ? Qt.rect(c.x, c.y, c.width / 2, c.height)
@@ -548,7 +569,13 @@ Item {
             focused: blockId === area.focusedBlockId
             floatingPane: floating
             zoomed: blockId === area.zoomedBlockId
-            onMenuOpenChanged: if (!menuOpen) Qt.callLater(area.focusActive)
+            // Back to the pane once its menu closes, unless something else
+            // took the keyboard meanwhile (the sidebar filter, say).
+            onMenuOpenChanged: if (!menuOpen) Qt.callLater(() => {
+                const f = area.Window.activeFocusItem;
+                for (let p = f; p; p = p.parent) if (p === area) { area.focusActive(); return; }
+                if (!f || f === area.Window.contentItem) area.focusActive();
+            })
             // Which of this card's edges are its layer's outer edges.
             outerEdges: {
                 const e = 0.0005;

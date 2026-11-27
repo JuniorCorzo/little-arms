@@ -293,7 +293,7 @@ Item {
                     Icon { name: "triangle-alert"; size: 15; color: "#e0a030" }
                     Text {
                         width: parent.width - 23
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: "<b>Looks Open to the Internet.</b> Plain HTTP on a public address lets anyone who reaches it control this server. Prefer Tailscale or ssh://."
                         textFormat: Text.StyledText
                         color: Style.t.text
@@ -317,7 +317,7 @@ Item {
                 }
                 Text {
                     width: parent.width - 15
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     text: sheet.saveError || sheet.checkText
                     color: Style.t.textSecondary
                     font.family: Style.uiFont

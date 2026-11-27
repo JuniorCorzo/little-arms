@@ -54,6 +54,9 @@ Window {
     // The keyboard is in a terminal (not the sidebar filter or a field),
     // so terminal paste and program clipboard writes apply.
     readonly property bool terminalFocused: activeFocusItem instanceof TerminalItem
+    // That terminal's block: the pane the keyboard is in now, which can be
+    // ahead of Rex's focus (a click it hasn't confirmed yet).
+    readonly property string keyboardBlockId: terminalFocused ? activeFocusItem.blockId : ""
     // When an overlay closes, the keyboard goes to the topmost one still
     // open, else back to the focused pane.
     // An overlay taking the keyboard cancels a waiting leader, so a key typed
@@ -102,7 +105,7 @@ Window {
         // you're in that pane: the window active, nothing over the panes,
         // and the pane still the focused one when the copy arrives.
         function onClipboardWritten(blockId, text) {
-            if (root.active && !root.modalOpen && root.terminalFocused && blockId === panes.focusedBlockId)
+            if (root.active && !root.modalOpen && root.terminalFocused && blockId === root.keyboardBlockId)
                 clipboardProbe.copyText(text);
         }
         // A Ctrl+clicked link, forwarded first when it was a remote host's
@@ -337,7 +340,22 @@ Window {
     property string dragSource: ""
     function acceptsDrop(sessionId, windowId) {
         return sessionId === Workspace.sessionId && !!view && !!dragSource && !strandsFloats(dragSource)
-               && windowId !== view.active_window_id && tiledAnchor(windowId) !== "";
+               && windowId !== view.active_window_id && tiledAnchor(windowId) !== ""
+               && anchorRoomy(windowId);
+    }
+    // The pane a drop docks beside gets split in two across: each half
+    // needs about 12 columns, as a split does. Its width comes from the
+    // tab's layout (fractions of the pane area).
+    function anchorRoomy(windowId) {
+        const anchor = tiledAnchor(windowId);
+        const win = view.windows.find(w => w.window_id === windowId);
+        const tiled = win ? (win.layers || []).find(l => l.kind === "tiled") : null;
+        const find = node => !node ? null : node.block_id === anchor ? node
+            : node.split ? (find(node.split.before) || find(node.split.after)) : null;
+        const leaf = tiled ? find(tiled.layout) : null;
+        if (!leaf || !leaf.rect) return true;
+        const width = leaf.rect[2] * (panes.width + Style.gap) - Style.gap;
+        return width / 2 >= 12 * root.fontSize * 0.62 + 18 + Style.gap;
     }
 
     function openSessionPicker() {
@@ -632,7 +650,7 @@ Window {
         sequence: "Ctrl+Shift+V"
         enabled: !root.modalOpen && root.terminalFocused
         onActivated: {
-            const block = panes.focusedBlockId;
+            const block = root.keyboardBlockId;
             const text = clipboardProbe.clipboardText();
             if (block && text) panes.paste(block, text);
         }
@@ -643,7 +661,7 @@ Window {
         sequence: "Shift+Insert"
         enabled: !root.modalOpen && root.terminalFocused
         onActivated: {
-            const block = panes.focusedBlockId;
+            const block = root.keyboardBlockId;
             const text = clipboardProbe.primaryText();
             if (block && text) panes.paste(block, text);
         }
