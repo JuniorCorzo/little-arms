@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QQuickWindow>
+#include <QSGNode>
 #include <QSGRectangleNode>
 #include <QSGTextNode>
 #include <QStyleHints>
@@ -357,15 +358,21 @@ struct CellStyle {
 // Root layout: [0] background, [1] images under the text, [2] rows
 // container, [3] images over the text, [4] link underline container,
 // [5] cursor container.
-struct RootNode : QSGNode {
+//
+// Every node that gets children after the first frame is an (identity)
+// transform node. Qt's software renderer draws a newly added node with the
+// state it saved for the node's parent, and saves none for a plain QSGNode:
+// under one, new rows, images and the cursor would lose the item's
+// position, clip and opacity and land at the window's corner.
+struct RootNode : QSGTransformNode {
     QSGRectangleNode *background = nullptr;
-    QSGNode *imagesBelow = nullptr;
-    QSGNode *rows = nullptr;
-    QSGNode *imagesAbove = nullptr;
+    QSGTransformNode *imagesBelow = nullptr;
+    QSGTransformNode *rows = nullptr;
+    QSGTransformNode *imagesAbove = nullptr;
     KittyImages images;
-    QSGNode *links = nullptr;
-    QSGNode *cursor = nullptr;
-    std::vector<QSGNode *> rowNodes;
+    QSGTransformNode *links = nullptr;
+    QSGTransformNode *cursor = nullptr;
+    std::vector<QSGTransformNode *> rowNodes;
     std::vector<std::vector<QString>> cellText;
     // Each cell's drawn colors, for a cursor that must stand out on them.
     std::vector<std::vector<QColor>> cellBg;
@@ -636,11 +643,11 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     if (!root) {
         root = new RootNode;
         root->background = window()->createRectangleNode();
-        root->imagesBelow = new QSGNode;
-        root->rows = new QSGNode;
-        root->imagesAbove = new QSGNode;
-        root->links = new QSGNode;
-        root->cursor = new QSGNode;
+        root->imagesBelow = new QSGTransformNode;
+        root->rows = new QSGTransformNode;
+        root->imagesAbove = new QSGTransformNode;
+        root->links = new QSGTransformNode;
+        root->cursor = new QSGTransformNode;
         root->appendChildNode(root->background);
         root->appendChildNode(root->imagesBelow);
         root->appendChildNode(root->rows);
@@ -787,7 +794,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         root->cellBg.assign(termRows, {});
         root->cellFg.assign(termRows, {});
         for (auto &node : root->rowNodes) {
-            node = new QSGNode;
+            node = new QSGTransformNode;
             root->rows->appendChildNode(node);
         }
     }
@@ -805,7 +812,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             continue;
         }
 
-        QSGNode *rowNode = root->rowNodes[size_t(y)];
+        QSGTransformNode *rowNode = root->rowNodes[size_t(y)];
         deleteChildren(rowNode);
         auto &texts = root->cellText[size_t(y)];
         texts.clear();
