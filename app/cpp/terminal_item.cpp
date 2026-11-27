@@ -1169,7 +1169,24 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     key[u"composing"] = false;
     key[u"action"] = event->isAutoRepeat() ? QStringLiteral("repeat") : QStringLiteral("press");
 
-    scrollToBottom();
+    // A modifier on its own (Ctrl held to click a link in scrollback, say)
+    // types nothing, so the view stays where it is, as in Ghostty.
+    switch (event->key()) {
+    case Qt::Key_Control:
+    case Qt::Key_Shift:
+    case Qt::Key_Alt:
+    case Qt::Key_AltGr:
+    case Qt::Key_Meta:
+    case Qt::Key_Super_L:
+    case Qt::Key_Super_R:
+    case Qt::Key_Hyper_L:
+    case Qt::Key_Hyper_R:
+    case Qt::Key_CapsLock:
+    case Qt::Key_NumLock:
+        break;
+    default:
+        scrollToBottom();
+    }
     emit keyInput(QString::fromUtf8(QJsonDocument(key).toJson(QJsonDocument::Compact)));
     event->accept();
 }
