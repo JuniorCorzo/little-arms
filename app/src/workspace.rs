@@ -76,6 +76,9 @@ pub mod qobject {
         #[qinvokable]
         fn paste(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
         #[qinvokable]
+        #[cxx_name = "pasteTyped"]
+        fn paste_typed(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
+        #[qinvokable]
         #[cxx_name = "blockEvent"]
         fn block_event(self: Pin<&mut Workspace>, block_id: &QString, kind: &QString, payload_json: &QString);
         #[qinvokable]
@@ -160,6 +163,9 @@ enum Command {
     Key(String, Value),
     Write(String, String),
     Paste(String, String),
+    /// A paste from the keyboard: into the session's focused pane as Rex
+    /// has it once earlier moves have landed (the block names the session).
+    PasteTyped(String, String),
     BlockEvent(String, String, Value),
     Resize(String, i32, i32, i32, i32),
     Theme(Value),
@@ -249,6 +255,9 @@ impl qobject::Workspace {
     }
     pub fn paste(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
         self.command(Command::Paste(block_id.to_string(), text.to_string()));
+    }
+    pub fn paste_typed(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
+        self.command(Command::PasteTyped(block_id.to_string(), text.to_string()));
     }
     pub fn block_event(self: Pin<&mut Self>, block_id: &QString, kind: &QString, payload_json: &QString) {
         let payload = serde_json::from_str(&payload_json.to_string()).unwrap_or(Value::Null);
@@ -764,6 +773,18 @@ impl State {
         }
     }
 
+    /// The session's view as Rex has it now, into the cache only (events
+    /// publish it). Asked on the control connection, so its answer comes
+    /// after every request sent before it, focus moves included.
+    async fn fresh_view(&mut self, session: &str) {
+        if let Ok(view) = self.control.call("session.view", json!({"session_id": session})).await {
+            let old = self.views.get(session).and_then(|v| v["revision"].as_u64());
+            if old.is_none_or(|old| view["revision"].as_u64().unwrap_or(0) >= old) {
+                self.views.insert(session.to_string(), view);
+            }
+        }
+    }
+
     async fn refresh_view(&mut self, session: &str) {
         if let Ok(view) = self.control.call("session.view", json!({"session_id": session})).await {
             let old = self.views.get(session).and_then(|v| v["revision"].as_u64());
@@ -1081,6 +1102,18 @@ impl State {
                                  "unshifted_codepoint": 0, "composing": false, "action": "press"});
                 self.control.send("client.key", json!({"session_id": s, "key": key}));
             }
+            Command::PasteTyped(block, text) => {
+                // block.event needs a block, so ask Rex which pane has focus
+                // now: the question goes out behind any move sent before it.
+                let s = session_of(self, &block);
+                self.fresh_view(&s).await;
+                let target = self.focused_block_in(&s).unwrap_or(block);
+                self.reclaim(&target).await;
+                self.control.send(
+                    "block.event",
+                    json!({"session_id": s, "block_id": target, "event": {"type": "paste", "payload": {"text": text}}}),
+                );
+            }
             Command::Paste(block, text) => {
                 self.reclaim(&block).await;
                 let s = session_of(self, &block);
@@ -1290,6 +1323,19 @@ impl State {
         if args.get("wrap").is_some_and(|v| !v.is_boolean()) {
             return Err(rex_client::Error::Protocol("wrap must be true or false".into()));
         }
+        // Undo Close shows what came back, even when that's another
+        // session (a closed session reopened).
+        if name == "client.undo_close" || name == "session.undo_close" {
+            let back = self.control.call("client.undo_close", json!({})).await?;
+            if let Some(session) = back["session_id"].as_str().filter(|s| !s.is_empty() && *s != self.current) {
+                let session = session.to_string();
+                self.switch_to(&session).await?;
+                if let Some(window) = back["window_id"].as_str() {
+                    self.control.send("session.focus_window", json!({"session_id": session, "window_id": window}));
+                }
+            }
+            return Ok(());
+        }
         // A request that names a pane or tab but not its session acts in that
         // pane's or tab's session, not the one on screen.
         let s = args["session_id"]
@@ -1308,6 +1354,16 @@ impl State {
             }),
             (None, None) => None,
         };
+        // A pane action from a shortcut acts on the pane focused once every
+        // earlier move has landed (two quick shortcuts in a row, or a click
+        // then a shortcut), so ask Rex rather than trust the last view.
+        // Directional moves are relative to Rex's own focus already.
+        if !args["window_id"].is_string()
+            && !args["block_id"].is_string()
+            && ((name.starts_with("pane.") && !name.starts_with("pane.focus")) || name == "client.close")
+        {
+            self.fresh_view(&s).await;
+        }
         // The focused pane of the session the action names, which may not be
         // the one on screen (a `rex do` for another session).
         let focused =

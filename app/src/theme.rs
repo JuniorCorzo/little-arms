@@ -501,6 +501,9 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
         // so they get their own floor against the field.
         ("textPlaceholder", readable_mix(&fg, &card, 0.6, &mix(&card, &fg, 0.175), 3.0)),
         ("onAccent", on_color(&accent, &chrome, &fg)),
+        // The accent and red as small text (Activity's states): toward the
+        // text color until they read at 4.5:1 on every surface they sit on.
+        ("accentText", readable_mix_on(&fg, &accent, 1.0, &[&mix(&card, &fg, 0.075), &card, &chrome], 4.5)),
     ];
     for (k, v) in surfaces {
         obj.insert(k.into(), v.into());
@@ -522,6 +525,11 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
         .map(|p| p.iter().map(|c| Value::from(on_color(c.as_str().unwrap_or("#000000"), &chrome, &fg))).collect())
         .unwrap_or_default();
     obj.insert("onPalette".into(), on_palette.into());
+    let red = obj["palette"].as_array().and_then(|p| p.get(1)).and_then(Value::as_str).unwrap_or("#ef6b73").to_string();
+    obj.insert(
+        "dangerText".into(),
+        readable_mix_on(&fg, &red, 1.0, &[&mix(&card, &fg, 0.075), &card, &chrome], 4.5).into(),
+    );
 }
 
 /// The `com.superlogical.terminal.set_theme` arguments for these tokens.
@@ -635,6 +643,17 @@ mod tests {
         assert!(contrast(&sel, "#000000") >= 1.25, "{sel}");
         // A real selection color stays.
         assert_eq!(selection("#0e1116", "#e7edf3", "#2b3a55"), "#2b3a55");
+    }
+
+    #[test]
+    fn state_text_reads() {
+        let t = surfaces("#0e1116", "#0a0d12", "#e7edf3", "#3262c0", &["#1b1e23", "#ef6b73"]);
+        for k in ["accentText", "dangerText"] {
+            let c = t[k].as_str().unwrap();
+            for on in ["#0e1116", "#0a0d12", &mix("#0e1116", "#e7edf3", 0.075)] {
+                assert!(contrast(c, on) >= 4.5, "{k} {c} on {on}");
+            }
+        }
     }
 
     #[test]

@@ -190,12 +190,14 @@ Item {
     }
 
     // Paste into a pane by its block, through the pane (live view, cursor).
-    function paste(blockId, text) {
+    // `typed`: from the keyboard, so into whichever pane Rex has focused
+    // once earlier moves land.
+    function paste(blockId, text, typed) {
         for (let i = 0; i < repeater.count; ++i) {
             const card = repeater.itemAt(i);
-            if (card && card.blockId === blockId) { card.paste(text); return; }
+            if (card && card.blockId === blockId) { card.paste(text, typed); return; }
         }
-        if (text) Workspace.paste(blockId, text);
+        if (text) typed ? Workspace.pasteTyped(blockId, text) : Workspace.paste(blockId, text);
     }
 
     // A tiled pane's rect (window fractions) once another pane is taken out

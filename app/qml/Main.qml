@@ -391,10 +391,6 @@ Window {
             console.warn("little-arms: the pane is too small to split");
             return;
         }
-        // A pane shortcut acts on the pane the keyboard is in, which can be
-        // ahead of Rex's focus (a click it hasn't confirmed yet).
-        if (name.startsWith("pane.") && root.keyboardBlockId && !(args && (args.block_id || args.window_id)))
-            args = Object.assign({}, args || {}, { block_id: root.keyboardBlockId });
         // Moving to (or making) another tab or session by shortcut: hold
         // the keyboard until it shows, so keys don't reach the one leaving.
         // Where the target can be worked out, a move that changes nothing
@@ -764,7 +760,7 @@ Window {
         onActivated: {
             const block = root.keyboardBlockId;
             const text = clipboardProbe.clipboardText();
-            if (block && text) panes.paste(block, text);
+            if (block && text) panes.paste(block, text, true);
         }
     }
     // Shift+Insert pastes the primary selection, as in Ghostty on Linux
@@ -775,7 +771,7 @@ Window {
         onActivated: {
             const block = root.keyboardBlockId;
             const text = clipboardProbe.primaryText();
-            if (block && text) panes.paste(block, text);
+            if (block && text) panes.paste(block, text, true);
         }
     }
     Repeater {

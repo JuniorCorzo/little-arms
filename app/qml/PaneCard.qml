@@ -72,10 +72,11 @@ Item {
     function takeFocus() { term.forceActiveFocus(); }
     // Every paste (shortcut, menu, middle click) comes here, so each returns
     // to the live view and steadies the cursor, as typing does.
-    function paste(text) {
+    function paste(text, typed) {
         if (!text) return;
         term.userInput();
-        Workspace.paste(card.blockId, text);
+        if (typed) Workspace.pasteTyped(card.blockId, text);
+        else Workspace.paste(card.blockId, text);
     }
     // Asked before a split from this pane's own buttons and menu; the pane
     // area answers whether the split leaves both halves usable.

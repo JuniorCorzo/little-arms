@@ -136,8 +136,8 @@ Column {
                                       + (row.modelData.message ? " · " + row.modelData.message : "")
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                color: row.modelData.state === "blocked" ? Style.t.accent
-                                     : row.modelData.state === "error" ? Style.t.palette[1] : Style.t.textSecondary
+                                color: row.modelData.state === "blocked" ? Style.t.accentText
+                                     : row.modelData.state === "error" ? Style.t.dangerText : Style.t.textSecondary
                                 font.family: Style.uiFont
                                 font.pixelSize: 11
                                 renderType: Text.NativeRendering

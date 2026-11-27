@@ -1119,6 +1119,7 @@ impl Hub {
                     Command::Key(b, _)
                     | Command::Write(b, _)
                     | Command::Paste(b, _)
+                    | Command::PasteTyped(b, _)
                     | Command::BlockEvent(b, _, _)
                     | Command::Resize(b, ..)
                     | Command::FocusBlock(b)
