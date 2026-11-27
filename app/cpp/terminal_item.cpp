@@ -419,6 +419,9 @@ struct RootNode : QSGTransformNode {
     QSGTransformNode *cursor = nullptr;
     std::vector<QSGTransformNode *> rowNodes;
     std::vector<std::vector<QString>> cellText;
+    // Each cell's width in columns: 2 for a wide character, 0 for the
+    // spacer after it (or before it, at a wrapped line's end).
+    std::vector<std::vector<int>> cellColumns;
     // Each cell's drawn colors, for a cursor that must stand out on them.
     std::vector<std::vector<QColor>> cellBg;
     std::vector<std::vector<QColor>> cellFg;
@@ -766,6 +769,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         deleteChildren(root->cursor);
         root->rowNodes.clear();
         root->cellText.clear();
+        root->cellColumns.clear();
         root->cellBg.clear();
         root->cellFg.clear();
         return root;
@@ -842,6 +846,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         deleteChildren(root->rows);
         root->rowNodes.assign(termRows, nullptr);
         root->cellText.assign(termRows, {});
+        root->cellColumns.assign(termRows, {});
         root->cellBg.assign(termRows, {});
         root->cellFg.assign(termRows, {});
         for (auto &node : root->rowNodes) {
@@ -997,11 +1002,14 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         texts.resize(cells.size());
         auto &bgs = root->cellBg[size_t(y)];
         auto &fgs = root->cellFg[size_t(y)];
+        auto &widths = root->cellColumns[size_t(y)];
         bgs.resize(cells.size());
         fgs.resize(cells.size());
+        widths.resize(cells.size());
         for (size_t c = 0; c < cells.size(); ++c) {
             bgs[c] = cells[c].bg;
             fgs[c] = cells[c].style.fg;
+            widths[c] = cells[c].width;
         }
         // Underline and strike on blank cells a run doesn't start with (such
         // as leading spaces) are drawn as lines, since there's no text to
@@ -1143,12 +1151,20 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE, &inViewport);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &visible);
     uint16_t cx = 0, cy = 0;
+    bool wideTail = false;
     if (inViewport) {
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &cx);
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &cy);
+        ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_WIDE_TAIL, &wideTail);
         m_cursorPos = QPointF(cx * m_cellWidth, cy * m_cellHeight);
     }
     if (inViewport && visible) {
+        // On a wide character the cursor covers both its cells, as in
+        // Ghostty: from the character's own cell, even when the cursor
+        // sits on the spacer after it.
+        const uint16_t col = wideTail && cx > 0 ? uint16_t(cx - 1) : cx;
+        const auto &widths = root->cellColumns.size() > cy ? root->cellColumns[cy] : std::vector<int>{};
+        const int span = (wideTail && cx > 0) || (col < widths.size() && widths[col] == 2) ? 2 : 1;
         GhosttyCursorStyle cstyle = GHOSTTY_CURSOR_STYLE_BLOCK;
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
         QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
@@ -1157,7 +1173,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         // cell, use the cell's text color, or black or white, whichever
         // stands out.
         const auto at = [&](const std::vector<std::vector<QColor>> &grid, const QColor &fallback) {
-            return cy < grid.size() && cx < grid[cy].size() && grid[cy][cx].isValid() ? grid[cy][cx] : fallback;
+            return cy < grid.size() && col < grid[cy].size() && grid[cy][col].isValid() ? grid[cy][col] : fallback;
         };
         const QColor cellBg = at(root->cellBg, defaultBg);
         QColor cellFg = at(root->cellFg, defaultFg);
@@ -1166,7 +1182,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             const QColor bw = contrast(Qt::black, cellBg) > contrast(Qt::white, cellBg) ? QColor(Qt::black) : QColor(Qt::white);
             cursorColor = contrast(cellFg, cellBg) >= 3.0 ? cellFg : bw;
         }
-        const QRectF cell(cx * m_cellWidth, cy * m_cellHeight, m_cellWidth, m_cellHeight);
+        const QRectF cell(col * m_cellWidth, cy * m_cellHeight, span * m_cellWidth, m_cellHeight);
 
         const bool focused = hasActiveFocus() && m_active;
         auto addRect = [&](const QRectF &r) {
@@ -1187,9 +1203,10 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             addRect({cell.left(), cell.bottom() - 2, cell.width(), 2});
         } else {
             addRect(cell);
-            // Redraw the glyph under a block cursor in the background color.
+            // Redraw the glyph under a block cursor in the background color,
+            // all of a wide one.
             const auto &rowText = root->cellText.size() > cy ? root->cellText[cy] : std::vector<QString>{};
-            const QString glyph = cx < rowText.size() ? rowText[cx] : QString();
+            const QString glyph = col < rowText.size() ? rowText[col] : QString();
             if (!glyph.isEmpty() && glyph != u" ") {
                 QTextLayout layout(glyph, m_font);
                 layout.beginLayout();
