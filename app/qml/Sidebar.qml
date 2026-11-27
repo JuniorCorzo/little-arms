@@ -51,7 +51,7 @@ Item {
     // Activity to the tab list, the tab on screen comes into view.
     onShowingActivityChanged: {
         if (showingActivity && filtering) closeFilter();
-        if (!showingActivity) revealSelected();
+        if (!showingActivity) { revealedTab = ""; revealSelected(); }
     }
     // Blocked or failed tabs not yet seen, from Main; the eye's dot.
     property var attention: []

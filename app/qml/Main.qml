@@ -510,6 +510,8 @@ Window {
             // The terminal the keyboard is in, which a click can put ahead
             // of Rex's focus.
             const block = root.keyboardBlockId || panes.focusedBlockId;
+            const card = block ? panes.cardFor(block) : null;
+            if (card) card.typedElsewhere();
             if (block) Workspace.sendKey(block, JSON.stringify({ key: "space", mods: "ctrl", consumed_mods: "", text: "",
                                                                  unshifted_codepoint: 32, composing: false, action: "press" }));
             return;
@@ -579,7 +581,7 @@ Window {
     PaneArea {
         id: panes
         // Only while the pane it was approved for is still there.
-        confirmPaste: (text, go, blockId, reason) => pasteConfirm.ask(text, () => { if (panes.cardFor(blockId)) go(); }, reason)
+        confirmPaste: (text, go, blockId, reason) => pasteConfirm.ask(text, key => { if (panes.cardFor(blockId)) go(key); }, reason)
         refusePaste: message => linkNotice.failure(message, "Too big to paste")
         readonly property real sideInset: root.sidebarShown ? sidebar.width : Style.gap
         x: root.sidebarShown && root.layoutMode === "left" ? sidebar.width : Style.gap

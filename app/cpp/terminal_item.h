@@ -90,6 +90,9 @@ public:
     Q_INVOKABLE bool hasSelection() const;
     // Whether the program asked for bracketed paste (mode 2004).
     Q_INVOKABLE bool bracketedPaste() const;
+    // Drop `key`'s auto-repeats in every terminal until it's released (the
+    // Enter that approved a paste, still held).
+    Q_INVOKABLE void swallowHeldKey(int key) { s_swallowedKey = key; }
     // A cell in device pixels on the window's own screen, as Rex wants it.
     Q_INVOKABLE int deviceCellWidth() const;
     Q_INVOKABLE int deviceCellHeight() const;

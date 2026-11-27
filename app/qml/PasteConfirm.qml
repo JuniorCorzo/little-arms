@@ -31,12 +31,14 @@ Item {
     function plainEnter(event) {
         return !event.isAutoRepeat && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier;
     }
-    function finish(paste) {
+    // `key`: the key that approved it, still held, whose repeats mustn't
+    // reach the terminal as more Enters.
+    function finish(paste, key) {
         const run = paste ? go : null;
         go = null;
         open = false;
         closed();
-        if (run) run();
+        if (run) run(key || 0);
     }
 
     // The first lines, as they'd be typed.
@@ -104,8 +106,8 @@ Item {
         Keys.onEscapePressed: sheet.finish(false)
         // Only a fresh, plain Enter pastes: not a shortcut that has Enter in
         // it (Ctrl+Alt+Enter) or a key held from before the question.
-        Keys.onReturnPressed: event => { if (sheet.plainEnter(event)) sheet.finish(true); }
-        Keys.onEnterPressed: event => { if (sheet.plainEnter(event)) sheet.finish(true); }
+        Keys.onReturnPressed: event => { if (sheet.plainEnter(event)) sheet.finish(true, event.key); }
+        Keys.onEnterPressed: event => { if (sheet.plainEnter(event)) sheet.finish(true, event.key); }
         // Nothing else typed while it's up reaches a terminal.
         Keys.onPressed: event => event.accepted = true
 

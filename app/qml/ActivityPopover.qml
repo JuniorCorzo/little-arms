@@ -19,7 +19,7 @@ C.Popup {
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutsideParent
     // Ctrl+. opened it, so it closes it too: with the keyboard in here, the
     // window's own Ctrl+. doesn't reach it.
-    Shortcut { sequence: "Ctrl+."; enabled: pop.visible; onActivated: pop.close() }
+    Shortcut { sequence: "Ctrl+."; autoRepeat: false; enabled: pop.visible; onActivated: pop.close() }
 
     // Below its button, or above it when the toolbar sits at the bottom;
     // `margins` keeps it inside the window either way.

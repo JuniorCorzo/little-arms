@@ -102,9 +102,11 @@ impl Link {
                 None => (hostport, None),
             }
         };
-        // A DNS name may end in the root's dot ("localhost."); it names the
-        // same host.
-        let host = if host.starts_with('[') { host } else { host.strip_suffix('.').unwrap_or(host) };
+        // As a browser reads it: percent escapes decoded and lowercased
+        // ("%6cocalhost" is localhost). A DNS name may end in the root's dot
+        // ("localhost."); it names the same host.
+        let decoded = if host.starts_with('[') { host.to_string() } else { super::percent_decode(host).to_ascii_lowercase() };
+        let host = if decoded.starts_with('[') { decoded.as_str() } else { decoded.strip_suffix('.').unwrap_or(&decoded) };
         if host.is_empty() || host.ends_with('.') {
             return None;
         }
@@ -373,6 +375,10 @@ mod tests {
         for host in ["localhost", "1.2.3.4.5", "256.1.1.1", "1..2", "example.com", ""] {
             assert_eq!(ipv4_of(host), None, "{host}");
         }
+        let link = Link::parse("http://%6cocalHost:3000/a?b=1").unwrap();
+        assert!(link.is_local_web());
+        assert_eq!(link.target(), "localhost:3000");
+        assert_eq!(link.rewrite("http://%6cocalHost:3000/a?b=1", "localhost:9"), "http://localhost:9/a?b=1");
         let link = Link::parse("http://127.1:3000/x").unwrap();
         assert!(link.is_local_web());
         assert_eq!(link.target(), "127.0.0.1:3000");

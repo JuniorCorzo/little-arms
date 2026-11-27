@@ -218,6 +218,15 @@ fn resolved_colors(file: &std::path::Path) -> std::collections::HashMap<String, 
     out
 }
 
+/// The keys a colors.toml sets itself, before Omarchy fills in the rest.
+fn defined_color_keys(file: &std::path::Path) -> std::collections::HashSet<String> {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|s| normalize_hex_values(&s).parse::<toml::Table>().ok())
+        .map(|t| t.into_iter().filter(|(_, v)| v.as_str().is_some_and(|s| !s.trim().is_empty())).map(|(k, _)| k).collect())
+        .unwrap_or_default()
+}
+
 /// Every `#rgb` or `#rrggbbaa` value in a colors.toml as `#rrggbb`.
 fn normalize_hex_values(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -321,10 +330,24 @@ fn read_tokens() -> Value {
             } else {
                 obj["palette"].as_array().cloned().unwrap_or_default()
             };
+            // In a light theme, a bright hue the file leaves out along with
+            // its base takes the light default: Omarchy fills it in from the
+            // foreground otherwise, so every bright color comes out the same
+            // gray.
+            let defined = defined_color_keys(&theme.join("colors.toml"));
+            let has = |k: &str| defined.contains(k);
             let palette: Vec<Value> = order
                 .iter()
                 .enumerate()
-                .map(|(i, k)| get(k).map(Value::from).unwrap_or_else(|| defaults[i].clone()))
+                .map(|(i, k)| {
+                    let base = k.strip_prefix("bright_");
+                    let filled_in = light
+                        && base.is_some_and(|b| b != "foreground")
+                        && !has(k)
+                        && !has(&format!("color{i}"))
+                        && !base.is_some_and(|b| has(b) || order.iter().position(|o| *o == b).is_some_and(|j| has(&format!("color{j}"))));
+                    if filled_in { defaults[i].clone() } else { get(k).map(Value::from).unwrap_or_else(|| defaults[i].clone()) }
+                })
                 .collect();
             obj.insert("palette".into(), palette.into());
         }

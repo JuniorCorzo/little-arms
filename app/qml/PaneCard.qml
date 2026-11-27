@@ -94,6 +94,12 @@ Item {
         }
         return n;
     }
+    // Input sent for the terminal from outside it (the leader's Ctrl+Space
+    // passthrough): back to the live view, selection cleared, as typing.
+    function typedElsewhere() {
+        term.clearSelection();
+        term.userInput();
+    }
     function paste(text, typed) {
         if (!text) return;
         const bytes = jsonLength(text);
@@ -106,7 +112,11 @@ Item {
         if (risky) {
             // Approved for this pane, so it goes to this pane, wherever
             // Rex's focus has moved while the question was up.
-            confirmPaste(text, () => { term.userInput(); Workspace.paste(card.blockId, text); }, card.blockId,
+            confirmPaste(text, key => {
+                if (key) term.swallowHeldKey(key);
+                term.userInput();
+                Workspace.paste(card.blockId, text);
+            }, card.blockId,
                          bracketed ? "marker" : "lines");
             return;
         }
