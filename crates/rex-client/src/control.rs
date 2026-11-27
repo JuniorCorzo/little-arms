@@ -505,6 +505,7 @@ mod tests {
     // A single thread, so nothing is written until the test yields: the
     // sends are all still queued when close() comes.
     #[tokio::test(flavor = "current_thread")]
+    #[allow(clippy::result_large_err)] // tungstenite's handshake callback type
     async fn close_sends_what_was_queued_first() {
         let dir = std::env::temp_dir().join(format!("rex-client-flush-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
