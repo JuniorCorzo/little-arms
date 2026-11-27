@@ -368,8 +368,11 @@ Window {
         if ((name === "client.tab.next" || name === "client.tab.previous") && tabs.length > 1 && at >= 0) {
             const to = tabs[(at + (name === "client.tab.next" ? 1 : tabs.length - 1)) % tabs.length];
             parkKeyboard(Workspace.sessionId, to.window_id);
-        } else if (name === "client.tab.goto" && args && tabs[args.index - 1] && args.index - 1 !== at) {
-            parkKeyboard(Workspace.sessionId, tabs[args.index - 1].window_id);
+        } else if (name === "client.tab.goto" && args && args.index) {
+            // Alt+9 (or a negative index) is the last tab, as Rex's action
+            // resolves it; others by number.
+            const i = args.index === 9 || args.index < 0 ? tabs.length - 1 : args.index - 1;
+            if (tabs[i] && i !== at) parkKeyboard(Workspace.sessionId, tabs[i].window_id);
         } else if ((name === "session.next" || name === "session.previous") && sessions.length > 1) {
             parkKeyboard("", "");
         } else if (name === "client.tab.new" || name === "session.new") {

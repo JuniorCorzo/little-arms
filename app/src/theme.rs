@@ -237,7 +237,10 @@ fn read_tokens() -> Value {
             obj.insert("omarchy".into(), true.into());
             // An empty or malformed value (a partial theme leaves the ANSI
             // colors blank) counts as missing, so the default stays.
-            let get = |k: &str| colors.get(k).filter(|v| k == "mode" || is_hex_color(v)).cloned();
+            let get = |k: &str| {
+                let v = colors.get(k)?;
+                if k == "mode" { Some(v.clone()) } else { normalize_hex(v) }
+            };
             for (key, name) in [
                 ("background", "background"), ("darkBackground", "dark_background"),
                 ("darkerBackground", "darker_background"), ("lighterBackground", "lighter_background"),
@@ -401,10 +404,20 @@ fn readable_mix_on(fg: &str, bg: &str, t: f64, on: &[&str], min: f64) -> String 
     }
 }
 
-/// `#rgb`, `#rrggbb` or `#rrggbbaa`.
-fn is_hex_color(v: &str) -> bool {
-    v.strip_prefix('#')
-        .is_some_and(|h| matches!(h.len(), 3 | 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit()))
+/// A color as Rex takes it, `#rrggbb`: `#rgb` is expanded and an alpha
+/// (`#rrggbbaa`) dropped, since Rex refuses both forms. None for anything
+/// else, which then counts as missing.
+fn normalize_hex(v: &str) -> Option<String> {
+    let h = v.trim().strip_prefix('#')?;
+    if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match h.len() {
+        3 => Some(format!("#{}", h.chars().flat_map(|c| [c, c]).collect::<String>().to_ascii_lowercase())),
+        6 => Some(format!("#{}", h.to_ascii_lowercase())),
+        8 => Some(format!("#{}", h[..6].to_ascii_lowercase())),
+        _ => None,
+    }
 }
 
 /// Every surface Rex draws, as a mix of the pane color toward the text color.
@@ -510,12 +523,12 @@ mod tests {
     }
 
     #[test]
-    fn knows_hex_colors() {
-        for ok in ["#fff", "#1a1b26", "#1a1b26ff"] {
-            assert!(is_hex_color(ok), "{ok}");
-        }
+    fn normalizes_hex_colors() {
+        assert_eq!(normalize_hex("#fff").as_deref(), Some("#ffffff"));
+        assert_eq!(normalize_hex("#1A1B26").as_deref(), Some("#1a1b26"));
+        assert_eq!(normalize_hex("#1a1b26ff").as_deref(), Some("#1a1b26"));
         for bad in ["", "#", "1a1b26", "#12345", "#gggggg", "red"] {
-            assert!(!is_hex_color(bad), "{bad}");
+            assert_eq!(normalize_hex(bad), None, "{bad}");
         }
     }
 
