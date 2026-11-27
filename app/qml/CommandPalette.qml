@@ -205,11 +205,11 @@ Item {
         const row = results.get(index);
         switch (row.kind) {
         case "tab":
-            Workspace.focusWindow(row.sessionId, row.windowId);
+            Nav.focusWindow(row.sessionId, row.windowId);
             hide();
             return;
         case "session":
-            Workspace.switchSession(row.sessionId);
+            Nav.switchSession(row.sessionId);
             hide();
             return;
         case "create":

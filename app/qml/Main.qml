@@ -49,6 +49,7 @@ Window {
     // The picker counts from the moment it starts opening (`visible`), not
     // once its animation ends (`opened`): it has the keyboard by then.
     readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.visible
+                                      || switchPending
     // The full-window overlays also take the pointer off the panes.
     readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open
     // The keyboard is in a terminal (not the sidebar filter or a field),
@@ -70,19 +71,44 @@ Window {
         leaderTimeout.stop();
     }
 
-    // While another tab is on its way in, the keyboard waits here, so keys
-    // typed in between don't reach the tab that's leaving. The new tab's
-    // pane takes it when it shows; if that never happens (the switch
-    // failed), it goes back to the panes after a moment.
+    // While another tab or session is on its way in, the keyboard waits
+    // here: Rex's view arrives a moment after the request, and keys typed
+    // in between mustn't reach the tab being left. Shortcuts and pane focus
+    // wait too (modalOpen), so nothing acts on the old tab either. It's
+    // released when the requested tab shows, or after a few seconds if it
+    // never does.
+    property var pendingSwitch: null
+    readonly property bool switchPending: pendingSwitch !== null
     Item {
         id: keyPark
         Keys.onPressed: event => event.accepted = true
-        Timer { id: parkTimeout; interval: 1500; onTriggered: if (keyPark.activeFocus) root.refocus() }
     }
-    function parkKeyboard() {
+    Timer { id: parkTimeout; onTriggered: root.endSwitch() }
+    function parkKeyboard(sessionId, windowId) {
+        const s = Workspace.sessionId, w = view ? view.active_window_id : "";
+        // Already there: nothing to wait for.
+        if (windowId ? (sessionId === s && windowId === w) : (sessionId !== "" && sessionId === s)) return;
+        pendingSwitch = { session: sessionId, window: windowId, fromSession: s, fromWindow: w };
         keyPark.forceActiveFocus();
+        parkTimeout.interval = windowId || sessionId ? 5000 : 2000;
         parkTimeout.restart();
     }
+    function checkSwitch() {
+        const p = pendingSwitch;
+        if (!p) return;
+        const s = Workspace.sessionId, w = view ? view.active_window_id : "";
+        const arrived = p.window ? (s === p.session && w === p.window)
+                      : p.session ? (s === p.session && w !== "")
+                      : (s !== p.fromSession || w !== p.fromWindow);
+        if (arrived) endSwitch();
+    }
+    function endSwitch() {
+        if (!pendingSwitch) return;
+        pendingSwitch = null;
+        parkTimeout.stop();
+        Qt.callLater(refocus);
+    }
+    Connections { target: Nav; function onSwitching(sessionId, windowId) { root.parkKeyboard(sessionId, windowId); } }
     function refocus() {
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();
@@ -157,7 +183,7 @@ Window {
         if (name === "session.select") {
             const want = args.session_id || args.session || args.id || args.label || "";
             const s = sessions.find(x => x.session_id === want || x.label === want);
-            if (s) Workspace.switchSession(s.session_id);
+            if (s) Nav.switchSession(s.session_id);
             else error = { code: "not_found", message: "No session " + want };
         } else if (Actions.list.some(a => a.name === name) || Schema.rowForAction(name)) {
             run(name, args);
@@ -228,7 +254,7 @@ Window {
         if (changed) seenActivity = next;
     }
     onUnseenAttentionChanged: Qt.callLater(markSeen)
-    onViewChanged: Qt.callLater(markSeen)
+    onViewChanged: { checkSwitch(); Qt.callLater(markSeen); }
     onActiveChanged: Qt.callLater(markSeen)
     onOverlayOpenChanged: Qt.callLater(markSeen)
 
@@ -267,7 +293,7 @@ Window {
             notifyFor(blockId, title || Actions.displayTitle(root.blocks[blockId] || {}) || "Little Arms", body);
         }
         function onActivated(sessionId, windowId) {
-            if (sessionId && windowId) Workspace.focusWindow(sessionId, windowId);
+            if (sessionId && windowId) Nav.focusWindow(sessionId, windowId);
             root.raise();
             root.requestActivate();
         }
@@ -321,6 +347,21 @@ Window {
             else if (setting.control === "switch") Prefs[setting.key] = !Prefs[setting.key];
             else settingsWindow.show(setting.page);
             return;
+        }
+        // Moving between tabs or sessions by shortcut: hold the keyboard
+        // until the view moves (the target isn't known here).
+        if (["client.tab.next", "client.tab.previous", "client.tab.goto", "session.next", "session.previous"].indexOf(name) >= 0)
+            parkKeyboard("", "");
+        // A split needs room for a usable terminal on each side. Rex's last
+        // size for the pane can lag (just unzoomed, say); the pane's own grid
+        // can't.
+        if (name.startsWith("pane.split") && !(args && args.block_id)) {
+            const card = panes.cardFor(root.keyboardBlockId || panes.focusedBlockId);
+            const across = !(name === "pane.split.down" || name === "pane.split.up");
+            if (card && !card.zoomed && (across ? card.cols < 2 * 12 + 3 : card.rows < 2 * 4 + 4)) {
+                console.warn("little-arms: the pane is too " + (across ? "narrow" : "short") + " to split");
+                return;
+            }
         }
         Workspace.runAction(name, JSON.stringify(args || {}));
     }
@@ -415,7 +456,6 @@ Window {
         blocks: root.blocks
         currentSessionId: Workspace.sessionId
         onFocusReturned: root.refocus()
-        onSwitchingTab: root.parkKeyboard()
         onPaletteRequested: (page, sessionId) => {
             if (page.startsWith("settings")) settingsWindow.show(page.split(":")[1] || "");
             else commandPalette.show(page, sessionId);
@@ -441,7 +481,6 @@ Window {
         onPaletteRequested: page => commandPalette.show(page, "")
         onSessionPickerRequested: anchor => sessionPicker.openUnder(anchor)
         onShowSidebarRequested: Prefs.sidebarVisible = true
-        onSwitchingTab: root.parkKeyboard()
         acceptsDrop: root.acceptsDrop
         attention: root.unseenAttention
         isUnread: root.isUnread
@@ -477,7 +516,7 @@ Window {
             if (!target || !root.acceptsDrop(target.session_id, target.window_id)) return;
             Workspace.call("session.move_block", JSON.stringify({ session_id: Workspace.sessionId, block_id: blockId,
                 anchor_block_id: root.tiledAnchor(target.window_id), direction: "horizontal", side: "after" }));
-            Workspace.focusWindow(Workspace.sessionId, target.window_id);
+            Nav.focusWindow(Workspace.sessionId, target.window_id);
         }
         onPaneDragEnded: {
             root.dragSource = "";
@@ -659,7 +698,7 @@ Window {
         sequence: "Ctrl+Shift+C"
         enabled: !root.modalOpen
         onActivated: {
-            const block = panes.focusedBlockId;
+            const block = root.keyboardBlockId || panes.focusedBlockId;
             if (block) clipboardProbe.copyBlockSelection(block);
         }
     }
@@ -691,7 +730,7 @@ Window {
             Shortcut {
                 sequence: "Alt+Shift+" + (index + 1)
                 enabled: !root.modalOpen
-                onActivated: if (index < root.sessions.length) Workspace.switchSession(root.sessions[index].session_id)
+                onActivated: if (index < root.sessions.length) Nav.switchSession(root.sessions[index].session_id)
             }
         }
     }

@@ -189,25 +189,35 @@ Item {
         if (text) Workspace.paste(blockId, text);
     }
 
-    // The block sharing a split directly with this one along an axis
-    // (horizontal for left/right), when that other half is a single pane.
-    function siblingOf(blockId, horizontal) {
+    // A tiled pane's rect (window fractions) once another pane is taken out
+    // of the layout and its split collapses, the way Rex rearranges before a
+    // move. Null when the two aren't in the tab's tiled layout.
+    function rectWithout(removedId, blockId) {
         const win = activeWindow;
-        if (!win) return "";
-        const search = node => {
-            if (!node || !node.split) return "";
-            const sp = node.split;
-            if ((sp.direction === "horizontal") === horizontal) {
-                if (sp.before && sp.before.block_id === blockId && sp.after && sp.after.block_id) return sp.after.block_id;
-                if (sp.after && sp.after.block_id === blockId && sp.before && sp.before.block_id) return sp.before.block_id;
-            }
-            return search(sp.before) || search(sp.after);
+        const layer = win ? (win.layers || []).find(l => l.kind === "tiled") : null;
+        if (!layer || !layer.layout) return null;
+        const strip = n => {
+            if (!n) return null;
+            if (n.block_id) return n.block_id === removedId ? null : n;
+            if (!n.split) return n;
+            const b = strip(n.split.before), a = strip(n.split.after);
+            if (!b) return a;
+            if (!a) return b;
+            return { split: { direction: n.split.direction, ratio: n.split.ratio, before: b, after: a } };
         };
-        for (const l of win.layers || []) {
-            const found = search(l.layout);
-            if (found) return found;
-        }
-        return "";
+        const rootNode = strip(layer.layout);
+        if (!rootNode) return null;
+        let found = null;
+        const lay = (n, r) => {
+            if (n.block_id) { if (n.block_id === blockId) found = r; return; }
+            if (!n.split) return;
+            const h = n.split.direction === "horizontal", q = n.split.ratio;
+            lay(n.split.before, h ? [r[0], r[1], r[2] * q, r[3]] : [r[0], r[1], r[2], r[3] * q]);
+            lay(n.split.after, h ? [r[0] + r[2] * q, r[1], r[2] * (1 - q), r[3]]
+                                 : [r[0], r[1] + r[3] * q, r[2], r[3] * (1 - q)]);
+        };
+        lay(rootNode, layer.layout.rect || [0, 0, 1, 1]);
+        return found;
     }
 
     function cardFor(blockId) {
@@ -280,17 +290,18 @@ Item {
         // split does: about 12 columns or 4 rows (plus a header) per half.
         const cellW = area.fontSize * 0.62, cellH = area.fontSize * 1.35;
         const across = zone === "left" || zone === "right";
-        // A pane moved to the far side of its own sibling (the two halves of
-        // one split, along the drop's axis) gives its room back first: the
-        // pair trades places in the space they share. Any other source
-        // leaves the target the size it is.
+        // Where the target will be once the moved pane leaves: Rex removes
+        // it first and its split collapses, so the target can grow (a
+        // sibling's room, or a whole subtree's). That's the space the split
+        // and the preview work from.
         const srcId = source === undefined ? dragBlockId : source;
         const src = cardFor(srcId);
         let box = Qt.rect(c.x, c.y, c.width, c.height);
-        if (src && siblingOf(c.blockId, across) === srcId)
-            box = Qt.rect(Math.min(c.x, src.x), Math.min(c.y, src.y),
-                          across ? c.width + src.width + area.gap : c.width,
-                          across ? c.height : c.height + src.height + area.gap);
+        if (src && !src.floatingPane && !c.floatingPane) {
+            const f = rectWithout(srcId, c.blockId);
+            if (f) box = Qt.rect(px(f[0], area.width), px(f[1], area.height),
+                                 px(f[2], area.width) - area.gap, px(f[3], area.height) - area.gap);
+        }
         const half = (across ? box.width : box.height) / 2;
         if (half < (across ? 12 * cellW + 18 + area.gap : 4 * cellH + 36 + 18 + area.gap))
             return null;

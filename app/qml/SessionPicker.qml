@@ -81,7 +81,7 @@ C.Popup {
 
     function activate(i) {
         if (i < shown.length) {
-            Workspace.switchSession(shown[i].session_id);
+            Nav.switchSession(shown[i].session_id);
         } else if (i === shown.length) {
             Workspace.runAction("session.new", field.text ? JSON.stringify({ label: field.text }) : "{}");
         } else if (i === shown.length + 1) {

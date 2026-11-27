@@ -110,7 +110,7 @@ QtObject {
         if (!h) return;
         if (h.state !== "online") { Workspace.retryHost(h.key); return; }
         const s = (sessions || []).find(x => x.host === h.key);
-        if (s) Workspace.switchSession(s.session_id);
+        if (s) Nav.switchSession(s.session_id);
         else Workspace.runAction("session.new", JSON.stringify({ host: h.key }));
     }
 

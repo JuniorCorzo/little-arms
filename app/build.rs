@@ -38,7 +38,7 @@ const QML: &[&str] = &[
 ];
 
 // Shared design tokens and settings, as QML singletons.
-const SINGLETONS: &[&str] = &["qml/Style.qml", "qml/Prefs.qml", "qml/Remote.qml"];
+const SINGLETONS: &[&str] = &["qml/Style.qml", "qml/Prefs.qml", "qml/Remote.qml", "qml/Nav.qml"];
 
 // Plain JS libraries ride along as resources at the module's path.
 const JS: &[&str] = &["qml/Actions.js", "qml/Icons.js", "qml/Programs.js", "qml/Glyphs.js", "qml/Activity.js", "qml/SettingsSchema.js"];

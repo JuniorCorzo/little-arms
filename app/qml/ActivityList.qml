@@ -163,7 +163,7 @@ Column {
                         anchors.fill: parent
                         hoverEnabled: true
                         onClicked: {
-                            Workspace.focusWindow(row.modelData.sessionId, row.modelData.windowId);
+                            Nav.focusWindow(row.modelData.sessionId, row.modelData.windowId);
                             Workspace.focusBlock(row.modelData.blockId);
                             list.picked();
                         }

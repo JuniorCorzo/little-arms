@@ -16,8 +16,6 @@ Item {
     signal paletteRequested(string page)
     signal sessionPickerRequested(Item anchor)
     signal showSidebarRequested()
-    // Another tab was picked: keys mustn't reach the one leaving.
-    signal switchingTab()
     property alias sessionAnchor: sessionButton
     property point dragPoint: Qt.point(-1, -1)
     property var dropTarget: null
@@ -235,8 +233,7 @@ Item {
                                 if (mouse.button === Qt.MiddleButton)
                                     Workspace.runAction("client.tab.close", JSON.stringify({ window_id: tab.modelData.window_id }));
                                 else {
-                                    if (!tab.active) bar.switchingTab();
-                                    Workspace.focusWindow(bar.currentSessionId, tab.modelData.window_id);
+                                    if (!tab.active) Nav.focusWindow(bar.currentSessionId, tab.modelData.window_id);
                                 }
                             }
                         }
