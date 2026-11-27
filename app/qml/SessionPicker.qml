@@ -16,12 +16,41 @@ C.Popup {
     property string currentKey: ""
     property var shown: []
     property bool suppressFilter: false
+    // Lock hover on keyboard navigation and list rebuilds so a stationary
+    // pointer over a rebuilt or scrolled row never steals Enter's target.
+    property bool pointerLocked: false
+    property real lockX: -1
+    property real lockY: -1
+    function lockPointer() {
+        pointerLocked = true;
+        if (pointerTracker.hovered) {
+            lockX = pointerTracker.point.scenePosition.x;
+            lockY = pointerTracker.point.scenePosition.y;
+        } else {
+            lockX = -1;
+            lockY = -1;
+        }
+    }
+    function handleHover(scenePos, index) {
+        if (pointerLocked) {
+            if (lockX < 0) {
+                lockX = scenePos.x;
+                lockY = scenePos.y;
+                return;
+            }
+            if (Math.abs(scenePos.x - lockX) <= 0.5 && Math.abs(scenePos.y - lockY) <= 0.5)
+                return;
+            pointerLocked = false;
+        }
+        current = index;
+    }
     function keyAt(i) { return i < shown.length ? shown[i].session_id : i === shown.length ? "::new" : "::host"; }
     onCurrentChanged: currentKey = keyAt(current)
     // Recompute matching sessions. User edits to the filter reset selection
     // to the top match (so backspacing back to an existing session picks it,
     // not New Session); background session updates keep the selection by ID.
     function rebuildShown(resetSelection) {
+        lockPointer();
         const q = field.text.toLowerCase();
         const named = Remote.remoteHosts.length > 0;
         shown = sessions.filter(s => !q || (s.label || "").toLowerCase().indexOf(q) >= 0
@@ -114,6 +143,7 @@ C.Popup {
         radius: Style.r(12)
         border.width: 1
         border.color: Style.t.popoverBorder
+        HoverHandler { id: pointerTracker }
         // No layer effects under the software renderer, which can't draw them
         // (the card would vanish); it goes without its shadow instead.
         layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
@@ -179,9 +209,11 @@ C.Popup {
                         return;
                     }
                     if (mods === Qt.NoModifier && event.key === Qt.Key_Down) {
+                        picker.lockPointer();
                         picker.current = Math.min(picker.rowCount - 1, picker.current + 1);
                         event.accepted = true;
                     } else if (mods === Qt.NoModifier && event.key === Qt.Key_Up) {
+                        picker.lockPointer();
                         picker.current = Math.max(0, picker.current - 1);
                         event.accepted = true;
                     } else if (mods === Qt.NoModifier && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
@@ -274,8 +306,13 @@ C.Popup {
                     font.family: Style.uiFont
                     font.pixelSize: 11
                 }
-                MouseArea { anchors.fill: parent; hoverEnabled: true
-                            onEntered: picker.current = srow.index; onClicked: picker.activate(srow.index) }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onEntered: if (!picker.pointerLocked) picker.current = srow.index
+                    onPositionChanged: mouse => picker.handleHover(mapToItem(null, mouse.x, mouse.y), srow.index)
+                    onClicked: picker.activate(srow.index)
+                }
             }
         }
         }
@@ -328,8 +365,14 @@ C.Popup {
                     font.family: Style.uiFont
                     font.pixelSize: 11
                 }
-                MouseArea { anchors.fill: parent; hoverEnabled: true; enabled: arow.modelData.enabled
-                            onEntered: picker.current = arow.at; onClicked: picker.activate(arow.at) }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: arow.modelData.enabled
+                    onEntered: if (!picker.pointerLocked) picker.current = arow.at
+                    onPositionChanged: mouse => picker.handleHover(mapToItem(null, mouse.x, mouse.y), arow.at)
+                    onClicked: picker.activate(arow.at)
+                }
             }
         }
     }

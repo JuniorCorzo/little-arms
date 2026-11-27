@@ -27,8 +27,8 @@ C.Popup {
     function lockPointer() {
         keyboardMode = true;
         if (pointerTracker.hovered) {
-            lockX = pointerTracker.point.position.x;
-            lockY = pointerTracker.point.position.y;
+            lockX = pointerTracker.point.scenePosition.x;
+            lockY = pointerTracker.point.scenePosition.y;
         } else {
             lockX = -1;
             lockY = -1;
@@ -105,6 +105,9 @@ C.Popup {
         radius: Style.r(10)
         border.width: 1
         border.color: Style.t.popoverBorder
+        // Track the pointer in scene coordinates on the non-scrolling background
+        // so scrolling the Flickable never mixes content and viewport coordinates.
+        HoverHandler { id: pointerTracker }
         // No layer effects under the software renderer, which can't draw them
         // (the card would vanish); it goes without its shadow instead.
         layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
@@ -126,7 +129,6 @@ C.Popup {
         clip: true
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
-        HoverHandler { id: pointerTracker }
         Keys.onPressed: event => {
             const mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier);
             if (mods !== Qt.NoModifier) return;
@@ -234,7 +236,7 @@ C.Popup {
                     enabled: !row.sep
                     onEntered: if (!menu.keyboardMode) menu.hovered = row.index
                     onPositionChanged: mouse => {
-                        const p = mapToItem(rows, mouse.x, mouse.y);
+                        const p = mapToItem(null, mouse.x, mouse.y);
                         if (menu.keyboardMode) {
                             if (menu.lockX < 0) {
                                 menu.lockX = p.x;

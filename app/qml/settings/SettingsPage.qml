@@ -69,10 +69,14 @@ Flickable {
 
         Text {
             visible: !!page.query && page.groups.length === 0
+            width: parent.width
+            wrapMode: Text.Wrap
             text: "No settings match “" + page.query + "”."
+            textFormat: Text.PlainText
             color: Style.t.textSecondary
             font.family: Style.uiFont
             font.pixelSize: 13
+            renderType: Text.NativeRendering
         }
 
         Loader {

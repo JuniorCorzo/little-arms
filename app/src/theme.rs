@@ -170,8 +170,12 @@ fn unquote_ghostty(raw: &str) -> String {
 }
 
 fn resolve_ghostty_include(base_dir: &std::path::Path, spec: &str) -> Option<PathBuf> {
-    let raw = unquote_ghostty(spec);
-    let path_str = raw.strip_prefix('?').unwrap_or(&raw).trim();
+    let trimmed = spec.trim();
+    // Ghostty allows optional `?` both before quotes (`?"path with spaces"`)
+    // and inside quotes (`"?path with spaces"`).
+    let after_q = trimmed.strip_prefix('?').unwrap_or(trimmed).trim_start();
+    let unquoted = unquote_ghostty(after_q);
+    let path_str = unquoted.strip_prefix('?').unwrap_or(&unquoted).trim();
     if path_str.is_empty() {
         return None;
     }
@@ -217,39 +221,36 @@ fn parse_ghostty_file(path: &std::path::Path, points: &mut Option<f64>, includes
     }
 }
 
-fn load_ghostty_includes(includes: Vec<PathBuf>, points: &mut Option<f64>, depth: usize, budget: &mut usize) {
-    if depth >= 16 || *budget == 0 {
-        return;
-    }
-    for inc in includes {
-        if *budget == 0 {
-            break;
-        }
-        if !inc.is_file() {
-            continue;
-        }
-        *budget -= 1;
-        let mut nested = Vec::new();
-        parse_ghostty_file(&inc, points, &mut nested);
-        if !nested.is_empty() {
-            load_ghostty_includes(nested, points, depth + 1, budget);
-        }
-    }
-}
-
 /// Ghostty's configured `font-size` (points -> px), following Ghostty's load
-/// order: `config`, then `config.ghostty`, then any `config-file` includes
-/// queued by them (with empty `font-size =` resetting to default and empty
-/// `config-file =` clearing earlier includes).
+/// order: `config`, then `config.ghostty`, then walking a single indexed
+/// `config-file` queue where nested includes append to the end, empty
+/// `config-file =` clears the queue, duplicate paths are skipped once loaded,
+/// and empty `font-size =` resets to default.
 fn ghostty_font_size_px(config_dir: &std::path::Path) -> Option<i64> {
     let dir = config_dir.join("ghostty");
     let mut points = None;
     let mut includes = Vec::new();
+    let mut loaded = std::collections::HashSet::new();
     for name in ["config", "config.ghostty"] {
-        parse_ghostty_file(&dir.join(name), &mut points, &mut includes);
+        let path = dir.join(name);
+        if path.is_file() {
+            loaded.insert(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()));
+            parse_ghostty_file(&path, &mut points, &mut includes);
+        }
     }
-    let mut budget = 64;
-    load_ghostty_includes(includes, &mut points, 0, &mut budget);
+    let mut i = 0;
+    let mut budget = 64usize;
+    while i < includes.len() && budget > 0 {
+        let path = includes[i].clone();
+        if path.is_file() {
+            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if loaded.insert(key) {
+                budget -= 1;
+                parse_ghostty_file(&path, &mut points, &mut includes);
+            }
+        }
+        i += 1;
+    }
     points.map(|p| (p * 4.0 / 3.0).round().clamp(7.0, 200.0) as i64)
 }
 
@@ -900,6 +901,23 @@ mod tests {
         std::fs::write(dir.join("ghostty/config"), "font-size = 18\nconfig-file = config\n").unwrap();
         std::fs::remove_file(dir.join("ghostty/config.ghostty")).unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(24));
+        // Nested includes follow a single indexed BFS queue (a -> c runs after b).
+        std::fs::write(dir.join("ghostty/c"), "font-size = 30\n").unwrap();
+        std::fs::write(dir.join("ghostty/b"), "font-size = 20\n").unwrap();
+        std::fs::write(dir.join("ghostty/a"), "font-size = 15\nconfig-file = c\n").unwrap();
+        std::fs::write(dir.join("ghostty/config"), "config-file = a\nconfig-file = b\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(40));
+        // Empty `config-file =` inside `a` clears pending sibling `b`.
+        std::fs::write(dir.join("ghostty/a"), "font-size = 15\nconfig-file =\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(20));
+        // Duplicate includes are skipped once loaded (a, b, a -> b's 20 pt wins).
+        std::fs::write(dir.join("ghostty/a"), "font-size = 15\n").unwrap();
+        std::fs::write(dir.join("ghostty/config"), "config-file = a\nconfig-file = b\nconfig-file = a\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(27));
+        // Optional `?` before outer quotes (`?"file with spaces"`).
+        std::fs::write(dir.join("ghostty/file with spaces"), "font-size = 25\n").unwrap();
+        std::fs::write(dir.join("ghostty/config"), "config-file = ?\"file with spaces\"\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(33));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
