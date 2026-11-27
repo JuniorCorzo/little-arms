@@ -279,25 +279,28 @@ pub(super) async fn run(
     qt: CxxQtThread<qobject::Workspace>,
     preferred: String,
     label: String,
+    launch: Option<super::LaunchCommand>,
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let host = std::fs::read_to_string("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_default();
+    let has_launch = launch.is_some();
     let mut hub = Hub {
         qt,
         tx,
         slots: Vec::new(),
         active: LOCAL.into(),
-        preferred,
+        // A `-e` launch owns this window: don't jump to a remembered session.
+        preferred: if has_launch { String::new() } else { preferred },
         theme: None,
         label: Arc::new(Mutex::new((!label.is_empty()).then_some(label))),
         next_generation: 1,
         next_token: 1,
         dirty: Dirty::default(),
         published_status: String::new(),
-        user_switched: false,
+        user_switched: has_launch,
         closes: Vec::new(),
     };
-    hub.add_slot(LOCAL.into(), Value::Null, host, Vec::new());
+    hub.add_slot_with_launch(LOCAL.into(), Value::Null, host, Vec::new(), launch);
     hub.publish_all();
 
     // Nothing in here waits on a server; host tasks do that.
@@ -392,6 +395,8 @@ struct HostTask {
     parked: bool,
     ready: bool,
     switched: bool,
+    /// One-shot `-e` command for the local server, consumed on first activate.
+    launch: Option<super::LaunchCommand>,
 }
 
 impl HostTask {
@@ -760,6 +765,37 @@ impl HostTask {
     /// Finish connecting, once the hub has listed us.
     async fn activate(&mut self) {
         let Some(st) = self.state.as_mut() else { return };
+        if self.local
+            && let Some(launch) = self.launch.take()
+        {
+            let mut opts = json!({
+                "shell": "none",
+                "command": launch.argv,
+            });
+            if let Some(cwd) = launch.cwd {
+                opts["cwd"] = cwd.into();
+            }
+            match st
+                .control
+                .call(
+                    "session.create",
+                    json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL, "options": opts}}}]}),
+                )
+                .await
+            {
+                Ok(created) => {
+                    if let Some(id) = created["session_id"].as_str() {
+                        let _ = st.attach(id).await;
+                        st.refresh_order().await;
+                        if st.views.contains_key(id) {
+                            st.current = id.to_string();
+                            self.switched = true;
+                        }
+                    }
+                }
+                Err(e) => eprintln!("little-arms: -e: {e}"),
+            }
+        }
         if self.local && st.order.is_empty() {
             // A fresh server: make a first session with one shell.
             let created = st
@@ -775,9 +811,15 @@ impl HostTask {
         }
         let current = st.current.clone();
         if !current.is_empty() && st.views.contains_key(&current) {
-            // Shown before the connection dropped: pick up where we were.
+            // Shown before the connection dropped (or just launched by `-e`):
+            // show it and fill in the other sessions' titles for the sidebar.
             st.show_current().await;
             st.resync_sizes().await;
+            for (id, _) in st.order.clone() {
+                if id != current {
+                    st.lookup_titles(&id).await;
+                }
+            }
         } else {
             st.current.clear();
             for (id, _) in st.order.clone() {
@@ -912,6 +954,17 @@ impl State {
 
 impl Hub {
     fn add_slot(&mut self, key: String, record: Value, label: String, endpoints: Vec<String>) {
+        self.add_slot_with_launch(key, record, label, endpoints, None);
+    }
+
+    fn add_slot_with_launch(
+        &mut self,
+        key: String,
+        record: Value,
+        label: String,
+        endpoints: Vec<String>,
+        launch: Option<super::LaunchCommand>,
+    ) {
         let generation = self.next_generation;
         self.next_generation += 1;
         let wake = Arc::new(Notify::new());
@@ -934,6 +987,7 @@ impl Hub {
             parked: false,
             ready: false,
             switched: false,
+            launch,
             opened: opened.clone(),
             forwards: forwards.clone(),
         };

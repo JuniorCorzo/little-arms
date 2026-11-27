@@ -127,6 +127,7 @@ C.Popup {
                 onTextChanged: picker.current = 0
                 Text { visible: !field.text; text: "Filter or create…"; color: Style.t.textPlaceholder; font: field.font }
                 Keys.onPressed: event => {
+                    const mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier);
                     // Escape closes the picker (its close policy); its repeats
                     // mustn't reach the terminal behind.
                     if (event.key === Qt.Key_Escape) {
@@ -140,8 +141,7 @@ C.Popup {
                     // says. By the key's place (evdev 2..10 are the digit row),
                     // since Shift turns the digit into a symbol on most layouts.
                     const digit = event.nativeScanCode - 8 - 1;
-                    if ((event.modifiers & Qt.AltModifier) && (event.modifiers & Qt.ShiftModifier)
-                            && digit >= 1 && digit <= 9) {
+                    if (mods === (Qt.AltModifier | Qt.ShiftModifier) && digit >= 1 && digit <= 9) {
                         // A fresh press only; its repeats go nowhere.
                         if (!event.isAutoRepeat && digit <= picker.shown.length) {
                             Nav.holdKey(event.key, event.nativeScanCode);
@@ -152,8 +152,7 @@ C.Popup {
                     }
                     // Ctrl+Shift+N, as the New Session row says (the window's
                     // own shortcut is off while the picker has the keyboard).
-                    if (event.key === Qt.Key_N && (event.modifiers & Qt.ControlModifier)
-                            && (event.modifiers & Qt.ShiftModifier)) {
+                    if (event.key === Qt.Key_N && mods === (Qt.ControlModifier | Qt.ShiftModifier)) {
                         // A fresh press only, held to its release: a New
                         // Session chord already held mustn't make another.
                         event.accepted = true;
@@ -162,9 +161,13 @@ C.Popup {
                         picker.activate(picker.shown.length);
                         return;
                     }
-                    if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
-                    else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }
-                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    if (mods === Qt.NoModifier && event.key === Qt.Key_Down) {
+                        picker.current = Math.min(picker.rowCount - 1, picker.current + 1);
+                        event.accepted = true;
+                    } else if (mods === Qt.NoModifier && event.key === Qt.Key_Up) {
+                        picker.current = Math.max(0, picker.current - 1);
+                        event.accepted = true;
+                    } else if (mods === Qt.NoModifier && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                         if (event.isAutoRepeat) { event.accepted = true; return; }
                         Nav.holdKey(event.key, event.nativeScanCode);
                         picker.activate(picker.current);

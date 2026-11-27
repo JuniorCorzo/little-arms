@@ -19,6 +19,52 @@ C.Popup {
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
     implicitWidth: menuWidth
 
+    function isEnabled(i) {
+        return i >= 0 && i < items.length && !items[i].separator && items[i].enabled !== false;
+    }
+
+    function reveal(idx) {
+        if (idx < 0 || idx >= items.length) return;
+        let top = 0;
+        for (let i = 0; i < idx; i++) top += items[i].separator ? 9 : 26;
+        const bottom = top + (items[idx].separator ? 9 : 26);
+        if (top < rows.contentY) rows.contentY = top;
+        else if (bottom > rows.contentY + rows.height) rows.contentY = Math.max(0, bottom - rows.height);
+    }
+
+    function step(delta) {
+        const n = items.length;
+        if (!n) return;
+        let idx = hovered < 0 ? (delta > 0 ? -1 : n) : hovered;
+        for (let k = 0; k < n; k++) {
+            idx = (idx + delta + n) % n;
+            if (isEnabled(idx)) {
+                hovered = idx;
+                reveal(idx);
+                return;
+            }
+        }
+    }
+
+    function jump(first) {
+        const n = items.length;
+        for (let k = 0; k < n; k++) {
+            const idx = first ? k : n - 1 - k;
+            if (isEnabled(idx)) {
+                hovered = idx;
+                reveal(idx);
+                return;
+            }
+        }
+    }
+
+    function activate(idx) {
+        if (!isEnabled(idx)) return;
+        const run = items[idx].run;
+        menu.close();
+        if (run) run();
+    }
+
     function openAt(item, x, y) {
         Nav.engaged = true;
         parent = item;
@@ -27,6 +73,7 @@ C.Popup {
         hovered = -1;
         rows.contentY = 0;
         open();
+        rows.forceActiveFocus();
     }
 
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Style.ms(90) } }
@@ -52,11 +99,39 @@ C.Popup {
     // rows scroll inside the menu.
     contentItem: Flickable {
         id: rows
+        focus: true
         implicitHeight: column.implicitHeight
         contentHeight: column.implicitHeight
         clip: true
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
+        Keys.onPressed: event => {
+            const mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier);
+            if (mods !== Qt.NoModifier) return;
+            if (event.key === Qt.Key_Escape) {
+                event.accepted = true;
+                if (event.isAutoRepeat) return;
+                Nav.holdKey(event.key, event.nativeScanCode);
+                menu.close();
+            } else if (event.key === Qt.Key_Down) {
+                menu.step(1);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Up) {
+                menu.step(-1);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Home) {
+                menu.jump(true);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_End) {
+                menu.jump(false);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true;
+                if (event.isAutoRepeat) return;
+                Nav.holdKey(event.key, event.nativeScanCode);
+                menu.activate(menu.hovered);
+            }
+        }
     Column {
         id: column
         width: menu.availableWidth
@@ -137,11 +212,7 @@ C.Popup {
                     enabled: !row.sep
                     onEntered: menu.hovered = row.index
                     onExited: if (menu.hovered === row.index) menu.hovered = -1
-                    onClicked: {
-                        if (!row.enabledItem) return;
-                        menu.close();
-                        if (row.modelData.run) row.modelData.run();
-                    }
+                    onClicked: menu.activate(row.index)
                 }
             }
         }

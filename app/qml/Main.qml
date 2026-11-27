@@ -790,12 +790,20 @@ Window {
     // PATH a few seconds after start, then quits. With --screenshot-delay=MS
     // to wait longer.
     Timer {
+        readonly property var ownArgs: {
+            const out = [];
+            for (const a of Qt.application.arguments) {
+                if (a === "-e") break;
+                out.push(a);
+            }
+            return out;
+        }
         readonly property string path: {
-            const a = Qt.application.arguments.find(x => x.startsWith("--screenshot="));
+            const a = ownArgs.find(x => x.startsWith("--screenshot="));
             return a ? a.slice("--screenshot=".length) : "";
         }
         readonly property int delay: {
-            const a = Qt.application.arguments.find(x => x.startsWith("--screenshot-delay="));
+            const a = ownArgs.find(x => x.startsWith("--screenshot-delay="));
             return a ? parseInt(a.slice("--screenshot-delay=".length)) : 4000;
         }
         running: path !== ""

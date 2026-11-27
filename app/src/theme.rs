@@ -142,6 +142,33 @@ impl qobject::Theme {
     }
 }
 
+fn xdg_config_home() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".config"))
+}
+
+/// Ghostty's configured `font-size` (points -> px), checking both `config`
+/// and `config.ghostty` under the XDG config directory.
+fn ghostty_font_size_px(config_dir: &std::path::Path) -> Option<i64> {
+    let mut points = None;
+    for name in ["config", "config.ghostty"] {
+        let Ok(cfg) = std::fs::read_to_string(config_dir.join("ghostty").join(name)) else { continue };
+        for line in cfg.lines() {
+            let Some(rest) = line.trim().strip_prefix("font-size") else { continue };
+            let Some(val) = rest.trim_start().strip_prefix('=') else { continue };
+            if let Ok(p) = val.trim().parse::<f64>()
+                && p.is_finite()
+                && p > 0.0
+            {
+                points = Some(p);
+            }
+        }
+    }
+    points.map(|p| (p * 4.0 / 3.0).round().clamp(7.0, 200.0) as i64)
+}
+
 fn omarchy_current() -> Option<PathBuf> {
     // For tests: point at a copy of Omarchy's state instead of the real one.
     if let Some(dir) = std::env::var_os("LITTLE_ARMS_OMARCHY_CURRENT") {
@@ -380,26 +407,18 @@ fn read_tokens() -> Value {
             }
         }
 
-        // Match the terminal size the user already picked in Ghostty (points -> px).
-        if let Some(points) = std::env::var("HOME")
-            .ok()
-            .and_then(|h| std::fs::read_to_string(PathBuf::from(h).join(".config/ghostty/config")).ok())
-            .and_then(|cfg| {
-                cfg.lines()
-                    .filter_map(|l| l.trim().strip_prefix("font-size"))
-                    .filter_map(|rest| rest.trim_start().strip_prefix('=')?.trim().parse::<f64>().ok())
-                    .next_back()
-            })
-        {
-            obj.insert("monoSize".into(), (points * 4.0 / 3.0).round().into());
-        }
-
         if let Ok(out) = Command::new("omarchy-font-current").output() {
             let family = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !family.is_empty() {
                 obj.insert("monoFont".into(), family.into());
             }
         }
+    }
+
+    // Match the terminal size the user already picked in Ghostty (points -> px),
+    // following XDG_CONFIG_HOME and working outside Omarchy too.
+    if let Some(px) = xdg_config_home().and_then(|dir| ghostty_font_size_px(&dir)) {
+        obj.insert("monoSize".into(), px.into());
     }
 
     // Hyprland, Omarchy or not.
@@ -766,5 +785,22 @@ mod tests {
         assert_eq!(t["textSecondary"], mix("#e7edf3", "#0e1116", 0.42));
         assert_eq!(t["textTertiary"], mix("#e7edf3", "#0e1116", 0.6));
         assert_eq!(t["onAccent"], "#ffffff");
+    }
+
+    #[test]
+    fn reads_ghostty_font_size_from_config_dir() {
+        let dir = std::env::temp_dir().join(format!("la-ghostty-font-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ghostty")).unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), None);
+        std::fs::write(
+            dir.join("ghostty/config"),
+            "# font-size = 99\nfont-size = 12\nfont-size = -5\nfont-size = 30\n",
+        )
+        .unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(40));
+        std::fs::write(dir.join("ghostty/config.ghostty"), "font-size = 15\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(20));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

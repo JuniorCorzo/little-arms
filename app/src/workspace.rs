@@ -199,6 +199,19 @@ enum Command {
     Quit,
 }
 
+pub(crate) struct LaunchCommand {
+    pub argv: Vec<String>,
+    pub cwd: Option<String>,
+}
+
+static LAUNCH_COMMAND: Mutex<Option<LaunchCommand>> = Mutex::new(None);
+
+/// Command passed after `-e` on the command line, run once when the local
+/// Rex server connects.
+pub fn set_launch_command(argv: Vec<String>, cwd: Option<String>) {
+    *LAUNCH_COMMAND.lock().unwrap() = (!argv.is_empty()).then_some(LaunchCommand { argv, cwd });
+}
+
 impl qobject::Workspace {
     /// Start connecting. The client label goes in from the start, so even the
     /// first hello to each host carries it.
@@ -212,6 +225,7 @@ impl qobject::Workspace {
         let qt = self.qt_thread();
         let preferred = preferred_session.to_string();
         let label = client_label.to_string().trim().to_string();
+        let launch = LAUNCH_COMMAND.lock().unwrap().take();
         let (stop, stopped) = oneshot::channel();
         let (done_tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -224,7 +238,7 @@ impl qobject::Workspace {
                     .expect("tokio runtime");
                 runtime.block_on(async {
                     tokio::select! {
-                        _ = hub::run(rx, qt, preferred, label) => {}
+                        _ = hub::run(rx, qt, preferred, label, launch) => {}
                         _ = stopped => {}
                     }
                 });
