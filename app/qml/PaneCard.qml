@@ -132,6 +132,7 @@ Item {
     // Asks Rex to focus this pane; the pane area keeps the requests in order
     // and knows which one is still on its way.
     property var requestFocus: (id, explicit) => Workspace.focusBlock(id)
+    property var focusArrived: id => {}
     // Held during a tab switch: the terminal takes no keys, clicks or focus.
     property bool inputHeld: false
     function act(name) {
@@ -343,7 +344,11 @@ Item {
         onPasteRequested: text => card.paste(text)
         onLinkActivated: url => Workspace.openLink(card.blockId, url)
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
-        onActiveFocusChanged: if (activeFocus) card.requestFocus(card.blockId)
+        // Gaining the keyboard isn't asking for this pane: a popup closing
+        // hands it back to whatever had it, which may not be Rex's focus by
+        // now. Clicks, presses, hover and moves ask for themselves; the
+        // area puts a stray keyboard back on Rex's pane.
+        onActiveFocusChanged: if (activeFocus) card.focusArrived(card.blockId)
         onGridChanged: resizeTimer.restart()
         onContextMenuRequested: (x, y) => {
             paneMenu.items = [

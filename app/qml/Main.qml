@@ -438,6 +438,7 @@ Window {
             const to = panes.neighbourOf(root.keyboardBlockId || panes.focusedBlockId, name.slice(11));
             const card = to ? panes.cardFor(to) : null;
             if (card) {
+                panes.requestFocus(to, true);
                 card.takeFocus();
                 return;
             }

@@ -402,6 +402,13 @@ Item {
         pendingFocus = "";
         pendingFocusTimer.stop();
     }
+    // A terminal got the keyboard without asking (a popup closing gave it
+    // back): if it isn't the pane Rex has focused, or the one we asked
+    // for, the keyboard goes to that one.
+    function focusArrived(blockId) {
+        const target = pendingFocus || focusedBlockId;
+        if (target !== "" && blockId !== target) Qt.callLater(focusActive);
+    }
     function requestFocus(blockId, explicit) {
         if (!explicit && (blockId === pendingFocus || (pendingFocus === "" && blockId === focusedBlockId))) return;
         // A press on the pane Rex shows focused, with nothing of ours on its
@@ -871,6 +878,7 @@ Item {
             inputHeld: area.inputHeld
             splitAllowed: name => area.splitRoom(blockId, name)
             requestFocus: (id, explicit) => area.requestFocus(id, explicit)
+            focusArrived: id => area.focusArrived(id)
             confirmPaste: (text, go, blockId, reason) => area.confirmPaste(text, go, blockId, reason)
             refusePaste: message => area.refusePaste(message)
             onCellWChanged: area.reportArea()
