@@ -173,6 +173,29 @@ fn strip_digit_underscores(s: &str, radix: u32) -> Option<String> {
     Some(out)
 }
 
+/// Scale `val` by `2^exp` in bounded steps so large exponents do not overflow
+/// or underflow intermediate powers of two.
+fn scale_pow2(mut val: f64, mut exp: i64) -> f64 {
+    if val == 0.0 {
+        return val;
+    }
+    while exp > 512 {
+        val *= 2.0_f64.powi(512);
+        if !val.is_finite() {
+            return val;
+        }
+        exp -= 512;
+    }
+    while exp < -512 {
+        val *= 2.0_f64.powi(-512);
+        if val == 0.0 {
+            return val;
+        }
+        exp += 512;
+    }
+    val * 2.0_f64.powi(exp as i32)
+}
+
 /// Parse Ghostty's Zig `std.fmt.parseFloat` syntax (decimal or `0x`/`0X` hex
 /// floats with optional `_` digit separators and `p`/`P` binary exponents).
 fn parse_ghostty_float(s: &str) -> Option<f64> {
@@ -197,7 +220,7 @@ fn parse_ghostty_float(s: &str) -> Option<f64> {
                 if cleaned.is_empty() || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
-                let mag: i32 = cleaned.parse().ok()?;
+                let mag: i64 = cleaned.parse().ok()?;
                 (&hex[..i], if exp_neg { mag.checked_neg()? } else { mag })
             }
             None => (hex, 0),
@@ -209,19 +232,47 @@ fn parse_ghostty_float(s: &str) -> Option<f64> {
         };
         let int_clean = strip_digit_underscores(int_raw, 16)?;
         let frac_clean = strip_digit_underscores(frac_raw, 16)?;
-        if int_clean.is_empty() && frac_clean.is_empty() {
+        if (int_clean.is_empty() && frac_clean.is_empty())
+            || !int_clean.bytes().all(|b| b.is_ascii_hexdigit())
+            || !frac_clean.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return None;
         }
-        let mut val = 0.0_f64;
+        // Keep up to 15 significant hex digits (60 bits > f64's 53-bit significand)
+        // and fold remaining integer digits or leading fractional zeros into the
+        // binary exponent so huge mantissas with offsetting `p` exponents don't overflow.
+        let mut sig: u64 = 0;
+        let mut kept = 0usize;
+        let mut bit_exp: i64 = exp;
         for c in int_clean.chars() {
-            val = val * 16.0 + f64::from(c.to_digit(16)?);
+            let d = u64::from(c.to_digit(16)?);
+            if kept == 0 {
+                if d != 0 {
+                    sig = d;
+                    kept = 1;
+                }
+            } else if kept < 15 {
+                sig = (sig << 4) | d;
+                kept += 1;
+            } else {
+                bit_exp = bit_exp.saturating_add(4);
+            }
         }
-        let mut scale = 1.0_f64;
         for c in frac_clean.chars() {
-            scale /= 16.0;
-            val += f64::from(c.to_digit(16)?) * scale;
+            let d = u64::from(c.to_digit(16)?);
+            if kept == 0 {
+                bit_exp = bit_exp.saturating_sub(4);
+                if d != 0 {
+                    sig = d;
+                    kept = 1;
+                }
+            } else if kept < 15 {
+                sig = (sig << 4) | d;
+                kept += 1;
+                bit_exp = bit_exp.saturating_sub(4);
+            }
         }
-        let scaled = val * 2.0_f64.powi(exp);
+        let scaled = if kept == 0 { 0.0 } else { scale_pow2(sig as f64, bit_exp) };
         return Some(if neg { -scaled } else { scaled });
     }
     let cleaned = strip_digit_underscores(rest, 10)?;
@@ -1079,6 +1130,13 @@ mod tests {
         std::fs::write(dir.join("ghostty/config"), "font-size = 0x10p1\n").unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(43));
         std::fs::write(dir.join("ghostty/config"), "font-size = 1_6\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(21));
+        // Huge hex mantissa offset by negative exponent does not overflow before scaling.
+        let huge_hex = format!("font-size = 13\nfont-size = 0x1{}p-1020\n", "0".repeat(256));
+        std::fs::write(dir.join("ghostty/config"), huge_hex).unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(21));
+        let tiny_frac = format!("font-size = 0x0.{}1p1032\n", "0".repeat(256));
+        std::fs::write(dir.join("ghostty/config"), tiny_frac).unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(21));
         std::fs::write(dir.join("ghostty/config"), "font-size = \" 20 \"\n").unwrap();
         assert_eq!(ghostty_font_size_px(&dir), None);

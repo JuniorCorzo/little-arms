@@ -326,7 +326,7 @@ fn parse_ssh(rest: &str) -> Result<Endpoint> {
     }
     let (userhost, port) = if authority.starts_with('[') || authority.contains('@') && authority.contains('[') {
         match authority.rsplit_once("]:") {
-            Some((h, p)) => (format!("{h}]"), p.parse().ok()),
+            Some((h, p)) => (format!("{h}]"), Some(p.parse().map_err(|_| Error::Protocol(format!("bad port {p}")))?)),
             None => (authority.to_string(), None),
         }
     } else {
@@ -454,6 +454,10 @@ mod tests {
             "ssh://-oProxyCommand=x@box",
             "ssh://-p:22",
             "ssh://[-oProxyCommand=x]:22",
+            "ssh://r91@[::1]:65536",
+            "ssh://[::1]:abc",
+            "ssh://[::1]:",
+            "ssh://box:65536",
             "ssh://box\tname",
             "ssh://box\nname",
             "ssh://me@box/run/rex\n.sock",
