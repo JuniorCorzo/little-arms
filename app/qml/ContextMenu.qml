@@ -46,7 +46,15 @@ C.Popup {
         }
     }
 
-    contentItem: Column {
+    // Taller than the window allows (many hosts in a short window), the
+    // rows scroll inside the menu.
+    contentItem: Flickable {
+        implicitHeight: column.implicitHeight
+        contentHeight: column.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+    Column {
         id: column
         width: menu.availableWidth
         spacing: 0
@@ -94,6 +102,11 @@ C.Popup {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
+                        // What the icon and the shortcut or status leave, so a
+                        // long name elides instead of running into it.
+                        width: Math.max(0, Math.min(implicitWidth, row.width - 20 - (row.modelData.icon ? 23 : 0)
+                                                    - (row.modelData.shortcut ? shortcutLabel.implicitWidth + 12 : 0)))
+                        elide: Text.ElideRight
                         text: row.modelData.title || ""
                         textFormat: Text.PlainText
                         color: row.lit ? Style.t.onAccent : Style.t.text
@@ -103,6 +116,7 @@ C.Popup {
                     }
                 }
                 Text {
+                    id: shortcutLabel
                     anchors.right: parent.right
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
@@ -129,4 +143,5 @@ C.Popup {
             }
         }
     }
+}
 }

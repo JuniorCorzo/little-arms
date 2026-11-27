@@ -373,7 +373,14 @@ Window {
     Rectangle { anchors.fill: parent; color: root.color; z: -1 }
 
     // Actions the client performs itself; everything else goes to the server.
-    Connections { target: Nav; function onEngagedChanged() { if (Nav.engaged && Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId; } }
+    Connections {
+        target: Nav
+        function onEngagedChanged() {
+            if (!Nav.engaged) return;
+            Workspace.markEngaged();
+            if (Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId;
+        }
+    }
     function run(name, args) {
         Nav.engaged = true;
         switch (name) {

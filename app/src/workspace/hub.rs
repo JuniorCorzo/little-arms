@@ -1128,6 +1128,7 @@ impl Hub {
                 }
             }
             Command::Action(name, args) => self.action(&name, args),
+            Command::Engaged => self.user_switched = true,
             Command::Flush(done) => {
                 for slot in &self.slots {
                     slot.send(HostCmd::Flush(done.clone()));

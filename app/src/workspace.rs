@@ -74,6 +74,9 @@ pub mod qobject {
         #[cxx_name = "writeText"]
         fn write_text(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
         #[qinvokable]
+        #[cxx_name = "markEngaged"]
+        fn mark_engaged(self: Pin<&mut Workspace>);
+        #[qinvokable]
         #[cxx_name = "setPaneArea"]
         fn set_pane_area(self: Pin<&mut Workspace>, width: f64, height: f64);
         #[qinvokable]
@@ -172,6 +175,9 @@ enum Command {
     /// wheel's cursor keys over a pager).
     WriteBlock(String, String),
     Paste(String, String),
+    /// The user has used the window (Settings, an action, typing): a
+    /// remembered session coming up late doesn't take over.
+    Engaged,
     /// A paste from the keyboard: into the session's focused pane as Rex
     /// has it once earlier moves have landed (the block names the session).
     PasteTyped(String, String),
@@ -261,6 +267,9 @@ impl qobject::Workspace {
     }
     pub fn write_text(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
         self.command(Command::Write(block_id.to_string(), text.to_string()));
+    }
+    pub fn mark_engaged(self: Pin<&mut Self>) {
+        self.command(Command::Engaged);
     }
     pub fn set_pane_area(self: Pin<&mut Self>, width: f64, height: f64) {
         *PANE_AREA.lock().unwrap() = (width, height);
@@ -1198,7 +1207,8 @@ impl State {
             }
             Command::Call(method, params) => self.control.send(&method, params),
             // The hub answers these itself.
-            Command::Request(..)
+            Command::Engaged
+            | Command::Request(..)
             | Command::CallHost(..)
             | Command::RequestHost(..)
             | Command::ProbeHost(..)

@@ -456,6 +456,17 @@ public:
         if (type != QEvent::KeyPress && type != QEvent::KeyRelease && type != QEvent::ShortcutOverride)
             return QObject::eventFilter(watched, event);
         auto *key = static_cast<QKeyEvent *>(event);
+        // Escape or Enter pressed anywhere but a terminal dismisses or
+        // confirms something (a sheet, a menu, a picker): held, its repeats
+        // would confirm again or reach the terminal that gets the keyboard
+        // next. They're dropped until it's released.
+        if (type == QEvent::KeyPress && !key->isAutoRepeat()
+            && (key->key() == Qt::Key_Escape || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)
+            && !qobject_cast<TerminalItem *>(QGuiApplication::focusObject())
+            && !TerminalItem::isSwallowed(key)) {
+            TerminalItem::s_swallowedKey = key->key();
+            TerminalItem::s_swallowedScan = int(key->nativeScanCode());
+        }
         if (!TerminalItem::isSwallowed(key))
             return QObject::eventFilter(watched, event);
         if (key->isAutoRepeat() && type != QEvent::KeyRelease) {
