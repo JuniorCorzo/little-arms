@@ -14,11 +14,15 @@ Rectangle {
     property bool shown: false
 
     // host:port of a URL: past the scheme and any user, up to the path,
-    // query or fragment.
+    // query or fragment, with the scheme's port when the URL leaves it out.
     function authority(url) {
+        const scheme = (url.match(/^([a-z][a-z0-9+.-]*):\/\//i) || ["", ""])[1].toLowerCase();
         const rest = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
-        const hostport = rest.split(/[\/?#]/)[0];
-        return hostport.slice(hostport.lastIndexOf("@") + 1);
+        let hostport = rest.split(/[\/?#]/)[0];
+        hostport = hostport.slice(hostport.lastIndexOf("@") + 1);
+        if (/:\d+$/.test(hostport)) return hostport;
+        const port = scheme === "https" ? 443 : 80;
+        return hostport.replace(/:$/, "") + ":" + port;
     }
     function forwarded(hostLabel, original, url) {
         show(false, "Forwarding " + authority(original) + " from " + hostLabel, "Forwarded", url);

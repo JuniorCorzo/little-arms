@@ -153,6 +153,8 @@ pub(super) enum HostCmd {
     Theme(Value),
     /// The app is quitting: hang up cleanly and stay down.
     Quit,
+    /// Dropped once handled: everything sent before it has been handled.
+    Flush(std::sync::mpsc::Sender<()>),
 }
 
 /// What changed on a host since its last update. `None` fields didn't.
@@ -621,6 +623,7 @@ impl HostTask {
                     st.publish_view();
                 }
             }
+            HostCmd::Flush(_done) => {}
             HostCmd::Command(Command::OpenLink(block, url)) => self.open_link(&block, url),
             HostCmd::Command(cmd) => {
                 let Some(st) = self.state.as_mut() else { return };
@@ -893,6 +896,14 @@ impl Hub {
         }
     }
 
+    /// The listed host whose sessions hold a block.
+    fn host_of_block(&self, block: &str) -> Option<String> {
+        self.slots
+            .iter()
+            .find(|s| s.listed() && s.cache.as_ref().is_some_and(|c| c.blocks.contains_key(block)))
+            .map(|s| s.key.clone())
+    }
+
     /// The host that holds a session.
     fn host_of_session(&self, session: &str) -> Option<String> {
         self.slots
@@ -1001,12 +1012,7 @@ impl Hub {
                 // A pane no host lists any more (its host was removed) opens
                 // nothing: guessing a host could open a remote host's link
                 // on this computer.
-                let host = self
-                    .slots
-                    .iter()
-                    .find(|s| s.listed() && s.cache.as_ref().is_some_and(|c| c.blocks.contains_key(&block)))
-                    .map(|s| s.key.clone());
-                match host {
+                match self.host_of_block(&block) {
                     Some(host) => self.send(&host, HostCmd::Command(Command::OpenLink(block, url))),
                     None => {
                         let (url, error) = (QString::from(&url), QString::from("that terminal is gone"));
@@ -1042,9 +1048,27 @@ impl Hub {
                 }
             }
             Command::Action(name, args) => self.action(&name, args),
+            Command::Flush(done) => {
+                for slot in &self.slots {
+                    slot.send(HostCmd::Flush(done.clone()));
+                }
+            }
             other => {
-                let active = self.active.clone();
-                self.send(&active, HostCmd::Command(other));
+                // Input for a block goes to the host that holds it, which
+                // isn't the shown one when it comes in after a switch (a held
+                // button's release from the pane being torn down).
+                let block = match &other {
+                    Command::Key(b, _)
+                    | Command::Write(b, _)
+                    | Command::Paste(b, _)
+                    | Command::BlockEvent(b, _, _)
+                    | Command::Resize(b, ..)
+                    | Command::FocusBlock(b)
+                    | Command::Claim(b) => Some(b.as_str()),
+                    _ => None,
+                };
+                let host = block.and_then(|b| self.host_of_block(b)).unwrap_or_else(|| self.active.clone());
+                self.send(&host, HostCmd::Command(other));
             }
         }
     }

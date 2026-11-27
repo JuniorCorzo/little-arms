@@ -166,6 +166,9 @@ enum Command {
     RetryHost(String),
     /// Open a link from a block's terminal.
     OpenLink(String, String),
+    /// Answered (by dropping the sender) once every host has handled what
+    /// came before it.
+    Flush(std::sync::mpsc::Sender<()>),
     /// The app is quitting; close every connection.
     Quit,
 }
@@ -296,6 +299,19 @@ static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
 /// which die with the engine and the app.
 pub fn shutdown(timeout: Duration) {
     let Some(runtime) = RUNTIME.lock().unwrap().take() else { return };
+    // Let what the UI sent on its way out (held mouse buttons' releases)
+    // reach each host's connection before it closes.
+    let (flushed, done) = std::sync::mpsc::channel();
+    if runtime.commands.send(Command::Flush(flushed)).is_ok() {
+        let until = Instant::now() + Duration::from_millis(300);
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            done.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            if Instant::now() >= until {
+                break;
+            }
+        }
+    }
     // Hang up properly first, so each server drops this client at once
     // rather than listing it as "connection lost". This doesn't go through
     // the host tasks, which may be waiting on a slow call.
@@ -1023,6 +1039,7 @@ impl State {
             | Command::ProbeHost(..)
             | Command::RetryHost(..)
             | Command::OpenLink(..)
+            | Command::Flush(..)
             | Command::Quit => {}
             Command::Theme(theme) => {
                 self.theme = Some(theme.clone());

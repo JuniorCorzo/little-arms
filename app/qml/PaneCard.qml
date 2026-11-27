@@ -241,6 +241,12 @@ Item {
         // A pane removed with a button held (its tab switched away, say)
         // never sees the release; send it now, while the block takes input.
         Component.onDestruction: releaseForwardedButtons()
+        // Quitting tears the panes down after the connections close, so
+        // release now, while there's still a connection to send it on.
+        Connections {
+            target: Qt.application
+            function onAboutToQuit() { term.releaseForwardedButtons(); }
+        }
 
         Timer {
             id: resizeTimer

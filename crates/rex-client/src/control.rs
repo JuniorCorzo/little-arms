@@ -174,6 +174,9 @@ impl Control {
             let mut ping = tokio::time::interval(PING_INTERVAL);
             ping.tick().await;
             loop {
+                if *writer_stopped.borrow() {
+                    break;
+                }
                 let msg = tokio::select! {
                     msg = out_rx.recv() => match msg {
                         Some(msg) => msg,
@@ -182,18 +185,32 @@ impl Control {
                     _ = ping.tick() => Message::Ping(Vec::new().into()),
                     _ = writer_stopped.changed() => break,
                 };
-                // A server that stops reading can hold a send forever; give
-                // up on it when the reader stops.
+                // A server that stops reading can hold a send forever. Once
+                // told to stop, give the send in flight the close's time
+                // limit to finish, then give up on it.
+                let mut send = std::pin::pin!(sink.send(msg));
                 let sent = tokio::select! {
-                    sent = sink.send(msg) => sent.is_ok(),
-                    _ = writer_stopped.changed() => false,
+                    sent = &mut send => sent.is_ok(),
+                    _ = writer_stopped.changed() => {
+                        matches!(tokio::time::timeout(CLOSE_TIMEOUT, &mut send).await, Ok(Ok(())))
+                    }
                 };
                 if !sent {
                     break;
                 }
             }
             let _ = writer_stop.send(true);
-            let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.close()).await;
+            // Send what was already queued before hanging up (a quitting
+            // app's last mouse release, say), within the close's time limit.
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
+                while let Ok(msg) = out_rx.try_recv() {
+                    if sink.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = sink.close().await;
+            })
+            .await;
             writer_written.store(true, Ordering::SeqCst);
         });
 
@@ -482,6 +499,50 @@ mod tests {
         // The reader is gone too, so the event channel ends.
         assert!(tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().is_none());
         assert!(control.is_closed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A single thread, so nothing is written until the test yields: the
+    // sends are all still queued when close() comes.
+    #[tokio::test(flavor = "current_thread")]
+    async fn close_sends_what_was_queued_first() {
+        let dir = std::env::temp_dir().join(format!("rex-client-flush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (got_tx, got) = oneshot::channel::<Vec<String>>();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+            let echo = |_: &Request, mut resp: Response| {
+                resp.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                Ok(resp)
+            };
+            let mut ws = tokio_tungstenite::accept_hdr_async(stream, echo).await.unwrap();
+            let _hello = ws.next().await;
+            let welcome = json!({"type": "welcome", "protocol": "rex.control.v1", "api_revision": API_REVISION});
+            ws.send(Message::text(welcome.to_string())).await.unwrap();
+            let mut methods = Vec::new();
+            while let Some(Ok(msg)) = ws.next().await {
+                match msg {
+                    Message::Text(t) => {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        methods.push(v["method"].as_str().unwrap_or_default().to_string());
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            let _ = got_tx.send(methods);
+        });
+        let (control, _welcome, _events) = Control::connect_unix(&path, info()).await.unwrap();
+        for i in 0..3 {
+            control.send(&format!("test.m{i}"), json!({}));
+        }
+        control.close();
+        let methods = tokio::time::timeout(Duration::from_secs(5), got).await.unwrap().unwrap();
+        assert_eq!(methods, ["test.m0", "test.m1", "test.m2"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
