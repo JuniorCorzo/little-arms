@@ -87,8 +87,7 @@ Item {
             console.warn("little-arms: the pane is too small to split");
             return;
         }
-        // Through the window, which holds the keyboard while a split moves
-        // focus to the new pane.
+        // Through the window's `run`, the way the shortcuts go.
         Nav.run(name, { block_id: card.blockId });
     }
 

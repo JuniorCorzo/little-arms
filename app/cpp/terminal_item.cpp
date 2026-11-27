@@ -1074,16 +1074,19 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 }
             }
             if (const int col = int(cells.size()); rowSelected && col >= rowSel.start_x && col <= rowSel.end_x) {
-                if (cell.hasBg && cell.bg.rgb() == selectionBg.rgb()) {
+                // Explicit or the default (which a program can set with
+                // OSC 11), whichever the cell is drawn on.
+                if ((cell.hasBg ? cell.bg : defaultBg).rgb() == selectionBg.rgb()) {
                     // The cell is already the selection's color: swap its
                     // colors instead, so the selection still shows.
                     // (Text drawn in its own background, like concealed
                     // text, takes the theme's text color as the fill.)
-                    const QColor bg = cell.bg;
+                    const QColor bg = cell.hasBg ? cell.bg : defaultBg;
                     QColor fill(fg.rgb());
                     if (fill == QColor(bg.rgb())) fill = QColor(defaultFg.rgb());
                     if (fill == QColor(bg.rgb())) fill = bg.lightness() > 127 ? QColor(Qt::black) : QColor(Qt::white);
                     cell.bg = fill;
+                    cell.hasBg = true;
                     fg = bg;
                 } else {
                     cell.bg = selectionBg;

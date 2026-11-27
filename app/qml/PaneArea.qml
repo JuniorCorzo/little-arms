@@ -285,27 +285,6 @@ Item {
     function followFocus() { if (!holdFocus) focusActive(); }
     onFocusedBlockIdChanged: Qt.callLater(followFocus)
 
-    function paneCount() { return repeater.count; }
-    // The pane next to `blockId` in direction `dir` (left, right, up, down),
-    // in its own layer, or "".
-    function neighbourOf(blockId, dir) {
-        const c = cardFor(blockId);
-        if (!c) return "";
-        let best = "", bestGap = Infinity;
-        for (let i = 0; i < repeater.count; i++) {
-            const o = repeater.itemAt(i);
-            if (!o || o === c || !o.visible || o.layerId !== c.layerId || o.floating !== c.floating) continue;
-            const across = dir === "left" || dir === "right"
-                ? o.y < c.y + c.height && o.y + o.height > c.y
-                : o.x < c.x + c.width && o.x + o.width > c.x;
-            if (!across) continue;
-            const gap = dir === "left" ? c.x - (o.x + o.width) : dir === "right" ? o.x - (c.x + c.width)
-                      : dir === "up" ? c.y - (o.y + o.height) : o.y - (c.y + c.height);
-            if (gap >= -1 && gap < bestGap) { bestGap = gap; best = o.blockId; }
-        }
-        return best;
-    }
-
     // Window fractions <-> area pixels. Neighbouring cards sit one gap apart
     // and outer edges are flush with the area, which carries the margin.
     function px(f, extent) { return f * (extent + gap); }

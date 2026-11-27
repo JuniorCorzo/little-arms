@@ -66,9 +66,17 @@ Window {
     // So does anything else taking the keyboard from the terminal that armed
     // it (Activity, a menu, another pane): the leader only waits on that
     // terminal's next key.
-    onActiveFocusItemChanged: if (leaderActive && activeFocusItem !== leaderTerminal) {
-        leaderActive = false;
-        leaderTimeout.stop();
+    onActiveFocusItemChanged: {
+        if (leaderActive && activeFocusItem !== leaderTerminal) {
+            leaderActive = false;
+            leaderTimeout.stop();
+        }
+        // The pane with the keyboard closed (or its tab went away) and Rex's
+        // focused pane didn't change, so nothing else hands it on: back to
+        // the panes.
+        if (activeFocusItem === contentItem && !modalOpen) Qt.callLater(() => {
+            if (root.activeFocusItem === root.contentItem && !root.modalOpen) root.refocus();
+        });
     }
 
     // While another tab or session is on its way in, the keyboard waits
@@ -84,10 +92,9 @@ Window {
         Keys.onPressed: event => event.accepted = true
     }
     Timer { id: parkTimeout; onTriggered: root.endSwitch() }
-    // `pane`: focus moves between panes, `{ from, to }`. With `to`, that
-    // pane taking focus is the arrival (a directional move); without it,
-    // any pane but `from` (a split, Undo Close).
-    function parkKeyboard(sessionId, windowId, pane) {
+    // Moves between panes in the tab on screen need no hold: keys go to
+    // the session's focused pane as Rex has it, in order behind the move.
+    function parkKeyboard(sessionId, windowId) {
         const s = Workspace.sessionId, w = view ? view.active_window_id : "";
         const prev = pendingSwitch;
         // Already there: nothing to wait for. Unless another move is still
@@ -95,12 +102,10 @@ Window {
         if (!prev && (windowId ? (sessionId === s && windowId === w) : (sessionId !== "" && sessionId === s))) return;
         const f = root.activeFocusItem;
         pendingSwitch = { session: sessionId, window: windowId, fromSession: s, fromWindow: w,
-                          pane: pane || null,
                           restore: prev ? prev.restore
                                  : f && !root.terminalFocused && f !== root.contentItem ? f : null };
         keyPark.forceActiveFocus();
-        // A split or Undo Close that changes nothing shouldn't hold long.
-        parkTimeout.interval = windowId || sessionId ? 5000 : pane ? 1000 : 2000;
+        parkTimeout.interval = windowId || sessionId ? 5000 : 2000;
         parkTimeout.restart();
     }
     function checkSwitch() {
@@ -110,11 +115,9 @@ Window {
         // Arrived: the requested tab, or for an unknown target any other tab,
         // and in every case a real one (a session's view can be empty for a
         // moment while it loads).
-        const f = panes.focusedBlockId;
         const arrived = w !== "" && (p.window ? (s === p.session && w === p.window)
                       : p.session ? s === p.session
-                      : (s !== p.fromSession || w !== p.fromWindow
-                         || (!!p.pane && f !== "" && (p.pane.to ? f === p.pane.to : f !== p.pane.from))));
+                      : (s !== p.fromSession || w !== p.fromWindow));
         if (arrived) endSwitch();
     }
     function endSwitch() {
@@ -135,7 +138,6 @@ Window {
         }
     }
     Timer { id: restoreHold; interval: 150 }
-    Connections { target: panes; function onFocusedBlockIdChanged() { root.checkSwitch(); } }
     Binding { target: Nav; property: "pending"; value: root.switchPending }
     Connections {
         target: Nav
@@ -391,7 +393,6 @@ Window {
         }
         // A pane shortcut acts on the pane the keyboard is in, which can be
         // ahead of Rex's focus (a click it hasn't confirmed yet).
-        const paneId = (args && args.block_id) || root.keyboardBlockId || panes.focusedBlockId;
         if (name.startsWith("pane.") && root.keyboardBlockId && !(args && (args.block_id || args.window_id)))
             args = Object.assign({}, args || {}, { block_id: root.keyboardBlockId });
         // Moving to (or making) another tab or session by shortcut: hold
@@ -410,13 +411,6 @@ Window {
             if (tabs[i] && i !== at) parkKeyboard(Workspace.sessionId, tabs[i].window_id);
         } else if ((name === "session.next" || name === "session.previous") && sessions.length > 1) {
             parkKeyboard("", "");
-        } else if (name.startsWith("pane.split") || name === "client.undo_close") {
-            // Focus moves to the new pane (or the pane or tab brought back).
-            parkKeyboard("", "", { from: paneId, to: "" });
-        } else if (name.startsWith("pane.focus.") && panes.neighbourOf(paneId, name.slice(11)) !== "") {
-            parkKeyboard("", "", { from: paneId, to: panes.neighbourOf(paneId, name.slice(11)) });
-        } else if ((name === "pane.focus_next" || name === "pane.focus_previous") && panes.paneCount() > 1) {
-            parkKeyboard("", "", { from: paneId, to: "" });
         } else if (name === "session.new"
                    || (name === "client.tab.new" && !(args && args.session_id && args.session_id !== Workspace.sessionId))) {
             // A tab made in another session doesn't show, so nothing waits.

@@ -1065,8 +1065,12 @@ impl State {
             }
             Command::Key(block, key) => {
                 self.reclaim(&block).await;
+                // To the session's focused pane as Rex has it when the key
+                // arrives, not the pane named: a focus move sent just before
+                // (a split, a directional move, a click) lands first, so the
+                // key follows it instead of reaching the pane being left.
                 let s = session_of(self, &block);
-                self.control.send("client.key", json!({"session_id": s, "block_id": block, "key": key}));
+                self.control.send("client.key", json!({"session_id": s, "key": key}));
             }
             Command::Write(block, text) => {
                 self.reclaim(&block).await;
@@ -1075,7 +1079,7 @@ impl State {
                 let s = session_of(self, &block);
                 let key = json!({"key": "unidentified", "mods": "", "consumed_mods": "", "text": text,
                                  "unshifted_codepoint": 0, "composing": false, "action": "press"});
-                self.control.send("client.key", json!({"session_id": s, "block_id": block, "key": key}));
+                self.control.send("client.key", json!({"session_id": s, "key": key}));
             }
             Command::Paste(block, text) => {
                 self.reclaim(&block).await;
