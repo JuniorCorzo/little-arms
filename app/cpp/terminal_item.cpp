@@ -1117,6 +1117,7 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     switch (event->key()) {
     case Qt::Key_Shift: case Qt::Key_Control: case Qt::Key_Alt: case Qt::Key_AltGr: case Qt::Key_Meta:
     case Qt::Key_Super_L: case Qt::Key_Super_R: case Qt::Key_CapsLock: case Qt::Key_NumLock:
+    case Qt::Key_ScrollLock: case Qt::Key_Hyper_L: case Qt::Key_Hyper_R:
         break;
     default:
         clearSelection();
@@ -1136,6 +1137,7 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     // Trust the scancode only when it agrees with what the key typed: a
     // virtual keyboard (wtype, remote input) can map any keycode to anything.
     const char *name = physicalKeyName(evdev);
+    char32_t ctrlLetter = 0;
     const bool physicalPrintable = usUnshifted(evdev) != 0;
     const QString rawText = event->text();
     const bool typesChar = !rawText.isEmpty() && rawText.at(0).unicode() >= 0x20 && rawText.at(0).unicode() != 0x7f;
@@ -1153,8 +1155,10 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
             const char32_t letter = char32_t('a' + (event->key() - Qt::Key_A));
             if (scancodesUntrusted || std::strcmp(name, "unidentified") == 0)
                 name = keyForChar(letter);
-            if (unshifted == 0)
-                unshifted = letter;
+            // The layout's letter, not the physical key's: on QWERTZ the key
+            // in US Y's place is Z, and Ctrl+Z there must send ^Z.
+            unshifted = letter;
+            ctrlLetter = letter;
         }
     }
     if (typesChar && unshifted == 0)
@@ -1164,7 +1168,13 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     key[u"key"] = QString::fromLatin1(name);
     key[u"mods"] = modsString(mods);
     key[u"consumed_mods"] = (!text.isEmpty() && (mods & Qt::ShiftModifier)) ? QStringLiteral("shift") : QString();
-    key[u"text"] = (mods & (Qt::ControlModifier | Qt::MetaModifier)) ? QString() : text;
+    // With Ctrl, the text is the layout's letter, as Ghostty passes it: the
+    // encoder makes the control byte from it, and only falls back to the
+    // physical key (right for Cyrillic layouts) without one.
+    QString keyText = (mods & (Qt::ControlModifier | Qt::MetaModifier)) ? QString() : text;
+    if (ctrlLetter && (mods & Qt::ControlModifier) && !(mods & Qt::MetaModifier))
+        keyText = QString(QChar(char16_t((mods & Qt::ShiftModifier) ? ctrlLetter - 'a' + 'A' : ctrlLetter)));
+    key[u"text"] = keyText;
     key[u"unshifted_codepoint"] = qint64(unshifted);
     key[u"composing"] = false;
     key[u"action"] = event->isAutoRepeat() ? QStringLiteral("repeat") : QStringLiteral("press");
@@ -1183,6 +1193,7 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     case Qt::Key_Hyper_R:
     case Qt::Key_CapsLock:
     case Qt::Key_NumLock:
+    case Qt::Key_ScrollLock:
         break;
     default:
         scrollToBottom();
