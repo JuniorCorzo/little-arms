@@ -172,6 +172,38 @@ fn first_hex(text: &str) -> Option<String> {
     None
 }
 
+/// A theme's colors as Omarchy resolves them: `omarchy-theme-color --all`
+/// applies its aliases (legacy color0..color15 names, bg/fg), derived shades
+/// and mode (the `mode` key, `theme_type`, a `light.mode` marker, or the
+/// background's luminance), so every app on the desktop agrees. Without it,
+/// the file's own string keys.
+fn resolved_colors(file: &std::path::Path) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    if !file.is_file() {
+        return out;
+    }
+    if let Ok(res) = Command::new("omarchy-theme-color").arg("--file").arg(file).arg("--all").output()
+        && res.status.success()
+    {
+        for line in String::from_utf8_lossy(&res.stdout).lines() {
+            if let Some((k, v)) = line.split_once('\t') {
+                out.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    if let Some(table) = std::fs::read_to_string(file).ok().and_then(|s| s.parse::<toml::Table>().ok()) {
+        for (k, v) in table {
+            if let Some(v) = v.as_str() {
+                out.insert(k, v.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Tokens as one JSON object for QML. The defaults are our own dark theme,
 /// tuned to sit where Rex's does: a near-black window with slightly lighter
 /// pane cards. Omarchy's colors replace them when present.
@@ -201,13 +233,9 @@ fn read_tokens() -> Value {
             obj.insert("themeName".into(), name.trim().into());
         }
         let theme = dir.join("theme");
-        if let Some(colors) = std::fs::read_to_string(theme.join("colors.toml"))
-            .ok()
-            .filter(|_| follow)
-            .and_then(|s| s.parse::<toml::Table>().ok())
-        {
+        if let Some(colors) = Some(resolved_colors(&theme.join("colors.toml"))).filter(|c| follow && !c.is_empty()) {
             obj.insert("omarchy".into(), true.into());
-            let get = |k: &str| colors.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            let get = |k: &str| colors.get(k).cloned();
             for (key, name) in [
                 ("background", "background"), ("darkBackground", "dark_background"),
                 ("darkerBackground", "darker_background"), ("lighterBackground", "lighter_background"),
