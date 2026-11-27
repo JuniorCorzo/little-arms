@@ -613,6 +613,9 @@ void TerminalItem::updateMetrics()
     m_font.setLetterSpacing(QFont::AbsoluteSpacing, m_cellWidth - advance);
     m_rebuildAll = true;
     updateGrid();
+    // The cells in device pixels may have changed even when the grid
+    // didn't (another screen's pixel ratio): Rex hears the sizes again.
+    emit gridChanged();
     update();
 }
 
@@ -681,6 +684,27 @@ QString TerminalItem::primaryText() const
 void TerminalItem::copyText(const QString &text) const
 {
     QGuiApplication::clipboard()->setText(text);
+}
+
+bool TerminalItem::bracketedPaste() const
+{
+    if (!m_core) return false;
+    std::lock_guard lock(m_core->mutex);
+    GhosttyTerminalModeConfig mode{GHOSTTY_MODE_BRACKETED_PASTE, false};
+    return m_core->terminal && ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_MODE, &mode) == GHOSTTY_SUCCESS
+        && mode.value;
+}
+
+int TerminalItem::deviceCellWidth() const
+{
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : qApp->devicePixelRatio();
+    return qRound(m_cellWidth * dpr);
+}
+
+int TerminalItem::deviceCellHeight() const
+{
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : qApp->devicePixelRatio();
+    return qRound(m_cellHeight * dpr);
 }
 
 bool TerminalItem::hasSelection() const
@@ -2427,6 +2451,11 @@ void TerminalItem::itemChange(ItemChange change, const ItemChangeData &data)
         if (data.window)
             m_windowActive = connect(data.window, &QWindow::activeChanged, this, &TerminalItem::scheduleFocusReport);
         scheduleFocusReport();
+        updateMetrics();
+    } else if (change == ItemDevicePixelRatioHasChanged) {
+        // Moved to a screen with another pixel ratio: snap the cells to its
+        // pixels again.
+        updateMetrics();
     }
     QQuickItem::itemChange(change, data);
 }

@@ -115,6 +115,45 @@ Item {
     // While a split border is dragged (and until its layout lands), panes
     // take each new layout at once instead of animating behind the border.
     property int splitDrags: 0
+    // A floating layer's live resize, {dx, dy, dw, dh} on its bounds, while
+    // one of its outer edges is dragged and until its new bounds arrive:
+    // every pane in it scales with the layer, divider included.
+    property var layerResize: ({})
+    // Asked before a risky paste; Main shows the question.
+    property var confirmPaste: (text, go) => go()
+    property string resizingLayer: ""
+    function resizeLayer(layerId, edges, ddx, ddy) {
+        const cards = layerCards(layerId);
+        if (!cards.length) return;
+        const c0 = cards[0];
+        const baseW = px(c0.lw, width), baseH = px(c0.lh, height);
+        // Each pane keeps at least 160x100, so a split layer's minimum is
+        // set by its narrowest and shortest share.
+        let shareW = 1, shareH = 1;
+        for (const c of cards) {
+            shareW = Math.min(shareW, c.rw / Math.max(1e-6, c.lw));
+            shareH = Math.min(shareH, c.rh / Math.max(1e-6, c.lh));
+        }
+        const minW = Math.min(width + gap, 160 / shareW), minH = Math.min(height + gap, 100 / shareH);
+        const r = Object.assign({ dx: 0, dy: 0, dw: 0, dh: 0 }, layerResize[layerId] || {});
+        if (edges & 1) { r.dx += ddx; r.dw -= ddx; }
+        if (edges & 4) r.dw += ddx;
+        if (edges & 2) { r.dy += ddy; r.dh -= ddy; }
+        if (edges & 8) r.dh += ddy;
+        if (baseW + r.dw < minW) { if (edges & 1) r.dx -= minW - (baseW + r.dw); r.dw = minW - baseW; }
+        if (baseH + r.dh < minH) { if (edges & 2) r.dy -= minH - (baseH + r.dh); r.dh = minH - baseH; }
+        const next = Object.assign({}, layerResize);
+        next[layerId] = r;
+        layerResize = next;
+        resizingLayer = layerId;
+    }
+    function clearLayerResize(layerId) {
+        if (!layerResize[layerId]) return;
+        const next = Object.assign({}, layerResize);
+        delete next[layerId];
+        layerResize = next;
+    }
+
     function setLayerOffset(layerId, dx, dy) {
         const next = Object.assign({}, layerOffset);
         if (dx === 0 && dy === 0) delete next[layerId]; else next[layerId] = { dx: dx, dy: dy };
@@ -677,6 +716,11 @@ Item {
             readonly property bool interacting: (area.dragging && (area.dragBlockId === blockId
                                                   || (floating && area.dragLayerId !== "" && area.dragLayerId === layerId)))
                                                  || pending || resizing
+                                                 || (floating && (area.resizingLayer === layerId || !!area.layerResize[layerId]))
+            // The layer's live resize, and how much it scales this pane.
+            readonly property var lres: floating ? (area.layerResize[layerId] || null) : null
+            readonly property real sx: lres ? (area.px(lw, area.width) + lres.dw) / Math.max(1, area.px(lw, area.width)) : 1
+            readonly property real sy: lres ? (area.px(lh, area.height) + lres.dh) / Math.max(1, area.px(lh, area.height)) : 1
             property bool resizing: false
 
             onRxChanged: settle()
@@ -686,13 +730,15 @@ Item {
             function settle() {
                 dx = 0; dy = 0; dw = 0; dh = 0; pending = false;
                 if (floating && area.layerOffset[layerId]) area.setLayerOffset(layerId, 0, 0);
+                if (floating && area.resizingLayer !== layerId) area.clearLayerResize(layerId);
             }
             function hold() { pending = true; settleTimer.restart(); }
 
             function commitBounds() {
                 const W = area.width, H = area.height;
-                let x = area.px(lx, W) + dx, y = area.px(ly, H) + dy;
-                let w = area.px(lw, W) + dw, h = area.px(lh, H) + dh;
+                const r = area.layerResize[layerId] || { dx: 0, dy: 0, dw: 0, dh: 0 };
+                let x = area.px(lx, W) + r.dx, y = area.px(ly, H) + r.dy;
+                let w = area.px(lw, W) + r.dw, h = area.px(lh, H) + r.dh;
                 // Keep it inside the window, as the server requires.
                 w = Math.min(Math.max(w, 160), W + area.gap);
                 h = Math.min(Math.max(h, 100), H + area.gap);
@@ -734,35 +780,35 @@ Item {
             inputHeld: area.inputHeld
             splitAllowed: name => area.splitRoom(blockId, name)
             requestFocus: (id, explicit) => area.requestFocus(id, explicit)
+            confirmPaste: (text, go) => area.confirmPaste(text, go)
             canDock: area.canDock
             // Floating the only tiled pane would leave nothing to dock back into.
             canFloat: area.tiledCount > 1
             onLeaderKey: (text, key, modifiers) => area.leaderKey(text, key, modifiers)
 
-            x: area.px(rx, area.width) + dx
-            y: area.px(ry, area.height) + dy
-            width: area.px(rw, area.width) - area.gap + dw
-            height: area.px(rh, area.height) - area.gap + dh
+            x: lres ? area.px(lx, area.width) + lres.dx + (area.px(rx, area.width) - area.px(lx, area.width)) * sx
+                    : area.px(rx, area.width) + dx
+            y: lres ? area.px(ly, area.height) + lres.dy + (area.px(ry, area.height) - area.px(ly, area.height)) * sy
+                    : area.px(ry, area.height) + dy
+            width: lres ? area.px(rw, area.width) * sx - area.gap : area.px(rw, area.width) - area.gap + dw
+            height: lres ? area.px(rh, area.height) * sy - area.gap : area.px(rh, area.height) - area.gap + dh
             opacity: area.dragging && area.dragBlockId === blockId && !floating ? 0.45 : 1
 
             onHeaderPressed: p => { dx0 = dx; dy0 = dy; area.beginDrag(pane, p); }
             onHeaderDragged: p => area.moveDrag(pane, p)
             onHeaderReleased: p => area.endDrag(pane, p)
             onHeaderCanceled: area.cancelDrag(pane)
-            onResizeCanceled: { resizing = false; settle(); }
+            onResizeCanceled: { resizing = false; area.resizingLayer = ""; area.clearLayerResize(layerId); settle(); }
             onResizeDragged: (edges, ddx, ddy) => {
                 resizing = true;
-                if (edges & 1) { dx += ddx; dw -= ddx; }
-                if (edges & 4) dw += ddx;
-                if (edges & 2) { dy += ddy; dh -= ddy; }
-                if (edges & 8) dh += ddy;
+                area.resizeLayer(layerId, edges, ddx, ddy);
             }
-            onResizeReleased: { resizing = false; commitBounds(); }
+            onResizeReleased: { resizing = false; area.resizingLayer = ""; commitBounds(); }
 
-            Behavior on x { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on y { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on width { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on height { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on x { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
+            Behavior on height { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
             Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
 
             // Floating panes get a soft shadow drawn behind the card only, so

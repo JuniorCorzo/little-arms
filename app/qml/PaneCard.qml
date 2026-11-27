@@ -72,11 +72,21 @@ Item {
     function takeFocus() { term.forceActiveFocus(); }
     // Every paste (shortcut, menu, middle click) comes here, so each returns
     // to the live view and steadies the cursor, as typing does.
+    // Asked before a paste that could run commands: line breaks into a
+    // program that hasn't asked for bracketed paste (each line would run),
+    // or text that ends a bracketed paste early. As Ghostty does.
+    property var confirmPaste: (text, go) => go()
     function paste(text, typed) {
         if (!text) return;
-        term.userInput();
-        if (typed) Workspace.pasteTyped(card.blockId, text);
-        else Workspace.paste(card.blockId, text);
+        const bracketed = term.bracketedPaste();
+        const risky = bracketed ? text.indexOf("\x1b[201~") >= 0 : /[\r\n]/.test(text);
+        const go = () => {
+            term.userInput();
+            if (typed) Workspace.pasteTyped(card.blockId, text);
+            else Workspace.paste(card.blockId, text);
+        };
+        if (risky) confirmPaste(text, go);
+        else go();
     }
     // Asked before a split from this pane's own buttons and menu; the pane
     // area answers whether the split leaves both halves usable.
@@ -297,9 +307,6 @@ Item {
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
         onActiveFocusChanged: if (activeFocus) card.requestFocus(card.blockId)
         onGridChanged: resizeTimer.restart()
-        // Cells in device pixels change with the display even when the grid
-        // doesn't (a move from a 2x screen to a 1x one).
-        Screen.onDevicePixelRatioChanged: resizeTimer.restart()
         onContextMenuRequested: (x, y) => {
             paneMenu.items = [
                 { title: "Copy", icon: "copy", shortcut: "Ctrl+Shift+C", enabled: term.hasSelection(),
@@ -342,9 +349,8 @@ Item {
             id: resizeTimer
             interval: 60
             onTriggered: {
-                const dpr = Screen.devicePixelRatio;
                 Workspace.resizeBlock(card.blockId, term.columns, term.rows,
-                                      Math.round(term.cellWidth * dpr), Math.round(term.cellHeight * dpr));
+                                      term.deviceCellWidth(), term.deviceCellHeight());
             }
         }
     }

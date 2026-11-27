@@ -49,6 +49,7 @@ Window {
     // The picker counts from the moment it starts opening (`visible`), not
     // once its animation ends (`opened`): it has the keyboard by then.
     readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.visible
+                                      || pasteConfirm.open
                                       || switchPending
     // The full-window overlays also take the pointer off the panes.
     readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open
@@ -216,11 +217,19 @@ Window {
         if (r.block_id && !args.block_id) args.block_id = r.block_id;
         let error = null;
         if (name === "session.select") {
+            // By id anywhere; by label on the host that asked first.
             const want = args.session_id || args.session || args.id || args.label || "";
-            const s = sessions.find(x => x.session_id === want || x.label === want);
+            const s = sessions.find(x => x.session_id === want)
+                   || sessions.find(x => x.label === want && x.host === hostKey)
+                   || sessions.find(x => x.label === want);
             if (s) Nav.switchSession(s.session_id);
             else error = { code: "not_found", message: "No session " + want };
+        } else if (Actions.list.some(a => a.name === name && a.page)) {
+            // One that opens a palette page (Connect to Host…) opens it.
+            commandPalette.show(Actions.list.find(a => a.name === name).page, args.session_id || "");
         } else if (Actions.list.some(a => a.name === name) || Schema.rowForAction(name)) {
+            // A new session is made on the host that asked, unless it names one.
+            if (name === "session.new" && !args.host) args.host = hostKey;
             run(name, args);
         } else {
             error = { code: "not_supported", message: "Little Arms has no action " + name };
@@ -546,6 +555,7 @@ Window {
 
     PaneArea {
         id: panes
+        confirmPaste: (text, go) => pasteConfirm.ask(text, go)
         readonly property real sideInset: root.sidebarShown ? sidebar.width : Style.gap
         x: root.sidebarShown && root.layoutMode === "left" ? sidebar.width : Style.gap
         y: root.barShown && !root.barAtBottom ? topBar.height : Style.gap
@@ -637,6 +647,8 @@ Window {
         font.family: Style.uiFont
         font.pixelSize: 15
     }
+
+    PasteConfirm { id: pasteConfirm; anchors.fill: parent; z: 11; onClosed: root.refocus() }
 
     LinkNotice {
         id: linkNotice

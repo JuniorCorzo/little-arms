@@ -88,6 +88,11 @@ public:
     // Whether the terminal has selected text. The selection belongs to the
     // terminal, so every view of a block shares it.
     Q_INVOKABLE bool hasSelection() const;
+    // Whether the program asked for bracketed paste (mode 2004).
+    Q_INVOKABLE bool bracketedPaste() const;
+    // A cell in device pixels on the window's own screen, as Rex wants it.
+    Q_INVOKABLE int deviceCellWidth() const;
+    Q_INVOKABLE int deviceCellHeight() const;
     Q_INVOKABLE void clearSelection();
     // Copy the selected text to the clipboard. False if nothing's selected.
     Q_INVOKABLE bool copySelection() const;

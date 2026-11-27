@@ -12,6 +12,7 @@ const QML: &[&str] = &[
     "qml/LeaderHint.qml",
     "qml/FadeText.qml",
     "qml/LinkNotice.qml",
+    "qml/PasteConfirm.qml",
     "qml/Icon.qml",
     "qml/IconButton.qml",
     "qml/ProgramIcon.qml",
