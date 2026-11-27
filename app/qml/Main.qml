@@ -383,6 +383,18 @@ Window {
             else settingsWindow.show(setting.page);
             return;
         }
+        // A directional move to a pane on screen happens here, as a click
+        // would: the keyboard (and Copy, and the selection) move with it at
+        // once, and Rex hears it before any key that follows. Otherwise
+        // (zoomed, wrapping, nothing that way) Rex decides.
+        if (name.startsWith("pane.focus.") && !(args && (args.block_id || args.window_id || args.wrap))) {
+            const to = panes.neighbourOf(root.keyboardBlockId || panes.focusedBlockId, name.slice(11));
+            const card = to ? panes.cardFor(to) : null;
+            if (card) {
+                card.takeFocus();
+                return;
+            }
+        }
         // A split from a shortcut is checked for room by the action itself,
         // against the pane it resolves once earlier moves land; the pane's
         // own buttons check their pane first.

@@ -74,6 +74,9 @@ pub mod qobject {
         #[cxx_name = "writeText"]
         fn write_text(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
         #[qinvokable]
+        #[cxx_name = "setPaneArea"]
+        fn set_pane_area(self: Pin<&mut Workspace>, width: f64, height: f64);
+        #[qinvokable]
         #[cxx_name = "writeToBlock"]
         fn write_to_block(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
         #[qinvokable]
@@ -259,6 +262,9 @@ impl qobject::Workspace {
     pub fn write_text(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
         self.command(Command::Write(block_id.to_string(), text.to_string()));
     }
+    pub fn set_pane_area(self: Pin<&mut Self>, width: f64, height: f64) {
+        *PANE_AREA.lock().unwrap() = (width, height);
+    }
     pub fn write_to_block(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
         self.command(Command::WriteBlock(block_id.to_string(), text.to_string()));
     }
@@ -315,6 +321,9 @@ struct Runtime {
 }
 
 static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
+/// The pane area's size in pixels, from QML, to estimate the grid of a pane
+/// that hasn't reported its own yet.
+static PANE_AREA: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
 
 /// Stop the Rex connections and wait (up to `timeout`) for every tokio
 /// thread to go quiet. Call it after the event loop ends and before the QML
@@ -638,6 +647,25 @@ impl State {
         self.views.get(&self.current).unwrap_or(&Value::Null)
     }
 
+
+    /// A tiled pane's grid from its share of the layout, the pane area's
+    /// size and the cell size the other panes report, less its padding
+    /// (about 3 columns) and header (about 4 rows at usual fonts).
+    fn estimated_size(&self, session: &str, block: &str) -> Option<(i32, i32)> {
+        let (_, layer) = layer_of(self.views.get(session)?, block)?;
+        if layer["kind"].as_str().is_some_and(|k| k != "tiled") {
+            return None;
+        }
+        let mut rects = Vec::new();
+        layout_rects(&layer["layout"], &mut rects);
+        let rect = rects.iter().find(|(id, _)| id == block)?.1;
+        let &(_, _, cw, ch) = self.sizes.values().find(|&&(_, _, cw, ch)| cw > 0 && ch > 0)?;
+        let (w, h) = *PANE_AREA.lock().unwrap();
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        Some(((rect[2] * w / cw as f64) as i32 - 3, (rect[3] * h / ch as f64) as i32 - 4))
+    }
 
     fn focused_block_in(&self, session: &str) -> Option<String> {
         let view = self.views.get(session)?;
@@ -1141,10 +1169,12 @@ impl State {
                     || (kind == "mouse"
                         && payload["action"] == "motion"
                         && payload["buttons"].as_object().is_none_or(|b| b.is_empty()));
+                // A pane already gone from every session (its session just
+                // closed) has nobody to tell.
+                let Some(s) = self.session_of(&block) else { return Ok(()) };
                 if !passive {
                     self.reclaim(&block).await;
                 }
-                let s = session_of(self, &block);
                 self.control.send(
                     "block.event",
                     json!({"session_id": s, "block_id": block, "event": {"type": kind, "payload": payload}}),
@@ -1443,15 +1473,22 @@ impl State {
         // splits can't shrink a pane past reading (12 columns, 4 rows). The
         // new pane brings its own padding and gap (about 3 columns), and
         // going down its own header too (about 4 rows at usual fonts).
-        if name.starts_with("pane.split")
-            && let Some(&(cols, rows, _, _)) = focused.as_deref().and_then(|b| self.sizes.get(b))
-        {
+        // A pane that hasn't reported its grid yet (one just split off) is
+        // estimated from its place in the layout.
+        let size = focused.as_deref().and_then(|b| match self.sizes.get(b) {
             // A zoomed pane shows the whole tab, but Rex unzooms it to split
             // its own space: size it by its share of the tab instead.
-            let (cols, rows) = match focused.as_deref().and_then(|b| zoomed_share(&self.views.get(&s).cloned().unwrap_or(Value::Null), b)) {
-                Some((w, h)) => ((cols as f64 * w) as i32, (rows as f64 * h) as i32),
-                None => (cols, rows),
-            };
+            Some(&(cols, rows, _, _)) => Some(
+                match zoomed_share(&self.views.get(&s).cloned().unwrap_or(Value::Null), b) {
+                    Some((w, h)) => ((cols as f64 * w) as i32, (rows as f64 * h) as i32),
+                    None => (cols, rows),
+                },
+            ),
+            None => self.estimated_size(&s, b),
+        });
+        if name.starts_with("pane.split")
+            && let Some((cols, rows)) = size
+        {
             let across = matches!(name.as_str(), "pane.split.right" | "pane.split.left" | "pane.split.auto");
             if (across && cols < 2 * 12 + 3) || (!across && rows < 2 * 4 + 4) {
                 return Err(rex_client::Error::Protocol(format!(

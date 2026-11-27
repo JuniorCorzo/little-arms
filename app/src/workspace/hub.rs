@@ -265,6 +265,10 @@ struct Hub {
     published_status: String,
     /// Set once the user picks a session, so a slow host can't steal the view.
     user_switched: bool,
+    /// The host of the last close sent, where Undo Close goes: closing a
+    /// host's last session shows another host, but the close is undone on
+    /// the server that made it.
+    last_close: Option<String>,
 }
 
 pub(super) async fn run(
@@ -288,6 +292,7 @@ pub(super) async fn run(
         dirty: Dirty::default(),
         published_status: String::new(),
         user_switched: false,
+        last_close: None,
     };
     hub.add_slot(LOCAL.into(), Value::Null, host, Vec::new());
     hub.publish_all();
@@ -1173,7 +1178,15 @@ impl Hub {
             _ => {
                 // An action that switches sessions within its host (such as
                 // session.new) comes back as a `switched` update.
-                let host = self.host_for(&args);
+                let mut host = self.host_for(&args);
+                if matches!(name, "pane.close" | "client.close" | "client.tab.close" | "session.close") {
+                    self.last_close = Some(host.clone());
+                } else if matches!(name, "client.undo_close" | "session.undo_close")
+                    && let Some(h) = self.last_close.clone().filter(|h| self.slot(h).is_some_and(Slot::listed))
+                {
+                    // What comes back is shown from there (a `switched` update).
+                    host = h;
+                }
                 self.send(&host, HostCmd::Command(Command::Action(name.to_string(), args)));
             }
         }

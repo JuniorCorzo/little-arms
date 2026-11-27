@@ -471,6 +471,27 @@ fn normalize_hex(v: &str) -> Option<String> {
     }
 }
 
+/// `color` as small text on every one of `on` at 4.5:1: toward the text
+/// color, and past it toward black or white when even the text color
+/// misses (a low-contrast theme).
+fn state_text(fg: &str, color: &str, on: &[&str]) -> String {
+    let reads = |c: &str| on.iter().all(|o| contrast(c, o) >= 4.5);
+    let c = readable_mix_on(fg, color, 1.0, on, 4.5);
+    if reads(&c) {
+        return c;
+    }
+    let light = on.iter().map(|o| luminance(o)).sum::<f64>() / on.len().max(1) as f64 > 0.5;
+    let end = if light { "#000000" } else { "#ffffff" };
+    let mut t = 0.0;
+    loop {
+        let m = mix(&c, end, t);
+        if t >= 1.0 || reads(&m) {
+            return m;
+        }
+        t = (t + 0.05).min(1.0);
+    }
+}
+
 /// Where Activity's state text sits: the popover (container), cards, the
 /// sidebar (chrome), and each of those under a row's hover tint (the text
 /// color at 6%).
@@ -517,7 +538,7 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
         ("onAccent", on_color(&accent, &chrome, &fg)),
         // The accent and red as small text (Activity's states): toward the
         // text color until they read at 4.5:1 on every surface they sit on.
-        ("accentText", readable_mix_on(&fg, &accent, 1.0, &state_on, 4.5)),
+        ("accentText", state_text(&fg, &accent, &state_on)),
     ];
     for (k, v) in surfaces {
         obj.insert(k.into(), v.into());
@@ -542,7 +563,7 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
     let red = obj["palette"].as_array().and_then(|p| p.get(1)).and_then(Value::as_str).unwrap_or("#ef6b73").to_string();
     obj.insert(
         "dangerText".into(),
-        readable_mix_on(&fg, &red, 1.0, &state_on, 4.5).into(),
+        state_text(&fg, &red, &state_on).into(),
     );
 }
 
@@ -667,6 +688,17 @@ mod tests {
             for on in state_text_surfaces("#0e1116", "#0a0d12", "#e7edf3") {
                 let on = on.as_str();
                 assert!(contrast(c, on) >= 4.5, "{k} {c} on {on}");
+            }
+        }
+    }
+
+    #[test]
+    fn state_text_reads_on_low_contrast_light_theme() {
+        let t = surfaces("#f0f0f0", "#f0f0f0", "#666666", "#3262c0", &["#1b1e23", "#ef6b73"]);
+        for k in ["accentText", "dangerText"] {
+            let c = t[k].as_str().unwrap();
+            for on in state_text_surfaces("#f0f0f0", "#f0f0f0", "#666666") {
+                assert!(contrast(c, &on) >= 4.5, "{k} {c} on {on}");
             }
         }
     }
