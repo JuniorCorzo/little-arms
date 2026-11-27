@@ -896,12 +896,13 @@ impl Hub {
         }
     }
 
-    /// The listed host whose sessions hold a block.
+    /// The listed host whose sessions hold a block. Block ids are unique
+    /// per server, but one server's state restored on another can repeat
+    /// them, so the shown host wins: its panes are the ones on screen.
     fn host_of_block(&self, block: &str) -> Option<String> {
-        self.slots
-            .iter()
-            .find(|s| s.listed() && s.cache.as_ref().is_some_and(|c| c.blocks.contains_key(block)))
-            .map(|s| s.key.clone())
+        let holds = |s: &&Slot| s.listed() && s.cache.as_ref().is_some_and(|c| c.blocks.contains_key(block));
+        let active = self.slots.iter().find(|s| s.key == self.active).filter(holds);
+        active.or_else(|| self.slots.iter().find(holds)).map(|s| s.key.clone())
     }
 
     /// The host that holds a session.
