@@ -430,6 +430,13 @@ Item {
     Row {
         id: taskbar
         readonly property string corner: Prefs.floatingTaskbarCorner || "bottom-right"
+        // Each capsule's share of the pane area's width, so the row never
+        // runs past it (into the sidebar or off the window): capsules shrink
+        // to their icon before that.
+        readonly property real fitWidth: {
+            const n = Math.max(1, area.minimized.length);
+            return (area.width - 20 - spacing * (n - 1)) / n;
+        }
         z: 800
         spacing: 6
         layoutDirection: corner.indexOf("right") >= 0 ? Qt.RightToLeft : Qt.LeftToRight
@@ -445,8 +452,10 @@ Item {
                 id: chip
                 required property var modelData
                 readonly property var info: area.blocks[modelData.blockId] || ({})
+                // The widest this one may be: 220, or its share of the row.
+                readonly property real maxW: Math.max(36, Math.min(220, taskbar.fitWidth))
                 height: 32
-                width: Math.min(220, chipRow.implicitWidth + 22)
+                width: Math.min(maxW, chipRow.implicitWidth + 22)
                 radius: Style.capsule(32)
                 color: chipMouse.containsMouse ? Style.t.containerActive : Style.t.container
                 border.width: 1
@@ -468,7 +477,9 @@ Item {
                         program: chip.info.program || ""; title: chip.info.title || "" }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, 170)
+                        // What's left after the icon and padding (8 + 19 + 7 + 14).
+                        width: Math.max(0, Math.min(implicitWidth, 170, chip.maxW - 48))
+                        visible: width > 12
                         elide: Text.ElideRight
                         text: Actions.displayTitle(chip.info) || "shell"
                         textFormat: Text.PlainText

@@ -478,6 +478,15 @@ fn layer_of(view: &Value, block: &str) -> Option<(Value, Value)> {
     None
 }
 
+/// The floating pane to dock when the tiled layout is about to empty: the
+/// topmost one showing, else the most recently minimized.
+fn floating_to_dock(window: &Value) -> Option<String> {
+    let layers: Vec<&Value> =
+        window["layers"].as_array().into_iter().flatten().filter(|l| l["kind"] != "tiled").collect();
+    let pick = layers.iter().rev().find(|l| l["state"] != "minimized").or_else(|| layers.last())?;
+    pick["blocks"].as_array()?.first()?["block_id"].as_str().map(str::to_string)
+}
+
 /// A block in the window's tiled layout to dock a floating pane beside.
 fn tiled_anchor(window: &Value) -> Option<String> {
     let tiled = window["layers"].as_array()?.iter().find(|l| l["kind"] == "tiled")?;
@@ -1347,6 +1356,19 @@ impl State {
             "pane.split.up" => send("session.new_split", split("vertical", "before")),
             "pane.close" | "client.close" => {
                 if let Some(block) = focused {
+                    // Closing the tab's last tiled pane would leave its
+                    // floating panes with nothing to dock beside, for good:
+                    // Rex docks only next to a tiled block. Dock the topmost
+                    // floating pane into its place first.
+                    let view = self.views.get(&s).cloned().unwrap_or(Value::Null);
+                    if let Some((window, layer)) = layer_of(&view, &block)
+                        && layer["kind"] == "tiled"
+                        && layer["blocks"].as_array().map_or(0, Vec::len) == 1
+                        && let Some(dock) = floating_to_dock(&window)
+                    {
+                        send("session.move_block", json!({"session_id": s, "block_id": dock, "anchor_block_id": block,
+                               "direction": "horizontal", "side": "after"}));
+                    }
                     send("block.close", json!({"session_id": s, "block_id": block, "undoable": true}));
                 }
             }
