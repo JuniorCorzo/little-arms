@@ -53,13 +53,13 @@ const char *physicalKeyName(quint32 evdev)
         {73, "numpad_9"},    {74, "numpad_subtract"}, {75, "numpad_4"}, {76, "numpad_5"},
         {77, "numpad_6"},    {78, "numpad_add"},  {79, "numpad_1"},     {80, "numpad_2"},
         {81, "numpad_3"},    {82, "numpad_0"},    {83, "numpad_decimal"}, {86, "intl_backslash"},
-        {87, "f11"},         {88, "f12"},         {96, "numpad_enter"}, {97, "control_right"},
-        {98, "numpad_divide"}, {99, "print_screen"}, {100, "alt_right"}, {102, "home"},
+        {87, "f11"},         {88, "f12"},         {89, "intl_ro"},      {96, "numpad_enter"},
+        {97, "control_right"}, {98, "numpad_divide"}, {99, "print_screen"}, {100, "alt_right"}, {102, "home"},
         {103, "arrow_up"},   {104, "page_up"},    {105, "arrow_left"},  {106, "arrow_right"},
         {107, "end"},        {108, "arrow_down"}, {109, "page_down"},   {110, "insert"},
         {111, "delete"},     {113, "audio_volume_mute"}, {114, "audio_volume_down"},
         {115, "audio_volume_up"}, {117, "numpad_equal"}, {119, "pause"}, {125, "meta_left"},
-        {126, "meta_right"}, {127, "context_menu"},
+        {124, "intl_yen"},   {126, "meta_right"}, {127, "context_menu"},
     };
     return table.value(evdev, "unidentified");
 }
@@ -77,7 +77,26 @@ uint32_t usUnshifted(quint32 evdev)
     if (evdev >= 30 && evdev <= 41) return uint32_t(arow[evdev - 30]);
     if (evdev >= 43 && evdev <= 53) return uint32_t(zrow[evdev - 43]);
     if (evdev == 57) return ' ';
+    // The ISO key beside left Shift, which types < on a pc105 US keymap.
+    if (evdev == 86) return '<';
     return 0;
+}
+
+// Whether a key types a character on some layout: the US table's keys,
+// plus the international keys it has no character for (JIS Ro and Yen).
+bool typesCharacter(quint32 evdev)
+{
+    return usUnshifted(evdev) != 0 || evdev == 89 || evdev == 124;
+}
+
+// Whether a key with a known name never types a character on a real
+// keyboard: Escape, Tab, Enter, the modifiers, F-keys, arrows and the like.
+// Text from one means a virtual keymap (wtype hands out keycodes from 1).
+bool neverTypesCharacter(quint32 evdev)
+{
+    const char *name = physicalKeyName(evdev);
+    return !typesCharacter(evdev) && std::strcmp(name, "unidentified") != 0
+        && std::strncmp(name, "numpad_", 7) != 0;
 }
 
 // The Rex key name for a key whose meaning comes from Qt's logical key,
@@ -1196,15 +1215,34 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     if (!text.isEmpty() && (text.at(0).unicode() < 0x20 || text.at(0).unicode() == 0x7f))
         text.clear();
     const Qt::KeyboardModifiers mods = event->modifiers() & ~Qt::KeypadModifier;
+    const QString rawText = event->text();
+    const bool typesChar = !rawText.isEmpty() && rawText.at(0).unicode() >= 0x20 && rawText.at(0).unicode() != 0x7f;
+    // Keypad keys go by what the keypad typed, which Num Lock decides: End
+    // is numpad_end and 1 is numpad_1, never the main row's key.
+    const char *keypad = (event->modifiers() & Qt::KeypadModifier) ? keypadKeyName(event->key()) : nullptr;
+
+    // AltGr (ISO_Level3_Shift) took the text from the key's third level: @
+    // from Q on German. XCB reports it as GroupSwitchModifier. Qt on Wayland
+    // drops it from the modifiers, but the native ones are the compositor's
+    // XKB mask, where LevelThree is Mod5, as it is in X's state.
+    constexpr quint32 mod5Mask = 0x80;
+    const bool altGr = (event->modifiers() & Qt::GroupSwitchModifier) || (event->nativeModifiers() & mod5Mask);
+    // What each key types with no modifiers, the layout's level-zero
+    // character, for AltGr chords to report instead of their symbol.
+    if (typesChar && evdev && !mods && !altGr && !keypad)
+        m_levelZero.insert(evdev, QChar::toLower(char32_t(rawText.toUcs4().value(0))));
 
     // The layout's character for the key with no modifiers, as Ghostty
     // reads it from the keymap: on QWERTZ, Shift+Z and Alt+Z are z, though
     // the physical key is US Y. Alt leaves the character alone, and Shift
     // on a letter only changes its case (Caps Lock can flip it either way).
     // Shift on anything else (? from ß) hides the unshifted character, so
-    // that falls back to the US one.
+    // that falls back to the US one. So does AltGr, unless the key has
+    // typed on its own already.
     uint32_t unshifted = usUnshifted(evdev);
-    if (!text.isEmpty()) {
+    if (altGr) {
+        unshifted = m_levelZero.value(evdev, unshifted);
+    } else if (!text.isEmpty()) {
         const char32_t first = char32_t(text.toUcs4().value(0));
         const bool cased = QChar::isLetter(first) && QChar::toLower(first) != QChar::toUpper(first);
         if (!(mods & Qt::ShiftModifier) || cased)
@@ -1219,19 +1257,17 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     // The layout's ASCII character for a Ctrl chord, which Rex makes the
     // control byte from.
     char32_t ctrlChar = 0;
-    const bool physicalPrintable = usUnshifted(evdev) != 0;
-    const QString rawText = event->text();
-    const bool typesChar = !rawText.isEmpty() && rawText.at(0).unicode() >= 0x20 && rawText.at(0).unicode() != 0x7f;
-    // Keypad keys go by what the keypad typed, which Num Lock decides: End
-    // is numpad_end and 1 is numpad_1, never the main row's key.
-    const char *keypad = (event->modifiers() & Qt::KeypadModifier) ? keypadKeyName(event->key()) : nullptr;
-    // Once a printable character arrives on a non-printable scancode, the
-    // keymap is virtual (wtype, remote input) and scancodes mean nothing.
+    const bool physicalPrintable = typesCharacter(evdev);
+    // Once a printable character arrives with no scancode, or on a key that
+    // never types one, the keymap is virtual (wtype, remote input) and
+    // scancodes mean nothing for the chords that follow. A key missing from
+    // the tables above is no such sign: it may be one they don't know.
     static bool scancodesUntrusted = false;
+    if (typesChar && !keypad && (evdev == 0 || neverTypesCharacter(evdev)))
+        scancodesUntrusted = true;
     if (keypad) {
         name = keypad;
     } else if (typesChar && !physicalPrintable) {
-        scancodesUntrusted = true;
         name = keyForChar(rawText.toUcs4().value(0));
     } else if (!typesChar) {
         if (const char *logical = logicalKeyName(event->key()); logical && (physicalPrintable || std::strcmp(name, "unidentified") == 0))
@@ -1239,11 +1275,12 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         else if (event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z) {
             // Ctrl+letter types no text; check the scancode against the letter.
             const char32_t letter = char32_t('a' + (event->key() - Qt::Key_A));
-            if (scancodesUntrusted || std::strcmp(name, "unidentified") == 0)
+            if (scancodesUntrusted || !physicalPrintable)
                 name = keyForChar(letter);
             // The layout's letter, not the physical key's: on QWERTZ the key
             // in US Y's place is Z, and Ctrl+Z there must send ^Z.
-            unshifted = letter;
+            if (!altGr)
+                unshifted = letter;
             ctrlChar = (mods & Qt::ShiftModifier) ? letter - 'a' + 'A' : letter;
         }
     }
@@ -1255,12 +1292,12 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     if (!keypad && !ctrlChar && (mods & Qt::ControlModifier) && qtKey > 0x20 && qtKey < 0x7f
         && !(qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z)) {
         ctrlChar = char32_t(qtKey);
-        if (scancodesUntrusted || std::strcmp(name, "unidentified") == 0)
+        if (scancodesUntrusted || !physicalPrintable)
             name = keyForChar(ctrlChar);
-        if (!(mods & (Qt::ShiftModifier | Qt::AltModifier)))
+        if (!(mods & (Qt::ShiftModifier | Qt::AltModifier)) && !altGr)
             unshifted = ctrlChar;
     }
-    if (typesChar && unshifted == 0)
+    if (typesChar && unshifted == 0 && !altGr)
         unshifted = QChar::toLower(char32_t(rawText.toUcs4().value(0)));
 
     // With Ctrl, the text is the layout's character, as Ghostty passes it:

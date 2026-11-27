@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QFont>
+#include <QHash>
 #include <QQuickItem>
 #include <QString>
 #include <QTimer>
@@ -220,6 +221,8 @@ private:
 
     bool m_hovering = false;
     bool m_ctrlHeld = false;
+    // Each scancode's character with no modifiers, as the layout typed it.
+    QHash<quint32, char32_t> m_levelZero;
     QPointF m_hoverPos;
     QString m_linkUrl;
     std::vector<LinkSpan> m_linkSpans;
