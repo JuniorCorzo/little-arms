@@ -78,7 +78,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             name: notice.failed ? "circle-alert" : "link"
             size: 14
-            color: notice.failed ? Style.t.palette[1] : Style.t.textSecondary
+            color: notice.failed ? Style.t.dangerText : Style.t.textSecondary
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
@@ -88,7 +88,7 @@ Rectangle {
             text: notice.compact ? notice.shortMessage : notice.message
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            color: notice.compact && notice.failed ? Style.t.palette[1] : Style.t.text
+            color: notice.compact && notice.failed ? Style.t.dangerText : Style.t.text
             font.family: Style.uiFont
             font.pixelSize: 12
             renderType: Text.NativeRendering

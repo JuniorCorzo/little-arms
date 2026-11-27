@@ -281,4 +281,7 @@ private:
     QPointF m_hoverPos;
     QString m_linkUrl;
     std::vector<LinkSpan> m_linkSpans;
+    // The key the leader consumed, whose auto-repeats no terminal types
+    // until it's released (0 for none).
+    static int s_swallowedKey;
 };

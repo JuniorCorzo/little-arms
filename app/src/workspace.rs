@@ -1683,7 +1683,10 @@ impl State {
                 }
             }
             "client.tab.rename" => {
-                if let (Some(w), Some(label)) = (active_window, args["label"].as_str()) {
+                let Some(label) = args["label"].as_str() else {
+                    return Err(rex_client::Error::Protocol("client.tab.rename needs a label".into()));
+                };
+                if let Some(w) = active_window {
                     send("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}));
                 }
             }

@@ -373,6 +373,19 @@ Item {
                             readonly property string title: Actions.tabTitle(modelData, sidebar.blocks)
                             readonly property bool selected: group.sid === sidebar.currentSessionId
                                                              && modelData.window_id === group.modelData.active_window_id
+                            // The tab on screen is kept in view, as the tab strip does.
+                            function reveal() {
+                                if (!selected || !visible) return;
+                                const p = row.mapToItem(list.contentItem, 0, 0);
+                                if (p.y < list.contentY) list.contentY = Math.max(0, p.y - 6);
+                                else if (p.y + height > list.contentY + list.height)
+                                    list.contentY = Math.min(Math.max(0, list.contentHeight - list.height), p.y + height - list.height + 6);
+                            }
+                            // Once the list has laid the row out (a new session's
+                            // group is placed after it's made).
+                            Timer { id: revealTimer; interval: 40; onTriggered: row.reveal() }
+                            onSelectedChanged: if (selected) revealTimer.restart()
+                            Component.onCompleted: if (selected) revealTimer.restart()
                             visible: !sidebar.filter || title.toLowerCase().indexOf(sidebar.filter.toLowerCase()) >= 0
                             x: 9
                             width: group.width - 20

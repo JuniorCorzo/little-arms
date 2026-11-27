@@ -1405,11 +1405,25 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         m_ctrlHeld = true;
         updateHoverLink();
     }
+    // The key the leader took keeps repeating while held; its repeats are
+    // swallowed until it's released, in whatever pane has the keyboard by
+    // then (the action may have moved it).
+    if (event->isAutoRepeat() && s_swallowedKey != 0 && event->key() == s_swallowedKey) {
+        event->accept();
+        return;
+    }
     if (m_interceptKeys) {
         // A held key's repeats aren't a second press: holding the leader's
         // Ctrl+Space mustn't count as pressing it twice.
-        if (!event->isAutoRepeat())
+        if (!event->isAutoRepeat()) {
+            switch (event->key()) {
+            case Qt::Key_Shift: case Qt::Key_Control: case Qt::Key_Alt: case Qt::Key_AltGr: case Qt::Key_Meta:
+                break;
+            default:
+                s_swallowedKey = event->key();
+            }
             emit interceptedKey(event->text(), event->key(), int(event->modifiers()));
+        }
         event->accept();
         return;
     }
@@ -1600,8 +1614,12 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     event->accept();
 }
 
+int TerminalItem::s_swallowedKey = 0;
+
 void TerminalItem::keyReleaseEvent(QKeyEvent *event)
 {
+    if (!event->isAutoRepeat() && event->key() == s_swallowedKey)
+        s_swallowedKey = 0;
     if (event->key() == Qt::Key_Control && m_ctrlHeld) {
         m_ctrlHeld = false;
         updateHoverLink();

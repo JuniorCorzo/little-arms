@@ -121,6 +121,14 @@ Item {
     // one of its outer edges is dragged and until its new bounds arrive:
     // every pane in it scales with the layer, divider included.
     property var layerResize: ({})
+    property var layerResizeRaw: ({})
+    function endLayerResize(layerId) {
+        resizingLayer = "";
+        if (!layerResizeRaw[layerId]) return;
+        const next = Object.assign({}, layerResizeRaw);
+        delete next[layerId];
+        layerResizeRaw = next;
+    }
     // Asked before a risky paste, and told of one too big to send; Main
     // shows them.
     property var confirmPaste: (text, go, blockId, reason) => go()
@@ -139,11 +147,17 @@ Item {
             shareH = Math.min(shareH, c.rh / Math.max(1e-6, c.lh));
         }
         const minW = Math.min(width + gap, 160 / shareW), minH = Math.min(height + gap, 100 / shareH);
-        const r = Object.assign({ dx: 0, dy: 0, dw: 0, dh: 0 }, layerResize[layerId] || {});
-        if (edges & 1) { r.dx += ddx; r.dw -= ddx; }
-        if (edges & 4) r.dw += ddx;
-        if (edges & 2) { r.dy += ddy; r.dh -= ddy; }
-        if (edges & 8) r.dh += ddy;
+        // From the whole drag so far, unclamped, so pointer travel past a
+        // limit isn't lost when the pointer comes back.
+        const raw = Object.assign({ dx: 0, dy: 0, dw: 0, dh: 0 }, layerResizeRaw[layerId] || {});
+        if (edges & 1) { raw.dx += ddx; raw.dw -= ddx; }
+        if (edges & 4) raw.dw += ddx;
+        if (edges & 2) { raw.dy += ddy; raw.dh -= ddy; }
+        if (edges & 8) raw.dh += ddy;
+        const rawNext = Object.assign({}, layerResizeRaw);
+        rawNext[layerId] = raw;
+        layerResizeRaw = rawNext;
+        const r = Object.assign({}, raw);
         // The dragged edge stops at the pane area's edge; the opposite edge
         // stays where it is.
         const baseX = px(c0.lx, width), baseY = px(c0.ly, height);
@@ -849,12 +863,12 @@ Item {
             onHeaderDragged: p => area.moveDrag(pane, p)
             onHeaderReleased: p => area.endDrag(pane, p)
             onHeaderCanceled: area.cancelDrag(pane)
-            onResizeCanceled: { resizing = false; area.resizingLayer = ""; area.clearLayerResize(layerId); settle(); }
+            onResizeCanceled: { resizing = false; area.endLayerResize(layerId); area.clearLayerResize(layerId); settle(); }
             onResizeDragged: (edges, ddx, ddy) => {
                 resizing = true;
                 area.resizeLayer(layerId, edges, ddx, ddy);
             }
-            onResizeReleased: { resizing = false; area.resizingLayer = ""; commitBounds(); }
+            onResizeReleased: { resizing = false; area.endLayerResize(layerId); commitBounds(); }
 
             Behavior on x { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
             Behavior on y { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }

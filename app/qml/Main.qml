@@ -510,6 +510,9 @@ Window {
                                                                  unshifted_codepoint: 32, composing: false, action: "press" }));
             return;
         }
+        // Ctrl, Alt or Super with the second key makes another chord, not
+        // the binding for its letter (Shift is part of some bindings).
+        if (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return;
         const action = Actions.leaderAction(text);
         if (!action) return;
         if (action.page) commandPalette.show(action.page, "");
