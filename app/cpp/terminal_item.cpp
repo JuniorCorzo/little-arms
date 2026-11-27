@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstring>
 #include <optional>
+#include <string_view>
 
 using namespace Qt::StringLiterals;
 
@@ -137,6 +138,20 @@ const char *logicalKeyName(int key)
         return f[key - Qt::Key_F1];
     }
     return nullptr;
+}
+
+// Whether two key names are the same key but for its side: control_left
+// and control_right are, escape and caps_lock aren't.
+bool sameKeyKind(const char *a, const char *b)
+{
+    const auto base = [](std::string_view n) {
+        for (const std::string_view side : {"_left", "_right"}) {
+            if (n.size() > side.size() && n.substr(n.size() - side.size()) == side)
+                return n.substr(0, n.size() - side.size());
+        }
+        return n;
+    };
+    return base(a) == base(b);
 }
 
 // The Rex key name for a keypad key (Qt::KeypadModifier set), from what it
@@ -1307,7 +1322,12 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     } else if (typesChar && (!physicalPrintable || !scancodeTrusted)) {
         name = keyForChar(typed);
     } else if (!typesChar) {
-        if (const char *logical = logicalKeyName(event->key()); logical && (physicalPrintable || std::strcmp(name, "unidentified") == 0))
+        // A key that types nothing goes by what the layout made it, when
+        // that's another key: Caps Lock remapped to Escape (caps:escape) is
+        // escape, or the program gets nothing. One that's still the same
+        // key keeps its side, so right Ctrl stays control_right.
+        if (const char *logical = logicalKeyName(event->key());
+            logical && (!scancodeTrusted || !sameKeyKind(name, logical)))
             name = logical;
         else if (event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z) {
             // Ctrl+letter types no text; check the scancode against the letter.
