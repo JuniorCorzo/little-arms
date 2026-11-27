@@ -33,6 +33,14 @@ Window {
     readonly property bool barAtBottom: layoutMode === "below"
 
     readonly property real fontSize: Math.max(7, Style.t.monoSize + Prefs.fontDelta)
+    // The font size's range, as a change from the theme's size: Settings'
+    // range, but never below the 7 px the terminal draws at least.
+    readonly property int minFontDelta: Math.max(-8, 7 - Style.t.monoSize)
+    readonly property int maxFontDelta: 24
+    function setFontDelta(d) {
+        const n = Math.round(Number(d));
+        if (isFinite(n)) Prefs.fontDelta = Math.max(minFontDelta, Math.min(maxFontDelta, n));
+    }
     // While an overlay owns the keyboard, panes don't take focus from the
     // pointer and the workspace shortcuts stay quiet.
     readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.opened
@@ -252,8 +260,8 @@ Window {
             Prefs.sidebarVisible = true;
             return;
         case "client.settings": settingsWindow.toggle(args && args.page ? args.page : ""); return;
-        case "client.font.increase": Prefs.fontDelta += 1; return;
-        case "client.font.decrease": Prefs.fontDelta -= 1; return;
+        case "client.font.increase": setFontDelta(Math.max(minFontDelta, Prefs.fontDelta) + 1); return;
+        case "client.font.decrease": setFontDelta(Prefs.fontDelta - 1); return;
         case "client.font.reset": Prefs.fontDelta = 0; return;
         case "client.theme.reload": Theme.reload(); return;
         case "client.sidebar.activity.toggle":
@@ -277,7 +285,8 @@ Window {
         // rest open Settings at their page.
         const setting = name.startsWith("client.setting.") ? Schema.rowForAction(name) : null;
         if (setting) {
-            if (args && args.value !== undefined) Prefs[setting.key] = args.value;
+            if (args && args.value !== undefined && setting.key === "fontDelta") setFontDelta(args.value);
+            else if (args && args.value !== undefined) Prefs[setting.key] = args.value;
             else if (setting.control === "switch") Prefs[setting.key] = !Prefs[setting.key];
             else settingsWindow.show(setting.page);
             return;

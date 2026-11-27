@@ -101,12 +101,17 @@ Item {
             }
             push({ kind: "action", name: "client.host.add", title: "Add Remote Host…", html: "Add Remote Host…" });
         } else if (page === "sessions") {
+            // With remote hosts, say where each session lives, and let the
+            // host's name find it too.
+            const named = Remote.remoteHosts.length > 0;
             for (const s of sessions) {
                 const label = s.label || "untitled";
-                const m = Actions.match(q, label);
+                const host = named ? Remote.hostName(Remote.host(s.host)) : "";
+                const m = Actions.match(q, label) || (host && Actions.match(q, label + " " + host));
                 if (!m) continue;
-                push({ kind: "session", sessionId: s.session_id, title: label, html: Actions.highlight(label, m.indices, tint),
-                       check: s.session_id === currentSessionId });
+                const inLabel = m.indices.filter(i => i < label.length);
+                push({ kind: "session", sessionId: s.session_id, title: label, html: Actions.highlight(label, inLabel, tint),
+                       detail: host, check: s.session_id === currentSessionId });
             }
             if (q && results.count === 0)
                 push({ kind: "create", title: q, html: "Create “" + Actions.escapeHtml(q) + "”" });
@@ -296,7 +301,9 @@ Item {
                 id: list
                 visible: !cmd.inputPage
                 width: parent.width
-                height: visible ? Math.min(contentHeight, 430) : 0
+                // Whatever the window leaves below the card's top, past the
+                // search field (42) and the footer (30).
+                height: visible ? Math.max(0, Math.min(contentHeight, 430, cmd.height - card.y - 12 - 42 - 30)) : 0
                 clip: true
                 model: results
                 bottomMargin: 4

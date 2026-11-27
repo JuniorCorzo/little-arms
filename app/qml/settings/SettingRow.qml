@@ -149,26 +149,29 @@ Item {
     }
     Component {
         id: stepperControl
-        // The font size: the base size from the theme plus Prefs.fontDelta.
+        // The font size: the base size from the theme plus Prefs.fontDelta,
+        // never below the 7 px the terminal draws at least.
         Row {
             spacing: 6
+            readonly property int lo: Math.max(row.spec.min, 7 - Style.t.monoSize)
             SettingButton {
                 text: "Reset"
                 visible: row.value !== 0
                 onClicked: row.set(0)
             }
-            SettingButton { text: "−"; implicitWidth: 30; enabled: row.value > row.spec.min; onClicked: row.set(row.value - 1) }
+            SettingButton { text: "−"; implicitWidth: 30; enabled: row.value > parent.lo; onClicked: row.set(Math.max(parent.lo, row.value - 1)) }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 46
                 horizontalAlignment: Text.AlignHCenter
-                text: (Style.t.monoSize + row.value) + " px"
+                text: Math.max(7, Style.t.monoSize + row.value) + " px"
                 color: Style.t.text
                 font.family: Style.uiFont
                 font.pixelSize: 12
                 renderType: Text.NativeRendering
             }
-            SettingButton { text: "+"; implicitWidth: 30; enabled: row.value < row.spec.max; onClicked: row.set(row.value + 1) }
+            SettingButton { text: "+"; implicitWidth: 30; enabled: row.value < row.spec.max
+                            onClicked: row.set(Math.min(row.spec.max, Math.max(parent.lo, row.value) + 1)) }
         }
     }
     Component {
