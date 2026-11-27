@@ -466,6 +466,24 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
+/// For a zoomed block, the fraction of its tab it fills when unzoomed
+/// (width, height), from its layout rect. None when it isn't zoomed.
+fn zoomed_share(view: &Value, block: &str) -> Option<(f64, f64)> {
+    let (window, layer) = layer_of(view, block)?;
+    let zoomed = window["zoomed_block_id"].as_str().or(window["tiled_zoomed_block_id"].as_str());
+    if zoomed != Some(block) {
+        return None;
+    }
+    fn find(node: &Value, block: &str) -> Option<(f64, f64)> {
+        if node["block_id"] == block {
+            return Some((node["rect"][2].as_f64()?, node["rect"][3].as_f64()?));
+        }
+        let split = &node["split"];
+        find(&split["before"], block).or_else(|| find(&split["after"], block))
+    }
+    find(&layer["layout"], block)
+}
+
 /// The window and layer that hold a block.
 fn layer_of(view: &Value, block: &str) -> Option<(Value, Value)> {
     for window in view["windows"].as_array()? {
@@ -1357,6 +1375,12 @@ impl State {
         if name.starts_with("pane.split")
             && let Some(&(cols, rows, _, _)) = focused.as_deref().and_then(|b| self.sizes.get(b))
         {
+            // A zoomed pane shows the whole tab, but Rex unzooms it to split
+            // its own space: size it by its share of the tab instead.
+            let (cols, rows) = match focused.as_deref().and_then(|b| zoomed_share(&self.views.get(&s).cloned().unwrap_or(Value::Null), b)) {
+                Some((w, h)) => ((cols as f64 * w) as i32, (rows as f64 * h) as i32),
+                None => (cols, rows),
+            };
             let across = matches!(name.as_str(), "pane.split.right" | "pane.split.left" | "pane.split.auto");
             if (across && cols < 2 * 12 + 3) || (!across && rows < 2 * 4 + 4) {
                 return Err(rex_client::Error::Protocol(format!(

@@ -189,6 +189,27 @@ Item {
         if (text) Workspace.paste(blockId, text);
     }
 
+    // The block sharing a split directly with this one along an axis
+    // (horizontal for left/right), when that other half is a single pane.
+    function siblingOf(blockId, horizontal) {
+        const win = activeWindow;
+        if (!win) return "";
+        const search = node => {
+            if (!node || !node.split) return "";
+            const sp = node.split;
+            if ((sp.direction === "horizontal") === horizontal) {
+                if (sp.before && sp.before.block_id === blockId && sp.after && sp.after.block_id) return sp.after.block_id;
+                if (sp.after && sp.after.block_id === blockId && sp.before && sp.before.block_id) return sp.before.block_id;
+            }
+            return search(sp.before) || search(sp.after);
+        };
+        for (const l of win.layers || []) {
+            const found = search(l.layout);
+            if (found) return found;
+        }
+        return "";
+    }
+
     function cardFor(blockId) {
         for (let i = 0; i < repeater.count; ++i) {
             const c = repeater.itemAt(i);
@@ -259,26 +280,25 @@ Item {
         // split does: about 12 columns or 4 rows (plus a header) per half.
         const cellW = area.fontSize * 0.62, cellH = area.fontSize * 1.35;
         const across = zone === "left" || zone === "right";
-        // A pane moved next to its own neighbour gives its room back first:
-        // the two share the space they had between them.
-        let extent = across ? c.width : c.height;
-        const src = cardFor(source === undefined ? dragBlockId : source);
-        if (src && !src.floatingPane && !c.floatingPane) {
-            const near = (a, b) => Math.abs(a - b) < 2;
-            const side = across
-                ? near(src.y, c.y) && near(src.height, c.height)
-                  && (near(src.x + src.width + area.gap, c.x) || near(c.x + c.width + area.gap, src.x))
-                : near(src.x, c.x) && near(src.width, c.width)
-                  && (near(src.y + src.height + area.gap, c.y) || near(c.y + c.height + area.gap, src.y));
-            if (side) extent += (across ? src.width : src.height) + area.gap;
-        }
-        const half = extent / 2;
+        // A pane moved to the far side of its own sibling (the two halves of
+        // one split, along the drop's axis) gives its room back first: the
+        // pair trades places in the space they share. Any other source
+        // leaves the target the size it is.
+        const srcId = source === undefined ? dragBlockId : source;
+        const src = cardFor(srcId);
+        let box = Qt.rect(c.x, c.y, c.width, c.height);
+        if (src && siblingOf(c.blockId, across) === srcId)
+            box = Qt.rect(Math.min(c.x, src.x), Math.min(c.y, src.y),
+                          across ? c.width + src.width + area.gap : c.width,
+                          across ? c.height : c.height + src.height + area.gap);
+        const half = (across ? box.width : box.height) / 2;
         if (half < (across ? 12 * cellW + 18 + area.gap : 4 * cellH + 36 + 18 + area.gap))
             return null;
-        const r = zone === "left" ? Qt.rect(c.x, c.y, c.width / 2, c.height)
-                : zone === "right" ? Qt.rect(c.x + c.width / 2, c.y, c.width / 2, c.height)
-                : zone === "up" ? Qt.rect(c.x, c.y, c.width, c.height / 2)
-                : Qt.rect(c.x, c.y + c.height / 2, c.width, c.height / 2);
+        // The preview shows where the pane will land: half of that space.
+        const r = zone === "left" ? Qt.rect(box.x, box.y, box.width / 2, box.height)
+                : zone === "right" ? Qt.rect(box.x + box.width / 2, box.y, box.width / 2, box.height)
+                : zone === "up" ? Qt.rect(box.x, box.y, box.width, box.height / 2)
+                : Qt.rect(box.x, box.y + box.height / 2, box.width, box.height / 2);
         return { blockId: c.blockId, zone: zone, rect: r };
     }
 

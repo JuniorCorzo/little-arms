@@ -70,6 +70,19 @@ Window {
         leaderTimeout.stop();
     }
 
+    // While another tab is on its way in, the keyboard waits here, so keys
+    // typed in between don't reach the tab that's leaving. The new tab's
+    // pane takes it when it shows; if that never happens (the switch
+    // failed), it goes back to the panes after a moment.
+    Item {
+        id: keyPark
+        Keys.onPressed: event => event.accepted = true
+        Timer { id: parkTimeout; interval: 1500; onTriggered: if (keyPark.activeFocus) root.refocus() }
+    }
+    function parkKeyboard() {
+        keyPark.forceActiveFocus();
+        parkTimeout.restart();
+    }
     function refocus() {
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();
@@ -376,7 +389,9 @@ Window {
         if (key === Qt.Key_Escape) return;
         if (key === Qt.Key_Space && (modifiers & Qt.ControlModifier)) {
             // Ctrl+Space twice sends Ctrl+Space through to the program.
-            const block = panes.focusedBlockId;
+            // The terminal the keyboard is in, which a click can put ahead
+            // of Rex's focus.
+            const block = root.keyboardBlockId || panes.focusedBlockId;
             if (block) Workspace.sendKey(block, JSON.stringify({ key: "space", mods: "ctrl", consumed_mods: "", text: "",
                                                                  unshifted_codepoint: 32, composing: false, action: "press" }));
             return;
@@ -400,6 +415,7 @@ Window {
         blocks: root.blocks
         currentSessionId: Workspace.sessionId
         onFocusReturned: root.refocus()
+        onSwitchingTab: root.parkKeyboard()
         onPaletteRequested: (page, sessionId) => {
             if (page.startsWith("settings")) settingsWindow.show(page.split(":")[1] || "");
             else commandPalette.show(page, sessionId);
@@ -425,6 +441,7 @@ Window {
         onPaletteRequested: page => commandPalette.show(page, "")
         onSessionPickerRequested: anchor => sessionPicker.openUnder(anchor)
         onShowSidebarRequested: Prefs.sidebarVisible = true
+        onSwitchingTab: root.parkKeyboard()
         acceptsDrop: root.acceptsDrop
         attention: root.unseenAttention
         isUnread: root.isUnread

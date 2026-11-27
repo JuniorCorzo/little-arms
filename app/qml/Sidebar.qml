@@ -17,6 +17,8 @@ Item {
     signal settingsRequested(string page)
     // The filter closed while it had the keyboard: give it back to the panes.
     signal focusReturned()
+    // Another tab was picked: keys mustn't reach the one leaving.
+    signal switchingTab()
     // Hidden (by the button, Ctrl+?, or the toolbar layout) with the filter
     // open: close it too, and hand the keyboard back, since a hidden field
     // that keeps it would swallow typing.
@@ -447,6 +449,7 @@ Item {
                                         // takes it when it shows, never the old one
                                         // in between.
                                         if (row.selected) sidebar.focusReturned();
+                                        else sidebar.switchingTab();
                                         Workspace.focusWindow(group.sid, row.modelData.window_id);
                                     }
                                 }
