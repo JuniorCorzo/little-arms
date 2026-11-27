@@ -324,7 +324,7 @@ bool XkbKeymap::available()
     return m_state;
 }
 
-char32_t XkbKeymap::levelZero(uint32_t evdev)
+uint32_t XkbKeymap::keysym(uint32_t evdev)
 {
     readPending();
     if (!m_state || !evdev)
@@ -338,7 +338,13 @@ char32_t XkbKeymap::levelZero(uint32_t evdev)
     const xkb_keysym_t *syms = nullptr;
     if (xkb_keymap_key_get_syms_by_level(m_keymap, keycode, layout, 0, &syms) < 1)
         return 0;
-    return xkb_keysym_to_utf32(syms[0]);
+    return syms[0];
+}
+
+char32_t XkbKeymap::levelZero(uint32_t evdev)
+{
+    const uint32_t sym = keysym(evdev);
+    return sym ? xkb_keysym_to_utf32(sym) : 0;
 }
 
 std::optional<XkbKeymap::Locks> XkbKeymap::locks()

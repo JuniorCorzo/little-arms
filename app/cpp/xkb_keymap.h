@@ -41,6 +41,9 @@ public:
     // the keysym Ghostty reads for Kitty's primary key code. 0 when it types
     // none (Escape, a dead key) or there's no keymap.
     char32_t levelZero(uint32_t evdev);
+    // The key's keysym with no modifiers in the active layout: Control_R
+    // for right Alt under ctrl:ralt_rctrl. 0 with no keymap.
+    uint32_t keysym(uint32_t evdev);
 
     // Whether Caps Lock and Num Lock are on, as the keymap's state has them.
     // None with no keymap, or one without the Lock and Mod2 modifiers.

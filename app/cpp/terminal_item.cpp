@@ -28,6 +28,8 @@
 #include <optional>
 #include <string_view>
 
+#include <xkbcommon/xkbcommon-keysyms.h>
+
 using namespace Qt::StringLiterals;
 
 namespace {
@@ -138,6 +140,23 @@ const char *logicalKeyName(int key)
         return f[key - Qt::Key_F1];
     }
     return nullptr;
+}
+
+// The Rex key name for a modifier keysym that says its side, which Qt's
+// logical key doesn't: Control_R is control_right.
+const char *sidedModifierName(uint32_t keysym)
+{
+    switch (keysym) {
+    case XKB_KEY_Shift_L: return "shift_left";
+    case XKB_KEY_Shift_R: return "shift_right";
+    case XKB_KEY_Control_L: return "control_left";
+    case XKB_KEY_Control_R: return "control_right";
+    case XKB_KEY_Alt_L: return "alt_left";
+    case XKB_KEY_Alt_R: return "alt_right";
+    case XKB_KEY_Super_L: return "meta_left";
+    case XKB_KEY_Super_R: return "meta_right";
+    default: return nullptr;
+    }
 }
 
 // Whether two key names are the same key but for its side: control_left
@@ -1334,10 +1353,18 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     } else if (!typesChar) {
         // A key that types nothing goes by what the layout made it, when
         // that's another key: Caps Lock remapped to Escape (caps:escape) is
-        // escape, or the program gets nothing. One that's still the same
-        // key keeps its side, so right Ctrl stays control_right.
-        if (const char *logical = logicalKeyName(event->key());
-            logical && (!scancodeTrusted || !sameKeyKind(name, logical)))
+        // escape, or the program gets nothing. A modifier's keysym says its
+        // side, so right Alt made right Ctrl (ctrl:ralt_rctrl) is
+        // control_right: the event's own keysym (XKB's, on Wayland and X),
+        // else the keymap's for a scancode we trust. Without either, one
+        // that's still the same key keeps its side.
+        uint32_t keysym = event->nativeVirtualKey();
+        if (!keysym && scancodeTrusted)
+            keysym = keymap.keysym(evdev);
+        if (const char *sided = sidedModifierName(keysym))
+            name = sided;
+        else if (const char *logical = logicalKeyName(event->key());
+                 logical && (!scancodeTrusted || !sameKeyKind(name, logical)))
             name = logical;
         else if (event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z) {
             // Ctrl+letter types no text; check the scancode against the letter.
