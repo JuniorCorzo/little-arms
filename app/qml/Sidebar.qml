@@ -203,7 +203,7 @@ Item {
             IconButton {
                 icon: "eye"
                 active: sidebar.showingActivity
-                onClicked: Prefs.sidebarShowsActivity = !Prefs.sidebarShowsActivity
+                onClicked: { Nav.engaged = true; Prefs.sidebarShowsActivity = !Prefs.sidebarShowsActivity; }
                 // Something is waiting for you.
                 Rectangle {
                     visible: sidebar.attention.length > 0 && !sidebar.showingActivity

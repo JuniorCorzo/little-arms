@@ -191,7 +191,11 @@ Item {
             preventStealing: true
             cursorShape: pressed && !card.filling ? Qt.ClosedHandCursor : Qt.ArrowCursor
             onPressed: mouse => {
+                // A click on the header picks this pane, keyboard and all
+                // (from the sidebar filter, say), as a click in it does.
+                Nav.engaged = true;
                 card.requestFocus(card.blockId, true);
+                card.takeFocus();
                 if (!card.filling) card.headerPressed(mapToItem(card.parent, mouse.x, mouse.y));
             }
             onPositionChanged: mouse => card.headerDragged(mapToItem(card.parent, mouse.x, mouse.y))
@@ -336,6 +340,7 @@ Item {
         onTextInput: text => { Nav.engaged = true; Workspace.writeText(card.blockId, text); }
         onPaneText: text => Workspace.writeToBlock(card.blockId, text)
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
+        onScrolled: Nav.engaged = true
         // A press is a click on this pane even when it already has the
         // keyboard: a request for another pane may still be on its way.
         onPressed: { Nav.engaged = true; card.requestFocus(card.blockId, true); Workspace.claimBlock(card.blockId); }

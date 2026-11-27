@@ -1748,6 +1748,7 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
 void TerminalItem::wheelEvent(QWheelEvent *event)
 {
     if (!m_core) return;
+    emit scrolled();
     bool tracking = false;
     // Alternate scroll (mode 1007, on by default): in the alternate screen,
     // with no mouse reporting, the wheel sends cursor keys, as in Ghostty.

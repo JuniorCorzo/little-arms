@@ -216,7 +216,7 @@ C.Popup {
                     anchors.left: parent.left
                     anchors.leftMargin: 30
                     anchors.right: hostName.visible ? hostName.left : num.visible ? num.left : parent.right
-                    anchors.rightMargin: hostName.visible ? 6 : num.visible ? 0 : 9
+                    anchors.rightMargin: hostName.visible ? 6 : num.visible ? 6 : 9
                     anchors.verticalCenter: parent.verticalCenter
                     text: srow.modelData.label || "untitled"
                     textFormat: Text.PlainText

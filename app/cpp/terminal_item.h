@@ -138,6 +138,9 @@ signals:
     void interceptedKey(const QString &text, int key, int modifiers);
     // A wheel event for `block.event` while a program is tracking the mouse.
     void wheelInput(const QString &payloadJson);
+    // The wheel moved this terminal (scrollback, a program, alternate
+    // scroll): the user is using it.
+    void scrolled();
     // A mouse press, release or motion for `block.event` (type "mouse")
     // while a program is tracking the mouse. Shift bypasses it.
     void mouseInput(const QString &payloadJson);
