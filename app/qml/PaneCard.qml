@@ -43,6 +43,9 @@ Item {
     readonly property string headerMode: Prefs.paneHeaderVisibility || "always"
     readonly property bool headerShown: headerMode === "always" || floatingPane
                                         || (headerMode === "hover" && hover.hovered)
+    // Whether the header takes space from the terminal. A hover header lays
+    // over it instead, so hovering never resizes the terminal (and its PTY).
+    readonly property bool headerReserved: headerMode === "always" || floatingPane
     readonly property color surface: fadeSurface ? Style.t.chrome : Style.t.card
 
     function takeFocus() { term.forceActiveFocus(); }
@@ -75,7 +78,17 @@ Item {
         height: card.headerShown ? 36 : 0
         opacity: card.headerShown ? 1 : 0
         clip: true
+        z: 2
         Behavior on opacity { NumberAnimation { duration: Style.ms(120) } }
+
+        // Over the terminal (hover mode), the header needs its own ground.
+        Rectangle {
+            visible: !card.headerReserved
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Style.radius
+            color: card.surface
+        }
 
         // Press to focus, drag to move, double-click to zoom.
         MouseArea {
@@ -182,11 +195,11 @@ Item {
         id: term
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: header.bottom
+        anchors.top: card.headerReserved ? header.bottom : parent.top
         anchors.bottom: parent.bottom
         anchors.leftMargin: 10
         anchors.rightMargin: 8
-        anchors.topMargin: card.headerShown ? 4 : 10
+        anchors.topMargin: card.headerReserved ? 4 : 10
         anchors.bottomMargin: 8
         blockId: card.blockId
         fontFamily: Style.monoFont

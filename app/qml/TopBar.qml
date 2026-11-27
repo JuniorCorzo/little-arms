@@ -59,19 +59,35 @@ Item {
                 spacing: 8
                 Icon { name: "gallery-vertical-end"; size: 16; color: Qt.alpha(Style.t.text, 0.8)
                        anchors.verticalCenter: parent.verticalCenter }
-                Text {
+                Column {
                     visible: sessionButton.named
                     anchors.verticalCenter: parent.verticalCenter
-                    text: bar.sessionLabel
-                    textFormat: Text.PlainText
                     // A long name mustn't push the tabs out: cap it and elide.
-                    width: Math.min(implicitWidth, Math.max(60, Math.min(220, bar.width * 0.16)))
-                    elide: Text.ElideRight
-                    color: Style.t.text
-                    font.family: Style.uiFont
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                    renderType: Text.NativeRendering
+                    readonly property real cap: Math.max(60, Math.min(220, bar.width * 0.16))
+                    Text {
+                        text: bar.sessionLabel
+                        textFormat: Text.PlainText
+                        width: Math.min(implicitWidth, parent.cap)
+                        elide: Text.ElideRight
+                        color: Style.t.text
+                        font.family: Style.uiFont
+                        font.pixelSize: Remote.hasRemotes ? 12 : 13
+                        font.weight: Font.DemiBold
+                        renderType: Text.NativeRendering
+                    }
+                    // With remote hosts, which one the session is on, as in
+                    // Rex: two sessions can share a name across hosts.
+                    Text {
+                        visible: Remote.hasRemotes
+                        text: Remote.hostName(Remote.host(Workspace.hostKey))
+                        textFormat: Text.PlainText
+                        width: Math.min(implicitWidth, parent.cap)
+                        elide: Text.ElideRight
+                        color: Style.t.textTertiary
+                        font.family: Style.uiFont
+                        font.pixelSize: 10
+                        renderType: Text.NativeRendering
+                    }
                 }
             }
             MouseArea {

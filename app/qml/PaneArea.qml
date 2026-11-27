@@ -180,7 +180,20 @@ Item {
         return { blockId: c.blockId, zone: zone, rect: r };
     }
 
+    // The cards of a floating layer (a split floating pane has several):
+    // they move as one, since Rex moves the layer.
+    function layerCards(layerId) {
+        const out = [];
+        for (let i = 0; i < repeater.count; ++i) {
+            const it = repeater.itemAt(i);
+            if (it && it.floating && it.layerId === layerId) out.push(it);
+        }
+        return out;
+    }
+
     function beginDrag(card, p) {
+        if (card.floatingPane)
+            for (const c of layerCards(card.layerId)) { c.dx0 = c.dx; c.dy0 = c.dy; }
         dragBlockId = card.blockId;
         dragStart = p;
         dragPoint = p;
@@ -194,8 +207,10 @@ Item {
         if (!dragging && Math.hypot(p.x - dragStart.x, p.y - dragStart.y) > 6) dragging = true;
         if (!dragging) return;
         if (card.floatingPane) {
-            card.dx = card.dx0 + p.x - dragStart.x;
-            card.dy = card.dy0 + p.y - dragStart.y;
+            for (const c of layerCards(card.layerId)) {
+                c.dx = c.dx0 + p.x - dragStart.x;
+                c.dy = c.dy0 + p.y - dragStart.y;
+            }
             return;
         }
         drop = dropFor(p);
@@ -210,6 +225,8 @@ Item {
         if (!wasDragging) return;
         if (card.floatingPane) {
             card.commitBounds();
+            // The rest of the layer holds its offset until the new bounds come.
+            for (const c of layerCards(card.layerId)) if (c !== card) c.hold();
             return;
         }
         // Hit-test again: the pane under the pointer may have closed or
@@ -240,7 +257,7 @@ Item {
         dragging = false;
         dragBlockId = "";
         drop = null;
-        if (card.floatingPane) card.settle();
+        if (card.floatingPane) for (const c of layerCards(card.layerId)) c.settle();
         if (wasDragging) area.paneDragEnded();
     }
 
@@ -281,6 +298,7 @@ Item {
             onRwChanged: settle()
             onRhChanged: settle()
             function settle() { dx = 0; dy = 0; dw = 0; dh = 0; pending = false; }
+            function hold() { pending = true; settleTimer.restart(); }
 
             function commitBounds() {
                 const W = area.width, H = area.height;
@@ -456,6 +474,7 @@ Item {
         function settle() { contentX = rightSide ? Math.max(0, contentWidth - width) : 0; }
         onContentWidthChanged: settle()
         onWidthChanged: settle()
+        onRightSideChanged: settle()
         WheelHandler {
             enabled: taskbarView.interactive
             onWheel: event => {
