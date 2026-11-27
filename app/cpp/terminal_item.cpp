@@ -449,6 +449,15 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     m_focusReport.setSingleShot(true);
     m_focusReport.setInterval(0);
     connect(&m_focusReport, &QTimer::timeout, this, &TerminalItem::reportFocus);
+    // Ghostty's blink: 600ms each way, and solid again on input.
+    m_cursorBlink.setInterval(600);
+    connect(&m_cursorBlink, &QTimer::timeout, this, [this] {
+        m_blinkShown = !m_blinkShown;
+        update();
+    });
+    connect(this, &TerminalItem::keyInput, this, &TerminalItem::resetCursorBlink);
+    connect(this, &TerminalItem::textInput, this, &TerminalItem::resetCursorBlink);
+    connect(this, &TerminalItem::pasteRequested, this, &TerminalItem::resetCursorBlink);
 }
 
 TerminalItem::~TerminalItem()
@@ -573,6 +582,7 @@ void TerminalItem::setActive(bool active)
 {
     if (active == m_active) return;
     m_active = active;
+    updateCursorBlink();
     emit activeChanged();
     update();
 }
@@ -1147,9 +1157,15 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
     // Cursor.
     deleteChildren(root->cursor);
-    bool inViewport = false, visible = false;
+    bool inViewport = false, visible = false, blinking = false;
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE, &inViewport);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &visible);
+    ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING, &blinking);
+    if (blinking != m_cursorBlinking) {
+        // The GUI thread waits while this runs, so the timer starts after.
+        m_cursorBlinking = blinking;
+        QMetaObject::invokeMethod(this, [this] { updateCursorBlink(); }, Qt::QueuedConnection);
+    }
     uint16_t cx = 0, cy = 0;
     bool wideTail = false;
     if (inViewport) {
@@ -1158,7 +1174,9 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_WIDE_TAIL, &wideTail);
         m_cursorPos = QPointF(cx * m_cellWidth, cy * m_cellHeight);
     }
-    if (inViewport && visible) {
+    const bool focused = hasActiveFocus() && m_active;
+    // A focused blinking cursor is gone for the hidden half of its blink.
+    if (inViewport && visible && !(focused && m_cursorBlinking && !m_blinkShown)) {
         // On a wide character the cursor covers both its cells, as in
         // Ghostty: from the character's own cell, even when the cursor
         // sits on the spacer after it.
@@ -1184,7 +1202,6 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         }
         const QRectF cell(col * m_cellWidth, cy * m_cellHeight, span * m_cellWidth, m_cellHeight);
 
-        const bool focused = hasActiveFocus() && m_active;
         auto addRect = [&](const QRectF &r) {
             auto *node = window()->createRectangleNode();
             node->setRect(r);
@@ -2357,9 +2374,37 @@ void TerminalItem::reportFocusOut()
 
 void TerminalItem::reportFocus()
 {
+    updateCursorBlink();
     const bool focused = focusShown();
     if (focused == m_focusReported)
         return;
     m_focusReported = focused;
     emit focusInput(focused ? QStringLiteral(R"({"action":"in"})") : QStringLiteral(R"({"action":"out"})"));
+}
+
+void TerminalItem::updateCursorBlink()
+{
+    const bool blink = m_cursorBlinking && m_active && hasActiveFocus() && window() && window()->isActive();
+    if (blink == m_cursorBlink.isActive())
+        return;
+    if (blink) {
+        m_cursorBlink.start();
+    } else {
+        m_cursorBlink.stop();
+    }
+    if (!m_blinkShown) {
+        m_blinkShown = true;
+        update();
+    }
+}
+
+void TerminalItem::resetCursorBlink()
+{
+    if (!m_cursorBlink.isActive())
+        return;
+    m_cursorBlink.start();
+    if (!m_blinkShown) {
+        m_blinkShown = true;
+        update();
+    }
 }

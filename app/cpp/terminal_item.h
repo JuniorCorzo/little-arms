@@ -156,6 +156,11 @@ private:
     // or none.
     void scheduleFocusReport();
     void reportFocus();
+    // Start or stop the cursor's blink: only a focused pane whose program
+    // asked for a blinking cursor blinks.
+    void updateCursorBlink();
+    // Show the cursor and start its blink over, as Ghostty does on input.
+    void resetCursorBlink();
     bool focusShown() const;
     qreal preeditX() const;
     QRectF imCursorRect() const;
@@ -236,6 +241,11 @@ private:
     // Whether the program last heard it had focus.
     bool m_focusReported = false;
     QTimer m_focusReport;
+    // Whether the program asked for a blinking cursor, as last drawn, and
+    // whether the blink is in its shown half.
+    bool m_cursorBlinking = false;
+    bool m_blinkShown = true;
+    QTimer m_cursorBlink;
     QMetaObject::Connection m_windowActive;
 
     GhosttySelectionGesture m_gesture = nullptr;
