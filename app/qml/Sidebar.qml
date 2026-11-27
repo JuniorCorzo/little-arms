@@ -15,6 +15,14 @@ Item {
     signal paletteRequested(string page, string sessionId)
     signal newSessionRequested()
     signal settingsRequested(string page)
+    // The filter closed while it had the keyboard: give it back to the panes.
+    signal focusReturned()
+    function closeFilter() {
+        const had = filterInput.activeFocus;
+        filterInput.text = "";
+        filtering = false;
+        if (had) focusReturned();
+    }
 
     property string filter: ""
     property bool filtering: false
@@ -212,7 +220,7 @@ Item {
             font.pixelSize: 13
             clip: true
             onTextChanged: sidebar.filter = text
-            Keys.onEscapePressed: { text = ""; sidebar.filtering = false; }
+            Keys.onEscapePressed: sidebar.closeFilter()
             Text { visible: !filterInput.text; text: "Filter tabs"; color: Style.t.textPlaceholder; font: filterInput.font }
         }
     }
@@ -471,9 +479,9 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             x: sidebar.onRight ? parent.width - width - 10 : 10
             onClicked: {
-                sidebar.filtering = !sidebar.filtering;
-                if (sidebar.filtering) filterInput.forceActiveFocus();
-                else filterInput.text = "";
+                if (sidebar.filtering) { sidebar.closeFilter(); return; }
+                sidebar.filtering = true;
+                filterInput.forceActiveFocus();
             }
         }
         Row {

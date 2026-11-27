@@ -375,7 +375,15 @@ Item {
                 const along = (horizontal ? p.x - offset.dx : p.y - offset.dy) - pressOffset + grab / 2 + area.gap / 2;
                 const r = horizontal ? (along - area.px(sx, area.width)) / Math.max(1, area.px(sw, area.width))
                                      : (along - area.px(sy, area.height)) / Math.max(1, area.px(sh, area.height));
-                return Math.min(0.92, Math.max(0.08, r));
+                // Each side keeps room for a usable terminal: about 12
+                // columns across, or 4 rows plus a header down, with the
+                // card's padding and the gap. The font's cell is estimated
+                // from its size.
+                const cellW = area.fontSize * 0.62, cellH = area.fontSize * 1.35;
+                const minPx = horizontal ? 12 * cellW + 18 + area.gap : 4 * cellH + 36 + 18 + area.gap;
+                const span = Math.max(1, horizontal ? area.px(sw, area.width) : area.px(sh, area.height));
+                const lo = Math.min(0.5, minPx / span), hi = Math.max(0.5, 1 - minPx / span);
+                return Math.min(hi, Math.max(lo, r));
             }
             function send() {
                 Workspace.call("session.resize_pane", JSON.stringify({ session_id: Workspace.sessionId,

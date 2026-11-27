@@ -376,6 +376,7 @@ Window {
         sessions: root.sessions
         blocks: root.blocks
         currentSessionId: Workspace.sessionId
+        onFocusReturned: root.refocus()
         onPaletteRequested: (page, sessionId) => {
             if (page.startsWith("settings")) settingsWindow.show(page.split(":")[1] || "");
             else commandPalette.show(page, sessionId);

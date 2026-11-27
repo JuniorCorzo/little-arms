@@ -47,13 +47,20 @@ Item {
         width: parent ? parent.width : 0
         // Too narrow for the host's name beside its buttons (at least 120
         // px of it): the buttons go under the name and address.
-        readonly property bool stacked: width - 14 - 12 - 12 - trailingRow.implicitWidth < 120
+        // The buttons' width in one line, from the buttons themselves, so
+        // it doesn't move as they wrap.
+        readonly property real buttonsWidth: {
+            let w = 0, n = 0;
+            for (const c of trailingRow.children) if (c.visible) { w += c.implicitWidth || c.width; n++; }
+            return w + Math.max(0, n - 1) * trailingRow.spacing;
+        }
+        readonly property bool stacked: width - 14 - 12 - 12 - buttonsWidth < 120
         height: stacked ? texts.implicitHeight + 12 + trailingRow.implicitHeight + 18
                         : Math.max(44, texts.implicitHeight + 18)
         Column {
             id: texts
             x: 14
-            width: srow.stacked ? srow.width - 14 - 12 : srow.width - 14 - 12 - 12 - trailingRow.implicitWidth
+            width: srow.stacked ? srow.width - 14 - 12 : srow.width - 14 - 12 - 12 - srow.buttonsWidth
             y: srow.stacked ? 9 : (srow.height - implicitHeight) / 2
             spacing: 2
             Text {
@@ -77,10 +84,12 @@ Item {
                 renderType: Text.NativeRendering
             }
         }
-        Row {
+        // Stacked, the buttons wrap onto more lines when they don't fit one.
+        Flow {
             id: trailingRow
-            x: srow.stacked ? 14 : srow.width - 12 - implicitWidth
+            x: srow.stacked ? 14 : srow.width - 12 - width
             y: srow.stacked ? texts.y + texts.implicitHeight + 8 : (srow.height - implicitHeight) / 2
+            width: srow.stacked ? srow.width - 14 - 12 : srow.buttonsWidth
             spacing: 8
         }
         Rectangle {
@@ -224,7 +233,10 @@ Item {
                         detail: page.addressOf(modelData) + "\n" + Remote.stateLabel(modelData)
                                 + (modelData.error && modelData.state !== "online" ? ": " + modelData.error : "")
                                 + (modelData.source ? "\nDeclared in " + modelData.source : "")
-                        Dot { anchors.verticalCenter: parent.verticalCenter; tone: page.tone(hostRow.modelData) }
+                        // In the row's Flow, which can't take anchors: the
+                        // dot sits in a box as tall as the buttons.
+                        Item { width: 8; height: 26
+                               Dot { anchors.centerIn: parent; tone: page.tone(hostRow.modelData) } }
                         Pill { visible: ["online", "this_computer", "duplicate"].indexOf(hostRow.modelData.state) < 0
                                text: "Retry"; icon: "refresh-cw"; onClicked: Workspace.retryHost(hostRow.modelData.key) }
                         Pill { text: "Edit"; icon: "pencil"; onClicked: Remote.editHost(hostRow.modelData) }

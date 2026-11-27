@@ -1351,12 +1351,14 @@ impl State {
         // instead of a success that did nothing.
         let mut missing: Option<String> = None;
         // A split leaves each half at least this many cells, so repeated
-        // splits can't shrink a pane past reading (12 columns, 4 rows).
+        // splits can't shrink a pane past reading (12 columns, 4 rows). The
+        // new pane brings its own padding and gap (about 3 columns), and
+        // going down its own header too (about 4 rows at usual fonts).
         if name.starts_with("pane.split")
             && let Some(&(cols, rows, _, _)) = focused.as_deref().and_then(|b| self.sizes.get(b))
         {
             let across = matches!(name.as_str(), "pane.split.right" | "pane.split.left" | "pane.split.auto");
-            if (across && cols < 2 * 12 + 1) || (!across && rows < 2 * 4 + 1) {
+            if (across && cols < 2 * 12 + 3) || (!across && rows < 2 * 4 + 4) {
                 return Err(rex_client::Error::Protocol(format!(
                     "the pane is too {} to split ({cols}x{rows})",
                     if across { "narrow" } else { "short" }
