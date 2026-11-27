@@ -7,8 +7,10 @@ There the pin gets moved onto other text instead: left in place as the next
 row slides under it (SU on the alternate screen), moved to the row above
 the region or to column 0 (a region scroll), or left where it was while
 the cells around it shift (IL, DL, RI, SD, and scrolls inside left/right
-margins, which move cell contents rather than rows). A selection riding on
-such a pin then highlights and copies text the user never selected.
+margins, which move cell contents rather than rows). A primary-screen
+scroll with a bottom margin also rotates the rows below the region without
+moving their pins. A selection riding on such a pin then highlights and
+copies text the user never selected.
 
 This patch:
 
@@ -17,20 +19,50 @@ This patch:
   cleared row of a one-row screen in Screen.cursorDownScroll;
 - moves pins along with their text in Terminal.insertLines and
   Terminal.deleteLines, inside the margins, and marks garbage the ones
-  whose text leaves the region. Kitty placements are left as they were;
+  whose text leaves the region;
+- moves pins on the rows below the cursor along with them in
+  Screen.cursorScrollAbove, on both its same-page and cross-page paths;
+- marks a selection's ends garbage when one of those scrolls would move
+  some of its cells and not the rest, so it can't come back as different
+  text;
 - clears a screen's selection when either end is garbage, after each
   ghostty_terminal_vt_write, ghostty_terminal_vt_write_until and
   ghostty_terminal_resize, so the C API reads it as gone. That also covers
   a resize that drops the alternate screen's top rows, which already
   marked the pins garbage but kept the selection.
 
-The cursor and viewport pins are never garbage, as elsewhere in PageList.
+Kitty placements behave as in stock 1.0.2. Their pins carry a
+kitty_placement flag, set when a placement is added or restored, and none
+of the above moves them or marks them garbage. PageList counts flagged
+pins, so the IL/DL and cursorScrollAbove pin passes are skipped when
+nothing else is tracked. The cursor and viewport pins are never garbage,
+as elsewhere in PageList.
 
-diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index 122a3e6..590bfda 100644
---- a/src/terminal/PageList.zig
-+++ b/src/terminal/PageList.zig
-@@ -5989,12 +5989,14 @@ pub fn eraseRow(
+diff --git i/src/terminal/PageList.zig w/src/terminal/PageList.zig
+index 122a3e6..5a755ef 100644
+--- i/src/terminal/PageList.zig
++++ w/src/terminal/PageList.zig
+@@ -472,6 +472,11 @@ total_rows: usize,
+ /// The list of tracked pins. These are kept up to date automatically.
+ tracked_pins: PinSet,
+ 
++/// How many of the tracked pins are kitty placements' (see markKittyPin).
++/// It may undercount, never overcount, so scrolls can skip their pin pass
++/// when every pin is one they leave alone.
++kitty_pins: usize = 0,
++
+ /// The top-left of certain parts of the screen that are frequently
+ /// accessed so we don't have to traverse the linked list to find them.
+ ///
+@@ -1184,6 +1189,7 @@ pub fn clone(
+                 new_p.* = p.*;
+                 new_p.node = node;
+                 new_p.y -= chunk.start;
++                new_p.kitty_placement = false;
+                 try remap.putNoClobber(p, new_p);
+                 try tracked_pins.putNoClobber(pool.alloc, new_p, {});
+             }
+@@ -5989,12 +5995,14 @@ pub fn eraseRow(
      fastmem.rotateOnce(Row, rows[pn.y..node.rows()]);
  
      // We adjust the tracked pins in this page, moving up any that were below
@@ -41,21 +73,21 @@ index 122a3e6..590bfda 100644
          for (pin_keys) |p| {
 -            if (p.node == node and p.y > pn.y) p.y -= 1;
 +            if (p.node != node) continue;
-+            if (p.y > pn.y) p.y -= 1 else if (p.y == pn.y) p.garbage = true;
++            if (p.y > pn.y) p.y -= 1 else if (p.y == pn.y and !p.kitty_placement) p.garbage = true;
          }
 +        self.viewport_pin.garbage = false;
      }
  
      // If we have a pinned viewport, we need to adjust for active area.
-@@ -6138,6 +6140,7 @@ pub fn eraseRowBounded(
+@@ -6138,6 +6146,7 @@ pub fn eraseRowBounded(
                  p.y >= pn.y and
                  p.y <= pn.y + limit)
              {
-+                if (p.y == pn.y) p.garbage = true;
++                if (p.y == pn.y and !p.kitty_placement) p.garbage = true;
                  if (p.y == 0) {
                      p.x = 0;
                  } else {
-@@ -6145,6 +6148,7 @@ pub fn eraseRowBounded(
+@@ -6145,6 +6154,7 @@ pub fn eraseRowBounded(
                  }
              }
          }
@@ -63,15 +95,15 @@ index 122a3e6..590bfda 100644
  
          return;
      }
-@@ -6181,6 +6185,7 @@ pub fn eraseRowBounded(
+@@ -6181,6 +6191,7 @@ pub fn eraseRowBounded(
          const pin_keys = self.tracked_pins.keys();
          for (pin_keys) |p| {
              if (p.node == node and p.y >= pn.y) {
-+                if (p.y == pn.y) p.garbage = true;
++                if (p.y == pn.y and !p.kitty_placement) p.garbage = true;
                  if (p.y == 0) {
                      p.x = 0;
                  } else {
-@@ -6188,6 +6193,7 @@ pub fn eraseRowBounded(
+@@ -6188,6 +6199,7 @@ pub fn eraseRowBounded(
                  }
              }
          }
@@ -79,18 +111,64 @@ index 122a3e6..590bfda 100644
      }
  
      while (node.next) |next| {
-diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
-index a6f8469..d2692c0 100644
---- a/src/terminal/Screen.zig
-+++ b/src/terminal/Screen.zig
-@@ -1007,6 +1007,14 @@ pub fn cursorDownScroll(self: *Screen) !void {
+@@ -6501,6 +6513,7 @@ pub fn trackPin(self: *PageList, p: Pin) Allocator.Error!*Pin {
+     const tracked = try self.pool.pins.create(self.pool.alloc);
+     errdefer self.pool.pins.destroy(tracked);
+     tracked.* = p;
++    tracked.kitty_placement = false;
+ 
+     // Add it to the tracked list
+     try self.tracked_pins.putNoClobber(self.pool.alloc, tracked, {});
+@@ -6509,9 +6522,25 @@ pub fn trackPin(self: *PageList, p: Pin) Allocator.Error!*Pin {
+     return tracked;
+ }
+ 
++/// Mark a tracked pin as a kitty placement's anchor. Scrolls leave it to
++/// kitty's own placement logic.
++pub fn markKittyPin(self: *PageList, p: *Pin) void {
++    if (p.kitty_placement) return;
++    p.kitty_placement = true;
++    self.kitty_pins += 1;
++}
++
++/// Whether any tracked pin besides kitty placements' and `reserved` others
++/// (the viewport's, the cursor's, ...) might be there. False means a pass
++/// over the pins that skips those would find nothing.
++pub fn hasOtherPins(self: *const PageList, reserved: usize) bool {
++    return self.tracked_pins.count() > self.kitty_pins + reserved;
++}
++
+ /// Untrack a previously tracked pin. This will deallocate the pin.
+ pub fn untrackPin(self: *PageList, p: *Pin) void {
+     assert(p != self.viewport_pin);
++    if (p.kitty_placement) self.kitty_pins -|= 1;
+     if (self.tracked_pins.swapRemove(p)) {
+         self.pool.pins.destroy(p);
+     }
+@@ -7993,6 +8022,10 @@ pub const Pin = struct {
+     /// semantics.
+     garbage: bool = false,
+ 
++    /// Set on the tracked pin a kitty image placement is anchored to.
++    /// Scrolls leave these pins to kitty's own placement logic.
++    kitty_placement: bool = false,
++
+     pub inline fn rowAndCell(self: Pin) struct {
+         row: *pagepkg.Row,
+         cell: *pagepkg.Cell,
+diff --git i/src/terminal/Screen.zig w/src/terminal/Screen.zig
+index a6f8469..fb0cb04 100644
+--- i/src/terminal/Screen.zig
++++ w/src/terminal/Screen.zig
+@@ -1007,6 +1007,15 @@ pub fn cursorDownScroll(self: *Screen) !void {
              // discarded content.
              self.cursor.page_row.reset();
  
 +            // Pins on the row lost what they pointed at.
 +            for (self.pages.tracked_pins.keys()) |p| {
 +                if (p.node == self.cursor.page_pin.node and
-+                    p.y == self.cursor.page_pin.y) p.garbage = true;
++                    p.y == self.cursor.page_pin.y and
++                    !p.kitty_placement) p.garbage = true;
 +            }
 +            self.cursor.page_pin.garbage = false;
 +            self.pages.viewport_pin.garbage = false;
@@ -98,7 +176,148 @@ index a6f8469..d2692c0 100644
              self.cursorMarkDirty();
          } else {
              // The call to `eraseRow` will move the tracked cursor pin up by one
-@@ -1399,15 +1407,18 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
+@@ -1131,6 +1140,10 @@ pub fn cursorScrollAbove(self: *Screen) !void {
+ 
+     defer self.assertIntegrity();
+ 
++    // The rows at and above the cursor scroll, with the scrollback; the
++    // rows below stay where they are on screen.
++    self.dropSplitSelection(null, self.cursor.y, 0, self.pages.cols - 1);
++
+     // Logic below assumes we always have at least one row that isn't moving
+     assert(self.cursor.y < self.pages.rows - 1);
+ 
+@@ -1157,6 +1170,7 @@ pub fn cursorScrollAbove(self: *Screen) !void {
+             // for styles or any of that.
+             assert(old_pin.node == self.cursor.page_pin.node);
+             self.cursor.page_pin.* = self.cursor.page_pin.down(1).?;
++            self.shiftPinsBelowCursor();
+ 
+             const pin = self.cursor.page_pin;
+             const page: *Page = self.cursor.page_pin.node.page();
+@@ -1215,6 +1229,7 @@ fn cursorScrollAboveRotate(
+     assert(fresh_node == null or fresh_node == self.pages.pages.last);
+ 
+     self.cursorChangePin(self.cursor.page_pin.down(1).?);
++    self.shiftPinsBelowCursor();
+ 
+     // Go through each of the pages following our pin, shift all rows
+     // down by one, and copy the last row of the previous page. We start
+@@ -1296,6 +1311,100 @@ fn cursorScrollAboveRotate(
+     self.cursor.page_cell = page_rac.cell;
+ }
+ 
++/// cursorScrollAbove keeps the rows below the cursor in place on screen
++/// by moving each down a row in the page list, where the scrolled rows
++/// above leave room. Move the tracked pins on them along, so they stay
++/// with their text. Call this once the cursor is on the first of those
++/// rows and before they move. The cursor's and viewport's pins stay put,
++/// and kitty placements are left to kitty's own scroll logic.
++fn shiftPinsBelowCursor(self: *Screen) void {
++    if (!self.pages.hasOtherPins(2)) return; // the cursor's and viewport's
++    const from = self.cursor.page_pin.*;
++    for (self.pages.tracked_pins.keys()) |p| {
++        if (p.kitty_placement or
++            p == self.cursor.page_pin or
++            p == self.pages.viewport_pin) continue;
++
++        // Only pins from the cursor row to the end of the page list.
++        if (p.node == from.node) {
++            if (p.y < from.y) continue;
++        } else {
++            var node = from.node.next;
++            while (node) |n| : (node = n.next) {
++                if (n == p.node) break;
++            } else continue;
++        }
++
++        if (p.y + 1 < p.node.rows()) {
++            p.y += 1;
++        } else if (p.node.next) |next| {
++            // The last row of a page moves to the top of the next.
++            p.node = next;
++            p.y = 0;
++        }
++    }
++}
++
++/// A scroll is about to move the text in active rows `top` to `bottom`,
++/// columns `left` to `right`, and leave the rest where it is. A null
++/// `top` means everything above `bottom` moves too, into the scrollback.
++/// A selection with cells on both sides would select different text
++/// afterward, so its ends are marked garbage, which drops it.
++pub fn dropSplitSelection(
++    self: *Screen,
++    top: ?usize,
++    bottom: usize,
++    left: usize,
++    right: usize,
++) void {
++    const sel: *Selection = if (self.selection) |*v| v else return;
++    const tl = sel.topLeft(self);
++    const br = sel.bottomRight(self);
++    if (sel.start().garbage or sel.end().garbage) return;
++
++    // Rows above the active area are row -1 here: they only move when
++    // everything above `bottom` does.
++    const ty: isize = if (self.pages.pointFromPin(.active, tl)) |pt|
++        @intCast(pt.active.y)
++    else
++        -1;
++    const by: isize = if (self.pages.pointFromPin(.active, br)) |pt|
++        @intCast(pt.active.y)
++    else
++        -1;
++    const last_col: usize = self.pages.cols - 1;
++
++    var moves = false;
++    var stays = false;
++    var y = ty;
++    while (y <= by) : (y += 1) {
++        // The selected columns on this row.
++        const lo: usize, const hi: usize = if (sel.rectangle)
++            .{ tl.x, br.x }
++        else
++            .{
++                if (y == ty and ty >= 0) tl.x else 0,
++                if (y == by and by >= 0) br.x else last_col,
++            };
++        const in_rows = if (y < 0)
++            top == null
++        else
++            (if (top) |t| y >= @as(isize, @intCast(t)) else true) and
++                y <= @as(isize, @intCast(bottom));
++        if (!in_rows) {
++            stays = true;
++        } else {
++            if (lo < left or hi > right) stays = true;
++            if (@max(lo, left) <= @min(hi, right)) moves = true;
++        }
++        if (moves and stays) {
++            sel.startPtr().garbage = true;
++            sel.endPtr().garbage = true;
++            return;
++        }
++    }
++}
++
+ /// Scroll a full-width scroll region that ends at the cursor row up by
+ /// one row. The cursor must be on the bottom row of the region. `limit`
+ /// is the number of rows in the region above the cursor (region height
+@@ -1317,6 +1426,12 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
+     assert(limit >= 1);
+     assert(self.cursor.y >= limit);
+     defer self.assertIntegrity();
++    self.dropSplitSelection(
++        self.cursor.y - limit,
++        self.cursor.y,
++        0,
++        self.pages.cols - 1,
++    );
+ 
+     const pin: *Pin = self.cursor.page_pin;
+ 
+@@ -1399,15 +1514,18 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
  
      // Update tracked pins within the region since their rows moved up
      // by one. The cursor's own pin is skipped because the cursor stays
@@ -111,14 +330,14 @@ index a6f8469..d2692c0 100644
              p == pin or
              p.y < pin.y - limit or
              p.y > pin.y) continue;
-+        if (p.y == pin.y - limit) p.garbage = true;
++        if (p.y == pin.y - limit and !p.kitty_placement) p.garbage = true;
          if (p.y == 0) p.x = 0 else p.y -= 1;
      }
 +    self.pages.viewport_pin.garbage = false;
  
      // The cursor pin is unchanged, but the Row structure at the pin
      // position now contains the blank row, so we need to refresh our
-@@ -3008,6 +3019,13 @@ pub fn clearSelection(self: *Screen) void {
+@@ -3008,6 +3126,13 @@ pub fn clearSelection(self: *Screen) void {
      self.selection = null;
  }
  
@@ -132,10 +351,147 @@ index a6f8469..d2692c0 100644
  pub const SelectionString = struct {
      /// The selection to convert to a string.
      sel: Selection,
-diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 2862273..9310070 100644
---- a/src/terminal/Terminal.zig
-+++ b/src/terminal/Terminal.zig
+@@ -12977,3 +13102,136 @@ test "Screen: scrollClear cursor page pruned keeps per-page hyperlink id" {
+         try testing.expect(list_cell.cell.hyperlink);
+     }
+ }
++
++test "Screen: cursorScrollAbove moves pins below the cursor with their rows" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 10, .rows = 5, .max_scrollback_bytes = 10 });
++    defer s.deinit();
++    try s.testWriteString("1A\n2B\n3C\n4D\n5E");
++    s.cursorAbsolute(0, 1);
++
++    const p3 = try s.pages.trackPin(s.pages.pin(.{ .active = .{ .y = 2 } }).?);
++    defer s.pages.untrackPin(p3);
++    const p5 = try s.pages.trackPin(s.pages.pin(.{ .active = .{ .x = 1, .y = 4 } }).?);
++    defer s.pages.untrackPin(p5);
++    try s.cursorScrollAbove();
++
++    try testing.expectEqual(point.Point{ .active = .{ .y = 2 } }, s.pages.pointFromPin(.active, p3.*).?);
++    try testing.expectEqual(point.Point{ .active = .{ .x = 1, .y = 4 } }, s.pages.pointFromPin(.active, p5.*).?);
++    try testing.expect(!p3.garbage and !p5.garbage);
++}
++
++test "Screen: cursorScrollAbove cross-page moves pins below the cursor with their rows" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 10, .rows = 5, .max_scrollback_bytes = 10 });
++    defer s.deinit();
++    const first_page_size = s.pages.pages.first.?.capacity().rows;
++    s.pages.pages.first.?.page().pauseIntegrityChecks(true);
++    for (0..first_page_size - 3) |_| try s.testWriteString("\n");
++    s.pages.pages.first.?.page().pauseIntegrityChecks(false);
++    try s.testWriteString("1A\n2B\n3C\n4D\n5E");
++    s.cursorAbsolute(0, 1);
++    try testing.expect(s.cursor.page_pin.node == s.pages.pages.first.?);
++
++    // Active row 2 is the cursor page's last row; its text moves to the
++    // next page.
++    var pins: [3]*PageList.Pin = undefined;
++    for (&pins, 2..) |*p, y| p.* = try s.pages.trackPin(s.pages.pin(.{ .active = .{ .y = @intCast(y) } }).?);
++    defer for (pins) |p| s.pages.untrackPin(p);
++    try testing.expect(pins[0].node == s.pages.pages.first.?);
++
++    try s.cursorScrollAbove();
++
++    for (pins, 2..) |p, y| {
++        try testing.expectEqual(point.Point{ .active = .{ .y = @intCast(y) } }, s.pages.pointFromPin(.active, p.*).?);
++    }
++    const contents = try s.dumpStringAlloc(alloc, .{ .viewport = .{} });
++    defer alloc.free(contents);
++    try testing.expectEqualStrings("2B\n\n3C\n4D\n5E", contents);
++}
++
++test "Screen: cursorScrollAbove drops a selection it splits" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 10, .rows = 5, .max_scrollback_bytes = 10 });
++    defer s.deinit();
++    try s.testWriteString("1A\n2B\n3C\n4D\n5E");
++    s.cursorAbsolute(0, 1);
++
++    // From the scrolled rows into the ones below them.
++    try s.select(Selection.init(
++        s.pages.pin(.{ .active = .{ .y = 1 } }).?,
++        s.pages.pin(.{ .active = .{ .x = 1, .y = 2 } }).?,
++        false,
++    ));
++    try s.cursorScrollAbove();
++    try testing.expect(s.selection.?.start().garbage);
++    s.clearGarbageSelection();
++    try testing.expect(s.selection == null);
++
++    // All above the cursor: it scrolls whole, so it stays.
++    try s.select(Selection.init(
++        s.pages.pin(.{ .active = .{ .y = 0 } }).?,
++        s.pages.pin(.{ .active = .{ .x = 1, .y = 1 } }).?,
++        false,
++    ));
++    try s.cursorScrollAbove();
++    s.clearGarbageSelection();
++    try testing.expect(s.selection != null);
++}
++
++test "Screen: region scroll leaves kitty placement pins as they were" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 10, .rows = 4, .max_scrollback_bytes = 0 });
++    defer s.deinit();
++    try s.testWriteString("1A\n2B\n3C\n4D");
++
++    const placed = try s.pages.trackPin(s.pages.pin(.{ .active = .{} }).?);
++    defer s.pages.untrackPin(placed);
++    s.pages.markKittyPin(placed);
++    const other = try s.pages.trackPin(s.pages.pin(.{ .active = .{} }).?);
++    defer s.pages.untrackPin(other);
++    try testing.expectEqual(1, s.pages.kitty_pins);
++    try testing.expect(s.pages.hasOtherPins(2));
++
++    try s.cursorScrollRegionUp(3);
++    try testing.expect(!placed.garbage);
++    try testing.expect(other.garbage);
++}
++
++test "PageList: kitty pin count" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 10, .rows = 4, .max_scrollback_bytes = 0 });
++    defer s.deinit();
++    try testing.expect(!s.pages.hasOtherPins(2)); // the cursor's and viewport's
++
++    const p = try s.pages.trackPin(s.pages.pin(.{ .active = .{} }).?);
++    try testing.expect(s.pages.hasOtherPins(2));
++    s.pages.markKittyPin(p);
++    s.pages.markKittyPin(p);
++    try testing.expectEqual(1, s.pages.kitty_pins);
++    try testing.expect(!s.pages.hasOtherPins(2));
++
++    // A pin tracked from a placed pin's value isn't one.
++    const copy = try s.pages.trackPin(p.*);
++    try testing.expect(!copy.kitty_placement);
++    try testing.expect(s.pages.hasOtherPins(2));
++    s.pages.untrackPin(copy);
++
++    s.pages.untrackPin(p);
++    try testing.expectEqual(0, s.pages.kitty_pins);
++}
+diff --git i/src/terminal/Terminal.zig w/src/terminal/Terminal.zig
+index 2862273..4feb907 100644
+--- i/src/terminal/Terminal.zig
++++ w/src/terminal/Terminal.zig
 @@ -3784,6 +3784,7 @@ pub fn insertLines(self: *Terminal, count: usize) void {
          @panic("insertLines trackPin OOM");
      };
@@ -144,7 +500,7 @@ index 2862273..9310070 100644
  
      // Partial-width margins edit cells in stable rows; full-width moves rows.
      if (!left_right) self.invalidateFullWidthRowRange(
-@@ -3903,6 +3904,57 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+@@ -3903,6 +3904,62 @@ pub fn insertLines(self: *Terminal, count: usize) void {
      }
  }
  
@@ -152,8 +508,9 @@ index 2862273..9310070 100644
 +/// rows themselves, so tracked pins would stay put as other text moves under
 +/// them. This moves each pin in the `rem` rows from the cursor's down, and
 +/// inside the margins, `delta` rows along with its text, and marks it
-+/// garbage if its text leaves the region. Kitty placements stay put: kitty
-+/// leaves images alone for IL and DL, and SD and SU place them afterward.
++/// garbage if its text leaves the region. A selection that's only partly
++/// in that block is dropped. Kitty placements stay put: kitty leaves images
++/// alone for IL and DL, and SD and SU place them afterward.
 +fn shiftRegionPins(
 +    self: *Terminal,
 +    skip: *const PageList.Pin,
@@ -162,47 +519,51 @@ index 2862273..9310070 100644
 +) void {
 +    const screen: *Screen = self.screens.active;
 +    const top = screen.cursor.page_pin.*;
++    const left = self.scrolling_region.left;
++    const right = self.scrolling_region.right;
++    screen.dropSplitSelection(screen.cursor.y, screen.cursor.y + rem - 1, left, right);
++    if (!screen.pages.hasOtherPins(3)) return; // the cursor's, viewport's and `skip`
 +
-+    // Walk from the end the text moves toward, so a moved pin isn't seen again.
-+    var row = if (delta > 0) top.down(rem - 1).? else top;
-+    var i: usize = 0;
-+    while (i < rem) : (i += 1) {
-+        const y: isize = @intCast(if (delta > 0) rem - 1 - i else i);
-+        for (screen.pages.tracked_pins.keys()) |p| {
-+            if (p.node != row.node or p.y != row.y or
-+                p.x < self.scrolling_region.left or
-+                p.x > self.scrolling_region.right or
-+                p == skip or
-+                p == screen.cursor.page_pin or
-+                p == screen.pages.viewport_pin or
-+                isKittyPin(screen, p)) continue;
-+            const to = y + delta;
-+            if (to < 0 or to >= @as(isize, @intCast(rem))) {
-+                p.garbage = true;
-+                continue;
++    // One pass over the pins: each is seen once, so a moved pin isn't
++    // moved again.
++    for (screen.pages.tracked_pins.keys()) |p| {
++        if (p.kitty_placement or
++            p.x < left or
++            p.x > right or
++            p == skip or
++            p == screen.cursor.page_pin or
++            p == screen.pages.viewport_pin) continue;
++
++        // The pin's row in the block, walking the block a page at a time.
++        const y: isize = row: {
++            var node = top.node;
++            var y0: usize = top.y;
++            var first: usize = 0;
++            while (first < rem) {
++                const len = @min(rem - first, node.rows() - y0);
++                if (p.node == node and p.y >= y0 and p.y < y0 + len)
++                    break :row @intCast(first + (p.y - y0));
++                first += len;
++                node = node.next orelse break;
++                y0 = 0;
 +            }
-+            const dest = top.down(@intCast(to)).?;
-+            p.node = dest.node;
-+            p.y = dest.y;
++            continue;
++        };
++        const to = y + delta;
++        if (to < 0 or to >= @as(isize, @intCast(rem))) {
++            p.garbage = true;
++            continue;
 +        }
-+        if (i + 1 < rem) row = (if (delta > 0) row.up(1) else row.down(1)).?;
++        const dest = top.down(@intCast(to)).?;
++        p.node = dest.node;
++        p.y = dest.y;
 +    }
-+}
-+
-+fn isKittyPin(screen: *Screen, pin: *const PageList.Pin) bool {
-+    if (comptime !build_options.kitty_graphics) return false;
-+    var it = screen.kitty_images.placements.iterator();
-+    while (it.next()) |entry| switch (entry.value_ptr.location) {
-+        .pin => |p| if (p == pin) return true,
-+        else => {},
-+    };
-+    return false;
 +}
 +
  /// Removes amount lines from the current cursor row down. The remaining lines
  /// to the bottom margin are shifted up and space from the bottom margin up is
  /// filled with empty lines.
-@@ -3964,6 +4016,7 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
+@@ -3964,6 +4021,7 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
          @panic("deleteLines trackPin OOM");
      };
      defer self.screens.active.pages.untrackPin(cur_p);
@@ -210,10 +571,108 @@ index 2862273..9310070 100644
  
      // Partial-width margins edit cells in stable rows; full-width moves rows.
      if (!left_right) self.invalidateFullWidthRowRange(
-diff --git a/src/terminal/c/terminal.zig b/src/terminal/c/terminal.zig
+@@ -20212,3 +20270,97 @@ test "Terminal: insertLines and deleteLines keep soft wraps across a page bounda
+         try testing.expectEqual(y == 2 or y == 4, row.wrap_continuation);
+     }
+ }
++
++test "Terminal: scrollUp in left/right margins drops a selection it splits" {
++    const Selection = @import("Selection.zig");
++    const alloc = testing.allocator;
++    var t = try init(testing.io, alloc, .{ .rows = 4, .cols = 10 });
++    defer t.deinit(alloc);
++    try t.printString("ABCDEFGHIJ\n1122FGHIJ\nthird\nlast");
++    t.modes.set(.enable_left_and_right_margin, true);
++    t.setLeftAndRightMargin(4, 10);
++    const s = t.screens.active;
++
++    // "22FGH": across the left margin, so SU would move only part of it.
++    try s.select(Selection.init(
++        s.pages.pin(.{ .active = .{ .x = 2, .y = 1 } }).?,
++        s.pages.pin(.{ .active = .{ .x = 6, .y = 1 } }).?,
++        false,
++    ));
++    try t.scrollUp(1);
++    try testing.expect(s.selection.?.start().garbage);
++    try testing.expect(s.selection.?.end().garbage);
++    s.clearGarbageSelection();
++
++    // "GHI", inside the margins, moves up with its text.
++    try s.select(Selection.init(
++        s.pages.pin(.{ .active = .{ .x = 4, .y = 1 } }).?,
++        s.pages.pin(.{ .active = .{ .x = 6, .y = 1 } }).?,
++        false,
++    ));
++    const before = try s.selectionString(alloc, .{ .sel = s.selection.? });
++    defer alloc.free(before);
++    try t.scrollUp(1);
++    s.clearGarbageSelection();
++    const after = try s.selectionString(alloc, .{ .sel = s.selection.? });
++    defer alloc.free(after);
++    try testing.expectEqualStrings(before, after);
++    try testing.expectEqual(0, s.pages.pointFromPin(.active, s.selection.?.start()).?.active.y);
++}
++
++test "Terminal: scrollUp in a top region keeps a selection below it" {
++    const Selection = @import("Selection.zig");
++    const alloc = testing.allocator;
++    var t = try init(testing.io, alloc, .{ .rows = 4, .cols = 10 });
++    defer t.deinit(alloc);
++    try t.printString("first\nsecond\nthird\nlast");
++    const s = t.screens.active;
++    try s.select(Selection.init(
++        s.pages.pin(.{ .active = .{ .x = 0, .y = 3 } }).?,
++        s.pages.pin(.{ .active = .{ .x = 3, .y = 3 } }).?,
++        false,
++    ));
++    t.setTopAndBottomMargin(1, 2);
++    try t.scrollUp(1);
++    try t.scrollUp(1);
++    s.clearGarbageSelection();
++    const str = try s.selectionString(alloc, .{ .sel = s.selection.? });
++    defer alloc.free(str);
++    try testing.expectEqualStrings("last", str);
++}
++
++test "Terminal: full-screen alternate linefeed keeps kitty placement pins" {
++    const alloc = testing.allocator;
++    var t = try init(testing.io, alloc, .{ .rows = 4, .cols = 10 });
++    defer t.deinit(alloc);
++    try t.switchScreenMode(.@"1049", true);
++    try t.printString("1A\n2B\n3C\n4D");
++    const s = t.screens.active;
++    const placed = try s.pages.trackPin(s.pages.pin(.{ .active = .{} }).?);
++    defer s.pages.untrackPin(placed);
++    s.pages.markKittyPin(placed);
++    const other = try s.pages.trackPin(s.pages.pin(.{ .active = .{} }).?);
++    defer s.pages.untrackPin(other);
++
++    try t.index();
++    try testing.expect(!placed.garbage);
++    try testing.expect(other.garbage);
++}
++
++test "Terminal: insertLines leaves kitty placement pins and moves others" {
++    const alloc = testing.allocator;
++    var t = try init(testing.io, alloc, .{ .rows = 4, .cols = 10 });
++    defer t.deinit(alloc);
++    try t.printString("1A\n2B\n3C\n4D");
++    const s = t.screens.active;
++    const placed = try s.pages.trackPin(s.pages.pin(.{ .active = .{ .y = 1 } }).?);
++    defer s.pages.untrackPin(placed);
++    s.pages.markKittyPin(placed);
++    const other = try s.pages.trackPin(s.pages.pin(.{ .active = .{ .y = 1 } }).?);
++    defer s.pages.untrackPin(other);
++
++    t.setCursorPos(2, 1);
++    t.insertLines(1);
++    try testing.expectEqual(1, s.pages.pointFromPin(.active, placed.*).?.active.y);
++    try testing.expectEqual(2, s.pages.pointFromPin(.active, other.*).?.active.y);
++}
+diff --git i/src/terminal/c/terminal.zig w/src/terminal/c/terminal.zig
 index 035b0cf..f3838a9 100644
---- a/src/terminal/c/terminal.zig
-+++ b/src/terminal/c/terminal.zig
+--- i/src/terminal/c/terminal.zig
++++ w/src/terminal/c/terminal.zig
 @@ -1071,6 +1071,14 @@ pub fn vt_write(
      const wrapper = terminal_ orelse return;
      const ptr = ptr_ orelse return;
@@ -248,3 +707,40 @@ index 035b0cf..f3838a9 100644
  
      return .success;
  }
+diff --git i/src/terminal/kitty/graphics_storage.zig w/src/terminal/kitty/graphics_storage.zig
+index e6d2e0a..fc34fba 100644
+--- i/src/terminal/kitty/graphics_storage.zig
++++ w/src/terminal/kitty/graphics_storage.zig
+@@ -534,6 +534,7 @@ pub const ImageStorage = struct {
+             },
+         };
+ 
++        if (p.location == .pin) s.pages.markKittyPin(p.location.pin);
+         const gop = try self.placements.getOrPut(alloc, key);
+         if (gop.found_existing) {
+             gop.value_ptr.deinit(s);
+@@ -1925,10 +1926,12 @@ pub const ImageStorage = struct {
+         /// once, after the scroll's row operations complete.
+         pub fn end(self: *ScrollMargins) void {
+             for (self.restores.items) |restore| {
++                const kitty_placement = restore.pin.kitty_placement;
+                 restore.pin.* = self.screen.pages.pin(.{ .active = .{
+                     .x = restore.x,
+                     .y = restore.y,
+                 } }) orelse continue;
++                restore.pin.kitty_placement = kitty_placement;
+             }
+             self.restores.deinit(self.screen.alloc);
+         }
+diff --git i/src/terminal/snapshot/kitty.zig w/src/terminal/snapshot/kitty.zig
+index 7368c9f..33b798f 100644
+--- i/src/terminal/snapshot/kitty.zig
++++ w/src/terminal/snapshot/kitty.zig
+@@ -1612,6 +1612,7 @@ const DecodedPlacement = struct {
+                     .y = pin.y,
+                     .x = pin.x,
+                 }) };
++                screen.pages.markKittyPin(placement.location.pin);
+             },
+         }
+         errdefer placement.deinit(screen);
