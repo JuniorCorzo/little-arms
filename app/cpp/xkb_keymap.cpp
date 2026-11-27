@@ -1,7 +1,9 @@
 #include "xkb_keymap.h"
 
+#include <QAbstractEventDispatcher>
 #include <QChar>
 #include <QGuiApplication>
+#include <QTimer>
 #include <QtGui/qguiapplication_platform.h>
 
 #include <xkbcommon/xkbcommon.h>
@@ -9,6 +11,7 @@
 #include <wayland-client.h>
 #endif
 
+#include <algorithm>
 #include <cstring>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -49,13 +52,37 @@ bool sameLetter(char32_t a, char32_t b)
 } // namespace
 
 #if QT_CONFIG(wayland)
-// The wl_keyboard listener. Only the keymap and the modifiers (which carry
-// the layout) matter; the keys themselves come through Qt.
+// The listeners for our registry, seat and keyboard. Of the keyboard, only
+// the keymap and the modifiers (which carry the layout) matter; the keys
+// themselves come through Qt.
 struct XkbKeymapListener
 {
+    static void global(void *data, wl_registry *, uint32_t name, const char *interface, uint32_t version)
+    {
+        if (std::strcmp(interface, wl_seat_interface.name) == 0)
+            static_cast<XkbKeymap *>(data)->bindSeat(name, version);
+    }
+    static void globalRemove(void *data, wl_registry *, uint32_t name)
+    {
+        auto *self = static_cast<XkbKeymap *>(data);
+        if (self->m_seat && name == self->m_seatName)
+            self->dropSeat();
+    }
+    static constexpr wl_registry_listener registryListener = {global, globalRemove};
+
+    static void capabilities(void *data, wl_seat *, uint32_t capabilities)
+    {
+        auto *self = static_cast<XkbKeymap *>(data);
+        self->m_capabilitiesKnown = true;
+        self->followKeyboard(capabilities & WL_SEAT_CAPABILITY_KEYBOARD);
+    }
+    static void name(void *, wl_seat *, const char *) {}
+    static constexpr wl_seat_listener seatListener = {capabilities, name};
+
     static void keymap(void *data, wl_keyboard *, uint32_t format, int32_t fd, uint32_t size)
     {
         auto *self = static_cast<XkbKeymap *>(data);
+        self->m_keymapKnown = true;
         if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
             close(fd);
             self->setKeymap(nullptr);
@@ -88,8 +115,7 @@ struct XkbKeymapListener
         static_cast<XkbKeymap *>(data)->updateMask(depressed, latched, locked, group);
     }
     static void repeatInfo(void *, wl_keyboard *, int32_t, int32_t) {}
-
-    static constexpr wl_keyboard_listener listener = {keymap, enter, leave, key, modifiers, repeatInfo};
+    static constexpr wl_keyboard_listener keyboardListener = {keymap, enter, leave, key, modifiers, repeatInfo};
 };
 #endif
 
@@ -108,38 +134,50 @@ XkbKeymap::XkbKeymap()
         connectWayland();
 }
 
-// A wl_keyboard of our own, on a queue of our own so Qt never dispatches its
-// events. Qt reads the socket (its event thread does, through
-// wl_display_prepare_read and read_events), which sorts our events onto our
-// queue; we dispatch them, without blocking, when a key arrives. Our events
-// were sent before the key Qt is handing us, so they're already read.
+// A registry, seat and keyboard of our own, on a queue of our own so Qt
+// never dispatches their events. Qt's event thread reads the socket, which
+// sorts our events onto our queue, and wakes the GUI thread to dispatch its
+// own. We dispatch ours, without blocking, each time the event loop is about
+// to sleep and when a key arrives, so a key that comes after the keymap
+// finds it. Nothing here waits for the compositor.
+//
+// Qt's seat is the first one announced, and so is ours. Its own wl_seat
+// proxy can't be listened to a second time, and the capabilities are what
+// say when a keyboard comes and goes.
 void XkbKeymap::connectWayland()
 {
 #if QT_CONFIG(wayland)
     auto *wayland = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
-    // Asking a seat that never had a keyboard for one is a protocol error,
-    // which would end the connection, so only ask when Qt has one.
-    if (!wayland || !wayland->display() || !wayland->seat() || !wayland->keyboard())
+    if (!wayland || !wayland->display())
         return;
     m_display = wayland->display();
     m_queue = wl_display_create_queue(m_display);
     if (!m_queue)
         return;
-    // A wrapper puts the new keyboard on our queue without touching the
-    // queue of Qt's seat.
-    auto *seat = static_cast<wl_seat *>(wl_proxy_create_wrapper(wayland->seat()));
-    if (!seat) {
+    // A wrapper puts the registry on our queue without touching the
+    // display's default queue, which is Qt's.
+    auto *display = static_cast<wl_display *>(wl_proxy_create_wrapper(m_display));
+    if (!display) {
         wl_event_queue_destroy(m_queue);
         m_queue = nullptr;
         return;
     }
-    wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(seat), m_queue);
-    m_keyboard = wl_seat_get_keyboard(seat);
-    wl_proxy_wrapper_destroy(seat);
-    wl_keyboard_add_listener(m_keyboard, &XkbKeymapListener::listener, this);
-    // One round trip, the first time a key arrives, so that key already
-    // has the keymap. It dispatches only our queue.
-    wl_display_roundtrip_queue(m_display, m_queue);
+    wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(display), m_queue);
+    m_registry = wl_display_get_registry(display);
+    wl_proxy_wrapper_destroy(display);
+    wl_registry_add_listener(m_registry, &XkbKeymapListener::registryListener, this);
+    wl_display_flush(m_display);
+
+    m_poll = new QTimer(qGuiApp);
+    m_poll->setInterval(10);
+    QObject::connect(m_poll, &QTimer::timeout, m_poll, [this] {
+        readPending();
+        if (!awaitingReplies() || m_waited.hasExpired(5000))
+            m_poll->stop();
+    });
+    waitForReplies();
+    if (auto *dispatcher = QAbstractEventDispatcher::instance(qGuiApp->thread()))
+        m_beforeBlock = QObject::connect(dispatcher, &QAbstractEventDispatcher::aboutToBlock, m_poll, [this] { readPending(); });
     QObject::connect(qGuiApp, &QCoreApplication::aboutToQuit, qGuiApp, [this] { disconnectWayland(); });
 #endif
 }
@@ -147,12 +185,14 @@ void XkbKeymap::connectWayland()
 void XkbKeymap::disconnectWayland()
 {
 #if QT_CONFIG(wayland)
-    if (m_keyboard) {
-        if (wl_keyboard_get_version(m_keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
-            wl_keyboard_release(m_keyboard);
-        else
-            wl_keyboard_destroy(m_keyboard);
-        m_keyboard = nullptr;
+    QObject::disconnect(m_beforeBlock);
+    if (m_poll)
+        m_poll->stop();
+    if (m_seat)
+        dropSeat();
+    if (m_registry) {
+        wl_registry_destroy(m_registry);
+        m_registry = nullptr;
     }
     if (m_queue) {
         wl_event_queue_destroy(m_queue);
@@ -163,14 +203,94 @@ void XkbKeymap::disconnectWayland()
 #endif
 }
 
+#if QT_CONFIG(wayland)
+void XkbKeymap::bindSeat(uint32_t name, uint32_t version)
+{
+    if (m_seat)
+        return;
+    // Version 5 for release; 7 for keymaps mapped read-only, which the
+    // listener already maps private.
+    m_seat = static_cast<wl_seat *>(wl_registry_bind(m_registry, name, &wl_seat_interface, std::min(version, 7u)));
+    m_seatName = name;
+    m_capabilitiesKnown = false;
+    wl_seat_add_listener(m_seat, &XkbKeymapListener::seatListener, this);
+    waitForReplies();
+}
+
+void XkbKeymap::dropSeat()
+{
+    releaseKeyboard();
+    if (wl_seat_get_version(m_seat) >= WL_SEAT_RELEASE_SINCE_VERSION)
+        wl_seat_release(m_seat);
+    else
+        wl_seat_destroy(m_seat);
+    m_seat = nullptr;
+    m_seatName = 0;
+}
+
+// The seat's keyboard comes and goes with its capability: a keyboard
+// unplugged and plugged back in, or a different one, comes back as a new
+// wl_keyboard with its own keymap. Asking a seat that has never had a
+// keyboard for one is a protocol error, so this waits for it to say so.
+void XkbKeymap::followKeyboard(bool present)
+{
+    if (present && !m_keyboard) {
+        m_keyboard = wl_seat_get_keyboard(m_seat);
+        m_keymapKnown = false;
+        wl_keyboard_add_listener(m_keyboard, &XkbKeymapListener::keyboardListener, this);
+        waitForReplies();
+    } else if (!present && m_keyboard) {
+        releaseKeyboard();
+    }
+}
+
+void XkbKeymap::releaseKeyboard()
+{
+    if (m_keyboard) {
+        if (wl_keyboard_get_version(m_keyboard) >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
+            wl_keyboard_release(m_keyboard);
+        else
+            wl_keyboard_destroy(m_keyboard);
+        m_keyboard = nullptr;
+    }
+    // Until the next keyboard's keymap arrives, keys go by what they type.
+    setKeymap(nullptr);
+}
+#endif
+
+void XkbKeymap::waitForReplies()
+{
+    if (m_poll && !m_poll->isActive()) {
+        m_waited.start();
+        m_poll->start();
+    }
+}
+
+// Whether the compositor still owes us a seat, its capabilities, or the
+// keyboard's keymap.
+bool XkbKeymap::awaitingReplies() const
+{
+    return m_queue && (!m_seat || !m_capabilitiesKnown || (m_keyboard && !m_keymapKnown));
+}
+
 void XkbKeymap::readPending()
 {
 #if QT_CONFIG(wayland)
-    if (m_queue && wl_display_dispatch_queue_pending(m_display, m_queue) < 0) {
+    if (!m_queue)
+        return;
+    const int dispatched = wl_display_dispatch_queue_pending(m_display, m_queue);
+    if (dispatched < 0) {
         // The connection is broken, and Qt is about to find out too.
+        QObject::disconnect(m_beforeBlock);
+        m_poll->stop();
         m_keyboard = nullptr;
+        m_seat = nullptr;
+        m_registry = nullptr;
         m_queue = nullptr;
         setKeymap(nullptr);
+    } else if (dispatched > 0) {
+        // The listeners may have asked for a seat or keyboard.
+        wl_display_flush(m_display);
     }
 #endif
 }

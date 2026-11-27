@@ -2131,6 +2131,8 @@ void TerminalItem::updateHoverLink()
 void TerminalItem::focusInEvent(QFocusEvent *event)
 {
     QQuickItem::focusInEvent(event);
+    // Ask the compositor for the keymap now, so it's there by the first key.
+    XkbKeymap::instance();
     update();
 }
 

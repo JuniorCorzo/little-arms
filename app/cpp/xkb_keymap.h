@@ -1,26 +1,35 @@
 #pragma once
 
+#include <QElapsedTimer>
+#include <QMetaObject>
+
 #include <cstdint>
 
+class QTimer;
 struct xkb_context;
 struct xkb_keymap;
 struct xkb_state;
 struct wl_display;
 struct wl_event_queue;
 struct wl_keyboard;
+struct wl_registry;
+struct wl_seat;
 
 // The keyboard's XKB keymap, which says what each key types at each level
-// of each layout. Qt keeps its own copy private, so on Wayland this asks the
-// compositor for one of its own, on a second wl_keyboard with its own event
-// queue, and follows its layout through the modifiers events.
+// of each layout. Qt keeps its own copy private, so on Wayland this binds
+// the seat a second time, on an event queue of its own, takes a wl_keyboard
+// whenever the seat has one, and follows its layout through the modifiers
+// events. Nothing waits on the compositor: until the keymap arrives, and
+// while the seat has no keyboard, there's none.
 //
 // On XCB and offscreen there's no keymap, and callers fall back to guessing
 // from what the keys type.
 class XkbKeymap
 {
 public:
-    // The app's keymap. Connects to the compositor on first use, so call it
-    // only once QGuiApplication is up.
+    // The app's keymap. Asks the compositor for it on first use, so call it
+    // only once QGuiApplication is up, and early, so it's there by the
+    // first key.
     static XkbKeymap &instance();
 
     // Whether there's a keymap to ask, after reading what the compositor
@@ -51,6 +60,12 @@ private:
     void connectWayland();
     void disconnectWayland();
     void readPending();
+    void bindSeat(uint32_t name, uint32_t version);
+    void dropSeat();
+    void followKeyboard(bool present);
+    void releaseKeyboard();
+    void waitForReplies();
+    bool awaitingReplies() const;
     bool keyTypes(uint32_t keycode, char32_t c) const;
     bool otherKeyTypes(uint32_t keycode, char32_t c) const;
     bool evdevName(uint32_t keycode);
@@ -64,7 +79,18 @@ private:
 
     wl_display *m_display = nullptr;
     wl_event_queue *m_queue = nullptr;
+    wl_registry *m_registry = nullptr;
+    wl_seat *m_seat = nullptr;
+    uint32_t m_seatName = 0;
+    bool m_capabilitiesKnown = false;
     wl_keyboard *m_keyboard = nullptr;
+    bool m_keymapKnown = false;
+
+    // Reads our queue while a reply is due, in case nothing else wakes the
+    // event loop, and gives up after a while.
+    QTimer *m_poll = nullptr;
+    QElapsedTimer m_waited;
+    QMetaObject::Connection m_beforeBlock;
 
     friend struct XkbKeymapListener;
 };
