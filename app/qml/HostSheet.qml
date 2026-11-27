@@ -31,10 +31,18 @@ Item {
         probedHostId = "";
         saveError = "";
         saving = false;
+        form.contentY = 0;
         open = true;
         (editing ? nameField : addressField).input.forceActiveFocus();
     }
     function hide() { open = false; closed(); }
+    function revealResult() {
+        if (!checkResult.visible || form.contentHeight <= form.height) return;
+        form.contentY = Math.max(0, form.contentHeight - form.height);
+    }
+    onCheckStateChanged: if (checkState) Qt.callLater(revealResult)
+    onCheckTextChanged: if (checkText) Qt.callLater(revealResult)
+    onSaveErrorChanged: if (saveError) Qt.callLater(revealResult)
 
     // A name from the address when none is given: the host part, short.
     function guessName(address) {
@@ -55,10 +63,21 @@ Item {
     // Plain HTTP to a public address lets anyone in, as Rex warns.
     readonly property bool looksOpen: {
         const a = addressField.text.trim();
-        if (!/^http:\/\//.test(a) && !/^[^/:]+:\d+$/.test(a)) return false;
-        const host = a.replace(/^http:\/\//, "").replace(/^[^@]*@/, "").split(/[:/]/)[0];
+        if (!/^http:\/\//i.test(a) && !/^(\[[^\]]+\]|[^/:]+):\d+$/.test(a)) return false;
+        const authority = a.replace(/^http:\/\//i, "").replace(/^[^@/]*@/, "").split("/")[0].toLowerCase();
+        if (authority.startsWith("[")) {
+            const end = authority.indexOf("]");
+            const raw = (end > 0 ? authority.slice(1, end) : authority.slice(1)).split("%")[0];
+            // IPv6 loopback (::1 / ::ffff:127.*), unique-local (fc00::/7, incl. Tailscale), and link-local (fe80::/10).
+            return raw !== "::1"
+                && !/^(0+:){7}0*1$/.test(raw)
+                && !/^::ffff:127\./.test(raw)
+                && !/^f[cd][0-9a-f]{2}:/.test(raw)
+                && !/^fe[89ab][0-9a-f]:/.test(raw);
+        }
+        const host = authority.split(":")[0];
         return !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host)
-            && !/\.ts\.net$/.test(host) && !/\.local$/.test(host);
+            && !/\.(localhost|ts\.net|local)$/.test(host);
     }
 
     function check() {
@@ -208,6 +227,8 @@ Item {
             clip: true
             interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
+            onContentHeightChanged: if (sheet.checkState || sheet.saveError) Qt.callLater(sheet.revealResult)
+            onHeightChanged: if (sheet.checkState || sheet.saveError) Qt.callLater(sheet.revealResult)
         Column {
             id: column
             width: form.width
@@ -306,9 +327,11 @@ Item {
 
             // Connection check result.
             Row {
+                id: checkResult
                 visible: sheet.checkState !== "" || sheet.saveError !== ""
                 width: parent.width
                 spacing: 7
+                onImplicitHeightChanged: if (visible) Qt.callLater(sheet.revealResult)
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 8; height: 8; radius: 4
@@ -319,6 +342,7 @@ Item {
                     width: parent.width - 15
                     wrapMode: Text.Wrap
                     text: sheet.saveError || sheet.checkText
+                    textFormat: Text.PlainText
                     color: Style.t.textSecondary
                     font.family: Style.uiFont
                     font.pixelSize: 12

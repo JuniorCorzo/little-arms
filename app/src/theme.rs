@@ -180,8 +180,10 @@ fn resolve_ghostty_include(base_dir: &std::path::Path, spec: &str) -> Option<Pat
         return None;
     }
     if let Some(rest) = path_str.strip_prefix("~/") {
-        let home = std::env::var_os("HOME")?;
-        return Some(PathBuf::from(home).join(rest));
+        let mut expanded = std::env::var_os("HOME")?;
+        expanded.push("/");
+        expanded.push(rest);
+        return Some(PathBuf::from(expanded));
     }
     let p = PathBuf::from(path_str);
     if p.is_absolute() {
@@ -963,6 +965,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(20));
+        // `~//...` preserves `$HOME` instead of letting PathBuf::join treat `/...` as absolute.
+        let home_expanded = resolve_ghostty_include(&dir, "~//configs/a").unwrap();
+        let home = std::env::var_os("HOME").unwrap();
+        assert!(home_expanded.as_os_str().as_encoded_bytes().starts_with(home.as_encoded_bytes()));
+        assert!(home_expanded.to_string_lossy().ends_with("//configs/a"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
