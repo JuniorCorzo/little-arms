@@ -233,7 +233,7 @@ Item {
                                 if (mouse.button === Qt.MiddleButton)
                                     Workspace.runAction("client.tab.close", JSON.stringify({ window_id: tab.modelData.window_id }));
                                 else {
-                                    if (!tab.active) Nav.focusWindow(bar.currentSessionId, tab.modelData.window_id);
+                                    if (!tab.active || Nav.pending) Nav.focusWindow(bar.currentSessionId, tab.modelData.window_id);
                                 }
                             }
                         }

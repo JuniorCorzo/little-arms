@@ -262,8 +262,11 @@ Item {
         return false;
     }
 
+    // Set while a switch hands the keyboard back to a field: the new tab's
+    // pane doesn't take it from there.
+    property bool holdFocus: false
     function focusActive() {
-        if (inputBlocked) return;
+        if (inputBlocked || holdFocus) return;
         // A pane's menu keeps the keyboard until it closes.
         for (let i = 0; i < repeater.count; i++) {
             const c = repeater.itemAt(i);

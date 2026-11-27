@@ -1074,9 +1074,17 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 }
             }
             if (const int col = int(cells.size()); rowSelected && col >= rowSel.start_x && col <= rowSel.end_x) {
-                cell.bg = selectionBg;
-                cell.hasBg = true;
-                fg = readableOn(fg, selectionBg, defaultFg);
+                if (cell.hasBg && cell.bg.rgb() == selectionBg.rgb()) {
+                    // The cell is already the selection's color: swap its
+                    // colors instead, so the selection still shows.
+                    const QColor bg = cell.bg;
+                    cell.bg = QColor(fg.rgb());
+                    fg = bg;
+                } else {
+                    cell.bg = selectionBg;
+                    cell.hasBg = true;
+                    fg = readableOn(fg, selectionBg, defaultFg);
+                }
             }
             cell.style.fg = fg;
             cells.push_back(std::move(cell));

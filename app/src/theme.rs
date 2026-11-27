@@ -509,7 +509,12 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
     // the background, which hides every selection. Use a shade of the text.
     let selection = obj.get("selection").and_then(Value::as_str).unwrap_or("").to_string();
     if parse_rgb(&selection).is_none() || contrast(&selection, &card) < 1.25 {
-        obj.insert("selection".into(), mix(&card, &fg, 0.22).into());
+        // Further toward the text until it stands off the background.
+        let mut t = 0.22;
+        while t < 1.0 && contrast(&mix(&card, &fg, t), &card) < 1.25 {
+            t += 0.02;
+        }
+        obj.insert("selection".into(), mix(&card, &fg, t.min(1.0)).into());
     }
     // A glyph color for each palette tile, the way onAccent is for accent.
     let on_palette: Vec<Value> = obj["palette"]
@@ -625,6 +630,9 @@ mod tests {
         let sel = selection("#ffffff", "#111111", "#ffffff");
         assert!(contrast(&sel, "#ffffff") >= 1.25, "{sel}");
         assert!(contrast(&sel, "#111111") >= 4.5, "{sel}");
+        // A dim foreground mixes further, to clear the same floor.
+        let sel = selection("#000000", "#757575", "#000000");
+        assert!(contrast(&sel, "#000000") >= 1.25, "{sel}");
         // A real selection color stays.
         assert_eq!(selection("#0e1116", "#e7edf3", "#2b3a55"), "#2b3a55");
     }

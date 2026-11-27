@@ -446,7 +446,7 @@ Item {
                                         // hand the keyboard back now. Another tab
                                         // takes it when it shows, never the old one
                                         // in between.
-                                        if (row.selected) sidebar.focusReturned();
+                                        if (row.selected && !Nav.pending) sidebar.focusReturned();
                                         else Nav.focusWindow(group.sid, row.modelData.window_id);
                                     }
                                 }

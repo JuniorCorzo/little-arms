@@ -10,6 +10,9 @@ QtObject {
     // `windowId` is the tab expected to show, or "" when only the session
     // (or "some other tab") is known.
     signal switching(string sessionId, string windowId)
+    // A switch is on its way in (Main sets it). Clicking the tab still shown
+    // then is a move too: back to it.
+    property bool pending: false
 
     function focusWindow(sessionId, windowId) {
         switching(sessionId, windowId);

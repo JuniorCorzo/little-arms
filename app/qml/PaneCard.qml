@@ -87,7 +87,9 @@ Item {
             console.warn("little-arms: the pane is too small to split");
             return;
         }
-        Workspace.runAction(name, JSON.stringify({ block_id: card.blockId }));
+        // Through the window, which holds the keyboard while a split moves
+        // focus to the new pane.
+        Nav.run(name, { block_id: card.blockId });
     }
 
     HoverHandler {
@@ -135,7 +137,7 @@ Item {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             preventStealing: true
-            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
+            cursorShape: pressed && !card.filling ? Qt.ClosedHandCursor : Qt.ArrowCursor
             onPressed: mouse => {
                 if (!card.focused) Workspace.focusBlock(card.blockId);
                 if (!card.filling) card.headerPressed(mapToItem(card.parent, mouse.x, mouse.y));
@@ -157,7 +159,8 @@ Item {
         }
         Rectangle {
             id: handle
-            readonly property bool shown: handleHover.hovered || drag.pressed
+            // Not while it fills the area: it can't be moved then.
+            readonly property bool shown: (handleHover.hovered || drag.pressed) && !card.filling
             x: 6
             anchors.verticalCenter: parent.verticalCenter
             width: titleText.x + titleText.width + 9 - x

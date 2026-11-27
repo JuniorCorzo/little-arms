@@ -84,15 +84,22 @@ Window {
         Keys.onPressed: event => event.accepted = true
     }
     Timer { id: parkTimeout; onTriggered: root.endSwitch() }
-    function parkKeyboard(sessionId, windowId) {
+    // `focusMoves`: the target is unknown but focus will leave this pane
+    // (a split, Undo Close), so a new focused pane counts as arrived too.
+    function parkKeyboard(sessionId, windowId, focusMoves) {
         const s = Workspace.sessionId, w = view ? view.active_window_id : "";
-        // Already there: nothing to wait for.
-        if (windowId ? (sessionId === s && windowId === w) : (sessionId !== "" && sessionId === s)) return;
+        const prev = pendingSwitch;
+        // Already there: nothing to wait for. Unless another move is still
+        // on its way: then this one, back here, is the target now.
+        if (!prev && (windowId ? (sessionId === s && windowId === w) : (sessionId !== "" && sessionId === s))) return;
         const f = root.activeFocusItem;
         pendingSwitch = { session: sessionId, window: windowId, fromSession: s, fromWindow: w,
-                          restore: f && !root.terminalFocused && f !== root.contentItem ? f : null };
+                          fromBlock: panes.focusedBlockId, focusMoves: !!focusMoves,
+                          restore: prev ? prev.restore
+                                 : f && !root.terminalFocused && f !== root.contentItem ? f : null };
         keyPark.forceActiveFocus();
-        parkTimeout.interval = windowId || sessionId ? 5000 : 2000;
+        // A split or Undo Close that changes nothing shouldn't hold long.
+        parkTimeout.interval = windowId || sessionId ? 5000 : focusMoves ? 1000 : 2000;
         parkTimeout.restart();
     }
     function checkSwitch() {
@@ -104,7 +111,8 @@ Window {
         // moment while it loads).
         const arrived = w !== "" && (p.window ? (s === p.session && w === p.window)
                       : p.session ? s === p.session
-                      : (s !== p.fromSession || w !== p.fromWindow));
+                      : (s !== p.fromSession || w !== p.fromWindow
+                         || (p.focusMoves && panes.focusedBlockId !== "" && panes.focusedBlockId !== p.fromBlock)));
         if (arrived) endSwitch();
     }
     function endSwitch() {
@@ -112,15 +120,20 @@ Window {
         if (!p) return;
         pendingSwitch = null;
         parkTimeout.stop();
-        // Back to the field that had the keyboard (a sheet's address, say)
-        // if it's still there; else to the panes.
         // Not if something took the keyboard meanwhile (Settings, say).
-        Qt.callLater(() => {
-            if (!keyPark.focus) return;
-            if (p.restore && p.restore.visible && p.restore.enabled) p.restore.forceActiveFocus();
-            else refocus();
-        });
+        if (!keyPark.focus) return;
+        // Back to the field that had the keyboard (a sheet's address, say)
+        // if it's still there, and the new tab's pane leaves it there;
+        // else to the panes.
+        if (p.restore && p.restore.visible && p.restore.enabled) {
+            p.restore.forceActiveFocus();
+            restoreHold.restart();
+        } else {
+            Qt.callLater(() => { if (keyPark.focus) refocus(); });
+        }
     }
+    Timer { id: restoreHold; interval: 150 }
+    Binding { target: Nav; property: "pending"; value: root.switchPending }
     Connections {
         target: Nav
         function onSwitching(sessionId, windowId) { root.parkKeyboard(sessionId, windowId); }
@@ -365,6 +378,14 @@ Window {
             else settingsWindow.show(setting.page);
             return;
         }
+        // A split needs room for a usable terminal on each side, judged from
+        // the pane's place in the layout (the pane area's check, which the
+        // pane's own buttons use too).
+        if (name.startsWith("pane.split") && !(args && args.block_id)
+                && !panes.splitRoom(root.keyboardBlockId || panes.focusedBlockId, name)) {
+            console.warn("little-arms: the pane is too small to split");
+            return;
+        }
         // Moving to (or making) another tab or session by shortcut: hold
         // the keyboard until it shows, so keys don't reach the one leaving.
         // Where the target can be worked out, a move that changes nothing
@@ -381,18 +402,13 @@ Window {
             if (tabs[i] && i !== at) parkKeyboard(Workspace.sessionId, tabs[i].window_id);
         } else if ((name === "session.next" || name === "session.previous") && sessions.length > 1) {
             parkKeyboard("", "");
+        } else if (name.startsWith("pane.split") || name === "client.undo_close") {
+            // Focus moves to the new pane (or the pane or tab brought back).
+            parkKeyboard("", "", true);
         } else if (name === "session.new"
                    || (name === "client.tab.new" && !(args && args.session_id && args.session_id !== Workspace.sessionId))) {
             // A tab made in another session doesn't show, so nothing waits.
             parkKeyboard("", "");
-        }
-        // A split needs room for a usable terminal on each side, judged from
-        // the pane's place in the layout (the pane area's check, which the
-        // pane's own buttons use too).
-        if (name.startsWith("pane.split") && !(args && args.block_id)
-                && !panes.splitRoom(root.keyboardBlockId || panes.focusedBlockId, name)) {
-            console.warn("little-arms: the pane is too small to split");
-            return;
         }
         Workspace.runAction(name, JSON.stringify(args || {}));
     }
@@ -530,6 +546,7 @@ Window {
         leaderActive: root.leaderActive
         inputBlocked: root.modalOpen
         inputHeld: root.switchPending
+        holdFocus: restoreHold.running
         // Nor its buttons, dividers or drags: they'd act on the tab leaving.
         enabled: !root.overlayOpen && !root.switchPending
         onLeaderKey: (text, key, modifiers) => root.leaderKey(text, key, modifiers)
