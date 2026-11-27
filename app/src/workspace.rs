@@ -1475,16 +1475,21 @@ impl State {
         // going down its own header too (about 4 rows at usual fonts).
         // A pane that hasn't reported its grid yet (one just split off) is
         // estimated from its place in the layout.
-        let size = focused.as_deref().and_then(|b| match self.sizes.get(b) {
-            // A zoomed pane shows the whole tab, but Rex unzooms it to split
-            // its own space: size it by its share of the tab instead.
-            Some(&(cols, rows, _, _)) => Some(
+        // A report from before the layout last changed (a split just
+        // made) can be too big, so the smaller of the two counts.
+        let size = focused.as_deref().and_then(|b| {
+            let reported = self.sizes.get(b).map(|&(cols, rows, _, _)| {
+                // A zoomed pane shows the whole tab, but Rex unzooms it to
+                // split its own space: size it by its share of the tab.
                 match zoomed_share(&self.views.get(&s).cloned().unwrap_or(Value::Null), b) {
                     Some((w, h)) => ((cols as f64 * w) as i32, (rows as f64 * h) as i32),
                     None => (cols, rows),
-                },
-            ),
-            None => self.estimated_size(&s, b),
+                }
+            });
+            match (reported, self.estimated_size(&s, b)) {
+                (Some(r), Some(e)) => Some((r.0.min(e.0), r.1.min(e.1))),
+                (r, e) => r.or(e),
+            }
         });
         if name.starts_with("pane.split")
             && let Some((cols, rows)) = size

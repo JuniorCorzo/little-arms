@@ -81,6 +81,9 @@ Item {
     // Asked before a split from this pane's own buttons and menu; the pane
     // area answers whether the split leaves both halves usable.
     property var splitAllowed: name => true
+    // Asks Rex to focus this pane; the pane area keeps the requests in order
+    // and knows which one is still on its way.
+    property var requestFocus: id => Workspace.focusBlock(id)
     // Held during a tab switch: the terminal takes no keys, clicks or focus.
     property bool inputHeld: false
     function act(name) {
@@ -94,7 +97,7 @@ Item {
 
     HoverHandler {
         id: hover
-        onHoveredChanged: if (hovered && Prefs.focusFollowsMouse && card.hoverFocus && !card.focused) Workspace.focusBlock(card.blockId)
+        onHoveredChanged: if (hovered && Prefs.focusFollowsMouse && card.hoverFocus) card.requestFocus(card.blockId)
     }
 
     Rectangle {
@@ -139,7 +142,7 @@ Item {
             preventStealing: true
             cursorShape: pressed && !card.filling ? Qt.ClosedHandCursor : Qt.ArrowCursor
             onPressed: mouse => {
-                if (!card.focused) Workspace.focusBlock(card.blockId);
+                card.requestFocus(card.blockId);
                 if (!card.filling) card.headerPressed(mapToItem(card.parent, mouse.x, mouse.y));
             }
             onPositionChanged: mouse => card.headerDragged(mapToItem(card.parent, mouse.x, mouse.y))
@@ -290,7 +293,7 @@ Item {
         onPasteRequested: text => card.paste(text)
         onLinkActivated: url => Workspace.openLink(card.blockId, url)
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
-        onActiveFocusChanged: if (activeFocus && !card.focused) Workspace.focusBlock(card.blockId)
+        onActiveFocusChanged: if (activeFocus) card.requestFocus(card.blockId)
         onGridChanged: resizeTimer.restart()
         onContextMenuRequested: (x, y) => {
             paneMenu.items = [

@@ -274,9 +274,11 @@ Item {
             const c = repeater.itemAt(i);
             if (c && c.menuOpen) return;
         }
+        // The pane asked for, while Rex's view hasn't caught up with it.
+        const target = pendingFocus || focusedBlockId;
         for (let i = 0; i < repeater.count; i++) {
             const card = repeater.itemAt(i);
-            if (card && card.blockId === focusedBlockId) {
+            if (card && card.blockId === target) {
                 card.takeFocus();
                 return;
             }
@@ -284,8 +286,31 @@ Item {
     }
     // Rex moved focus: the keyboard follows, unless a switch just handed it
     // to a field (an explicit refocus still goes through).
-    function followFocus() { if (!holdFocus) focusActive(); }
-    onFocusedBlockIdChanged: Qt.callLater(followFocus)
+    function followFocus() { if (!holdFocus && pendingFocus === "") focusActive(); }
+    onFocusedBlockIdChanged: {
+        if (focusedBlockId === pendingFocus) {
+            pendingFocus = "";
+            pendingFocusTimer.stop();
+        }
+        Qt.callLater(followFocus);
+    }
+
+    // The pane we last asked Rex to focus, until its view says so. Views
+    // in between (an earlier move landing) don't pull the keyboard back,
+    // and a move back to the pane Rex still shows focused is still sent:
+    // the request before it is on its way.
+    property string pendingFocus: ""
+    Timer {
+        id: pendingFocusTimer
+        interval: 1000
+        onTriggered: { area.pendingFocus = ""; Qt.callLater(area.followFocus); }
+    }
+    function requestFocus(blockId) {
+        if (blockId === pendingFocus || (pendingFocus === "" && blockId === focusedBlockId)) return;
+        pendingFocus = blockId === focusedBlockId ? "" : blockId;
+        if (pendingFocus !== "") pendingFocusTimer.restart(); else pendingFocusTimer.stop();
+        Workspace.focusBlock(blockId);
+    }
 
     // For Rex-side checks on a pane that hasn't reported its grid yet.
     onWidthChanged: Workspace.setPaneArea(width, height)
@@ -679,6 +704,7 @@ Item {
             hoverFocus: !area.inputBlocked && !area.dragging
             inputHeld: area.inputHeld
             splitAllowed: name => area.splitRoom(blockId, name)
+            requestFocus: id => area.requestFocus(id)
             canDock: area.canDock
             // Floating the only tiled pane would leave nothing to dock back into.
             canFloat: area.tiledCount > 1

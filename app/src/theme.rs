@@ -480,15 +480,18 @@ fn state_text(fg: &str, color: &str, on: &[&str]) -> String {
     if reads(&c) {
         return c;
     }
-    let light = on.iter().map(|o| luminance(o)).sum::<f64>() / on.len().max(1) as f64 > 0.5;
-    let end = if light { "#000000" } else { "#ffffff" };
-    let mut t = 0.0;
-    loop {
-        let m = mix(&c, end, t);
-        if t >= 1.0 || reads(&m) {
-            return m;
-        }
-        t = (t + 0.05).min(1.0);
+    // Toward black and toward white: the first that reads everywhere, the
+    // nearer of the two if both do, else the end whose worst surface is
+    // best.
+    let worst = |c: &str| on.iter().map(|o| contrast(c, o)).fold(f64::INFINITY, f64::min);
+    let first_reading = |end: &str| {
+        (1..=20).map(|i| mix(&c, end, i as f64 / 20.0)).find(|m| reads(m)).map(|m| (contrast(&m, &c), m))
+    };
+    match (first_reading("#000000"), first_reading("#ffffff")) {
+        (Some((da, a)), Some((db, b))) => if da <= db { a } else { b },
+        (Some((_, a)), None) => a,
+        (None, Some((_, b))) => b,
+        (None, None) => if worst("#000000") >= worst("#ffffff") { "#000000".into() } else { "#ffffff".into() },
     }
 }
 
@@ -700,6 +703,17 @@ mod tests {
             for on in state_text_surfaces("#f0f0f0", "#f0f0f0", "#666666") {
                 assert!(contrast(c, &on) >= 4.5, "{k} {c} on {on}");
             }
+        }
+    }
+
+    #[test]
+    fn state_text_picks_the_end_that_reads() {
+        // Mid-grey cards and chrome with darker text: white misses on the
+        // chrome, black clears everywhere.
+        let t = surfaces("#7f7f7f", "#7b7b7b", "#626262", "#3262c0", &["#1b1e23", "#ef6b73"]);
+        let c = t["dangerText"].as_str().unwrap();
+        for on in state_text_surfaces("#7f7f7f", "#7b7b7b", "#626262") {
+            assert!(contrast(c, &on) >= 4.5, "{c} on {on}");
         }
     }
 
