@@ -16,12 +16,16 @@ Item {
     property string probedHostId: ""
     property string saveError: ""
     property bool saving: false
+    property int probeSeq: 0
+    property int saveSeq: 0
 
     visible: opacity > 0.01
     opacity: open ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: Style.ms(100); easing.type: Easing.OutCubic } }
 
     function show(rec) {
+        probeSeq++;
+        saveSeq++;
         record = rec || null;
         const r = record && record.record ? record.record : record;
         nameField.text = r && r.label ? r.label : "";
@@ -35,7 +39,7 @@ Item {
         open = true;
         (editing ? nameField : addressField).input.forceActiveFocus();
     }
-    function hide() { open = false; closed(); }
+    function hide() { probeSeq++; saveSeq++; open = false; closed(); }
     function revealResult() {
         if (!checkResult.visible || form.contentHeight <= form.height) return;
         const maxY = Math.max(0, form.contentHeight - form.height);
@@ -56,10 +60,11 @@ Item {
     function check() {
         const address = addressField.text.trim();
         if (!address) return;
+        const seq = ++probeSeq;
         checkState = "checking";
         checkText = "Reaching " + address + "…";
         Remote.probe(address, (ok, result) => {
-            if (addressField.text.trim() !== address) return;
+            if (seq !== probeSeq || !open || addressField.text.trim() !== address) return;
             if (ok) {
                 checkState = "ok";
                 const st = result.status || {};
@@ -80,9 +85,11 @@ Item {
         const address = addressField.text.trim();
         if (!address || saving) return;
         const label = nameField.text.trim() || guessName(address);
+        const seq = ++saveSeq;
         saving = true;
         saveError = "";
         Remote.saveHost(record && record.record ? record.record : null, label, address, probedHostId, (ok, result) => {
+            if (seq !== saveSeq || !open) return;
             saving = false;
             if (ok) hide();
             else saveError = Remote.errorText(result);
@@ -242,7 +249,7 @@ Item {
                     id: addressField
                     width: parent.width
                     placeholder: "studio.tail1234.ts.net, ssh://me@box, host:7297"
-                    onTextChanged: { sheet.checkState = ""; sheet.checkText = ""; sheet.probedHostId = ""; sheet.saveError = ""; }
+                    onTextChanged: { sheet.probeSeq++; sheet.checkState = ""; sheet.checkText = ""; sheet.probedHostId = ""; sheet.saveError = ""; }
                     onAccepted: sheet.checkState === "ok" ? sheet.save() : sheet.check()
                     KeyNavigation.tab: nameField.input
                 }

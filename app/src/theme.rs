@@ -149,23 +149,10 @@ fn xdg_config_home() -> Option<PathBuf> {
     std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".config"))
 }
 
-fn unquote_ghostty(raw: &str) -> String {
-    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
-        let mut out = String::with_capacity(raw.len() - 2);
-        let mut chars = raw[1..raw.len() - 1].chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    } else {
-        raw.to_string()
-    }
+fn unquote_ghostty(raw: &str) -> &str {
+    // Ghostty strips a matching outer pair of double quotes without
+    // interpreting backslash escapes inside them.
+    raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw)
 }
 
 fn resolve_ghostty_include(base_dir: &std::path::Path, spec: &str) -> Option<PathBuf> {
@@ -186,9 +173,9 @@ fn resolve_ghostty_include_with_home(
     };
     let unquoted = unquote_ghostty(after_q);
     let path_str = if had_outer_q {
-        unquoted.as_str()
+        unquoted
     } else {
-        unquoted.strip_prefix('?').unwrap_or(&unquoted)
+        unquoted.strip_prefix('?').unwrap_or(unquoted)
     };
     if path_str.is_empty() {
         return None;
@@ -226,9 +213,10 @@ fn parse_ghostty_file(path: &std::path::Path, points: &mut Option<f64>, includes
         let val = val.trim();
         match key {
             "font-size" => {
-                if val.is_empty() {
+                let unquoted = unquote_ghostty(val);
+                if unquoted.is_empty() {
                     *points = None;
-                } else if let Ok(p) = unquote_ghostty(val).trim().parse::<f64>()
+                } else if let Ok(p) = unquoted.parse::<f64>()
                     && p.is_finite()
                     && p > 0.0
                 {
@@ -236,7 +224,7 @@ fn parse_ghostty_file(path: &std::path::Path, points: &mut Option<f64>, includes
                 }
             }
             "config-file" => {
-                if val.is_empty() {
+                if unquote_ghostty(val).is_empty() {
                     includes.clear();
                 } else if let Some(inc) = resolve_ghostty_include(base_dir, val) {
                     includes.push(inc);
@@ -979,7 +967,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(20));
-        // Quoted filenames preserve leading/trailing whitespace.
+        // Quoted filenames preserve leading/trailing whitespace and literal backslashes.
         std::fs::write(dir.join("ghostty/ file "), "font-size = 24\n").unwrap();
         std::fs::write(dir.join("ghostty/file"), "font-size = 16\n").unwrap();
         std::fs::write(dir.join("ghostty/config"), "config-file = \" file \"\n").unwrap();
@@ -988,6 +976,27 @@ mod tests {
         assert_eq!(ghostty_font_size_px(&dir), Some(32));
         std::fs::write(dir.join("ghostty/config"), "config-file = \"? file \"\n").unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(32));
+        std::fs::write(dir.join("ghostty/a\\b"), "font-size = 24\n").unwrap();
+        std::fs::write(dir.join("ghostty/ab"), "font-size = 42\n").unwrap();
+        std::fs::write(dir.join("ghostty/config"), "config-file = \"a\\b\"\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(32));
+        // Empty quoted `config-file = ""` clears earlier includes; `font-size = ""` resets to default;
+        // `config-file = ?""` and `"?"` do not clear earlier includes.
+        std::fs::write(dir.join("ghostty/base"), "font-size = 30\n").unwrap();
+        std::fs::write(
+            dir.join("ghostty/config"),
+            "font-size = 16\nconfig-file = base\nconfig-file = \"\"\n",
+        )
+        .unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(21));
+        std::fs::write(
+            dir.join("ghostty/config"),
+            "font-size = 16\nconfig-file = base\nconfig-file = ?\"\"\n",
+        )
+        .unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(40));
+        std::fs::write(dir.join("ghostty/config"), "font-size = 30\nfont-size = \"\"\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), None);
         // `~//...` preserves `$HOME` instead of letting PathBuf::join treat `/...` as absolute,
         // and missing/empty `HOME` returns None without panicking.
         let fake_home = std::ffi::OsStr::new("/tmp/little-arms-home");
