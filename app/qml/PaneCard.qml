@@ -14,6 +14,9 @@ Item {
     property var info: ({})
     property bool focused: false
     property bool floatingPane: false
+    // Zoomed to fill the area. With its header hidden it gets a small
+    // floating control to unzoom or close, as in Rex.
+    property bool zoomed: false
     // The card's edges that are its floating layer's outer edges (1 left,
     // 2 top, 4 right, 8 bottom). Only those resize the layer; an inner edge
     // is a divider between the layer's panes.
@@ -311,6 +314,30 @@ Item {
         Grip { edges: 6; x: parent.width - 12; y: -5; width: 17; height: 17 }
         Grip { edges: 9; x: -5; y: parent.height - 12; width: 17; height: 17 }
         Grip { edges: 12; x: parent.width - 12; y: parent.height - 12; width: 17; height: 17 }
+    }
+
+    Rectangle {
+        id: zoomControl
+        visible: card.zoomed && !card.headerShown
+        z: 3
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: 8
+        width: zoomRow.implicitWidth + 8
+        height: 28
+        radius: Style.capsule(28)
+        color: Style.t.container
+        border.width: 1
+        border.color: Style.t.popoverBorder
+        Row {
+            id: zoomRow
+            anchors.centerIn: parent
+            spacing: 2
+            IconButton { implicitWidth: 24; implicitHeight: 24; icon: "minimize-2"; iconSize: 13
+                         onClicked: card.act("pane.zoom") }
+            IconButton { implicitWidth: 24; implicitHeight: 24; icon: "x"; iconSize: 13
+                         onClicked: card.act("pane.close") }
+        }
     }
 
     ContextMenu { id: paneMenu }

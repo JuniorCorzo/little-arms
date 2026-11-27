@@ -71,18 +71,29 @@ Item {
 
     // A split's border, to drag: its rect and direction, and a block from each
     // side (Rex finds the split from any pair across it).
+    readonly property string zoomedBlockId: activeWindow ? (activeWindow.zoomed_block_id || activeWindow.tiled_zoomed_block_id || "") : ""
+
     function firstLeaf(node) {
         while (node && !node.block_id) node = node.split ? node.split.before : null;
         return node ? node.block_id : "";
     }
-    function collectSplits(node, layerIndex, out) {
+    function collectSplits(node, layer, layerIndex, out) {
         if (!node || !node.split) return;
         const s = node.split;
         out.push({ splitId: s.split_id || "", horizontal: s.direction === "horizontal", ratio: s.ratio,
                    sx: node.rect[0], sy: node.rect[1], sw: node.rect[2], sh: node.rect[3], layerIndex: layerIndex,
-                   beforeId: firstLeaf(s.before), afterId: firstLeaf(s.after) });
-        collectSplits(s.before, layerIndex, out);
-        collectSplits(s.after, layerIndex, out);
+                   layerId: layer.layer_id || "", beforeId: firstLeaf(s.before), afterId: firstLeaf(s.after) });
+        collectSplits(s.before, layer, layerIndex, out);
+        collectSplits(s.after, layer, layerIndex, out);
+    }
+
+    // A floating layer's live move offset while it's dragged, and until its
+    // new bounds arrive, so its dividers move with its cards.
+    property var layerOffset: ({})
+    function setLayerOffset(layerId, dx, dy) {
+        const next = Object.assign({}, layerOffset);
+        if (dx === 0 && dy === 0) delete next[layerId]; else next[layerId] = { dx: dx, dy: dy };
+        layerOffset = next;
     }
 
     function sync() {
@@ -108,7 +119,7 @@ Item {
                         continue;
                     }
                     collect(layer.layout, layer, i, layer.kind !== "tiled", items);
-                    collectSplits(layer.layout, i, splits);
+                    collectSplits(layer.layout, layer, i, splits);
                 }
                 if (zoomed && !items.some(it => it.blockId === zoomed))
                     items.unshift({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: 0,
@@ -246,6 +257,7 @@ Item {
                 c.dx = c.dx0 + p.x - dragStart.x;
                 c.dy = c.dy0 + p.y - dragStart.y;
             }
+            setLayerOffset(card.layerId, card.dx, card.dy);
             return;
         }
         drop = dropFor(p);
@@ -316,27 +328,41 @@ Item {
             required property real sw
             required property real sh
             required property int layerIndex
+            required property string layerId
             required property string beforeId
             required property string afterId
             // Where the pointer has put the border, until the server's layout
-            // catches up; -1 when not dragging.
+            // catches up; -1 otherwise.
             property real liveRatio: -1
+            // The ratio last sent on release, which the layout has to reach
+            // before the border lets go of liveRatio: earlier throttled
+            // updates arriving late mustn't pull it back.
+            property real finalRatio: -1
+            // Where in the grab area the press landed, so the border keeps
+            // that point under the pointer instead of jumping to it.
+            property real pressOffset: 0
+            property point pressAt
+            property bool moved: false
             readonly property real shown: liveRatio >= 0 ? liveRatio : ratio
             readonly property real grab: area.gap + 6
+            // A floating layer being moved carries its dividers with it.
+            readonly property var offset: area.layerOffset[layerId] || ({ dx: 0, dy: 0 })
             z: layerIndex * 10 + 6
             enabled: !area.inputBlocked
             hoverEnabled: true
             preventStealing: true
             cursorShape: horizontal ? Qt.SplitHCursor : Qt.SplitVCursor
-            x: horizontal ? area.px(sx + sw * shown, area.width) - area.gap / 2 - grab / 2 : area.px(sx, area.width)
-            y: horizontal ? area.px(sy, area.height) : area.px(sy + sh * shown, area.height) - area.gap / 2 - grab / 2
+            x: (horizontal ? area.px(sx + sw * shown, area.width) - area.gap / 2 - grab / 2 : area.px(sx, area.width)) + offset.dx
+            y: (horizontal ? area.px(sy, area.height) : area.px(sy + sh * shown, area.height) - area.gap / 2 - grab / 2) + offset.dy
             width: horizontal ? grab : area.px(sw, area.width) - area.gap
             height: horizontal ? area.px(sh, area.height) - area.gap : grab
             function ratioAt(mouse) {
                 const p = mapToItem(area, mouse.x, mouse.y);
-                // The border sits half a gap past where the before pane ends.
-                const r = horizontal ? (p.x + area.gap / 2 - area.px(sx, area.width)) / Math.max(1, area.px(sw, area.width))
-                                     : (p.y + area.gap / 2 - area.px(sy, area.height)) / Math.max(1, area.px(sh, area.height));
+                // The border's centre is half a grab past the press point's
+                // offset into it, and half a gap past where the before pane ends.
+                const along = (horizontal ? p.x - offset.dx : p.y - offset.dy) - pressOffset + grab / 2 + area.gap / 2;
+                const r = horizontal ? (along - area.px(sx, area.width)) / Math.max(1, area.px(sw, area.width))
+                                     : (along - area.px(sy, area.height)) / Math.max(1, area.px(sh, area.height));
                 return Math.min(0.92, Math.max(0.08, r));
             }
             function send() {
@@ -345,13 +371,40 @@ Item {
                     after_block_id: afterId, ratio: liveRatio }));
             }
             Timer { id: throttle; interval: 50; onTriggered: div.send() }
-            onPressed: mouse => { liveRatio = ratioAt(mouse); }
-            onPositionChanged: mouse => { if (pressed) { liveRatio = ratioAt(mouse); if (!throttle.running) throttle.start(); } }
-            onReleased: mouse => { liveRatio = ratioAt(mouse); throttle.stop(); send(); settle.restart(); }
-            onCanceled: { throttle.stop(); liveRatio = -1; }
-            // Hold the border where it was let go until the layout arrives.
-            onRatioChanged: if (!pressed) liveRatio = -1
-            Timer { id: settle; interval: 1500; onTriggered: div.liveRatio = -1 }
+            onPressed: mouse => {
+                throttle.stop();
+                settle.stop();
+                finalRatio = -1;
+                moved = false;
+                pressAt = Qt.point(mouse.x, mouse.y);
+                pressOffset = horizontal ? mouse.x : mouse.y;
+            }
+            onPositionChanged: mouse => {
+                if (!pressed) return;
+                // A click isn't a drag: nothing moves until the pointer does.
+                if (!moved && Math.hypot(mouse.x - pressAt.x, mouse.y - pressAt.y) < 3) return;
+                moved = true;
+                liveRatio = ratioAt(mouse);
+                if (!throttle.running) throttle.start();
+            }
+            onReleased: mouse => {
+                throttle.stop();
+                if (!moved) return;
+                liveRatio = ratioAt(mouse);
+                finalRatio = liveRatio;
+                send();
+                settle.restart();
+            }
+            onCanceled: { throttle.stop(); moved = false; liveRatio = -1; finalRatio = -1; }
+            // Hold the border where it was let go until the layout reaches it.
+            onRatioChanged: {
+                if (!pressed && finalRatio >= 0 && Math.abs(ratio - finalRatio) < 0.002) {
+                    liveRatio = -1;
+                    finalRatio = -1;
+                    settle.stop();
+                }
+            }
+            Timer { id: settle; interval: 1500; onTriggered: { div.liveRatio = -1; div.finalRatio = -1; } }
             Rectangle {
                 anchors.centerIn: parent
                 width: div.horizontal ? 2 : parent.width - 16
@@ -402,7 +455,10 @@ Item {
             onRyChanged: settle()
             onRwChanged: settle()
             onRhChanged: settle()
-            function settle() { dx = 0; dy = 0; dw = 0; dh = 0; pending = false; }
+            function settle() {
+                dx = 0; dy = 0; dw = 0; dh = 0; pending = false;
+                if (floating && area.layerOffset[layerId]) area.setLayerOffset(layerId, 0, 0);
+            }
             function hold() { pending = true; settleTimer.restart(); }
 
             function commitBounds() {
@@ -429,6 +485,7 @@ Item {
             info: area.blocks[blockId] || ({})
             focused: blockId === area.focusedBlockId
             floatingPane: floating
+            zoomed: blockId === area.zoomedBlockId
             // Which of this card's edges are its layer's outer edges.
             outerEdges: {
                 const e = 0.0005;
