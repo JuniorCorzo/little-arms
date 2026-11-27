@@ -36,6 +36,8 @@ Item {
     property bool filtering: false
     property var collapsed: JSON.parse(Prefs.collapsedSessions || "[]")
     readonly property bool showingActivity: Prefs.sidebarShowsActivity
+    // The filter is for tabs; Activity has none to filter.
+    onShowingActivityChanged: if (showingActivity && filtering) closeFilter()
     // Blocked or failed tabs not yet seen, from Main; the eye's dot.
     property var attention: []
     property var isUnread: null
@@ -438,8 +440,13 @@ Item {
                                 onClicked: mouse => {
                                     if (mouse.button === Qt.MiddleButton)
                                         Workspace.runAction("client.tab.close", JSON.stringify({ session_id: group.sid, window_id: row.modelData.window_id }));
-                                    else
+                                    else {
                                         Workspace.focusWindow(group.sid, row.modelData.window_id);
+                                        // Picking a tab means typing into it, even
+                                        // the one already shown (its pane doesn't
+                                        // change, so nothing else would refocus).
+                                        sidebar.focusReturned();
+                                    }
                                 }
                             }
                             IconButton {
@@ -483,6 +490,7 @@ Item {
         height: 40
         IconButton {
             icon: "list-filter"
+            visible: !sidebar.showingActivity
             active: sidebar.filtering
             anchors.verticalCenter: parent.verticalCenter
             x: sidebar.onRight ? parent.width - width - 10 : 10

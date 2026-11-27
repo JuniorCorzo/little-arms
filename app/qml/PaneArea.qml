@@ -398,8 +398,11 @@ Item {
                 const cellW = area.fontSize * 0.62, cellH = area.fontSize * 1.35;
                 const minPx = horizontal ? 12 * cellW + 18 + area.gap : 4 * cellH + 36 + 18 + area.gap;
                 const span = Math.max(1, horizontal ? area.px(sw, area.width) : area.px(sh, area.height));
-                const lo = Math.min(0.5, minPx / (span * Math.max(0.05, beforeShare)));
-                const hi = Math.max(0.5, 1 - minPx / (span * Math.max(0.05, afterShare)));
+                const lo = minPx / (span * Math.max(0.05, beforeShare));
+                const hi = 1 - minPx / (span * Math.max(0.05, afterShare));
+                // Both sides fit: anywhere between. They can't both: the
+                // border stays where it is rather than squeeze one side.
+                if (lo > hi) return ratio;
                 return Math.min(hi, Math.max(lo, r));
             }
             function send() {
