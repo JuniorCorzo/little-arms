@@ -27,6 +27,9 @@ QtObject {
     signal actionRequested(string name, var args)
     // A key that just picked something (Enter in a picker) and is still
     // held: its repeats mustn't reach the terminal the pick shows.
+    // The user has done something in the window (typed, clicked a pane, run
+    // an action): what's shown is their choice, worth remembering.
+    property bool engaged: false
     signal keyHeld(int key, int scan)
     function holdKey(key, scan) { keyHeld(key, scan || 0); }
     function run(name, args) { actionRequested(name, args || {}); }

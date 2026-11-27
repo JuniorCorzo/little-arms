@@ -99,6 +99,7 @@ Window {
     // Moves between panes in the tab on screen need no hold: keys go to
     // the session's focused pane as Rex has it, in order behind the move.
     function parkKeyboard(sessionId, windowId) {
+        Nav.engaged = true;
         const s = Workspace.sessionId, w = view ? view.active_window_id : "";
         const prev = pendingSwitch;
         // Already there: nothing to wait for. Unless another move is still
@@ -191,7 +192,9 @@ Window {
     }
     Connections {
         target: Workspace
-        function onSessionIdChanged() { if (Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId; }
+        // Not a fallback shown while the remembered session's host is still
+        // coming up: only once the user uses what's shown.
+        function onSessionIdChanged() { if (Workspace.sessionId && (Nav.engaged || !Prefs.lastSessionId)) Prefs.lastSessionId = Workspace.sessionId; }
         function onPerformRequested(hostKey, json) { root.performFor(hostKey, json); }
         // A program copied (OSC 52). It reaches the clipboard only while
         // you're in that pane: the window active, nothing over the panes,
@@ -370,7 +373,9 @@ Window {
     Rectangle { anchors.fill: parent; color: root.color; z: -1 }
 
     // Actions the client performs itself; everything else goes to the server.
+    Connections { target: Nav; function onEngagedChanged() { if (Nav.engaged && Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId; } }
     function run(name, args) {
+        Nav.engaged = true;
         switch (name) {
         case "client.palette.toggle": settingsWindow.hide(); commandPalette.toggle(); return;
         case "session.switch": openSessionPicker(); return;

@@ -330,8 +330,8 @@ Item {
         opacity: card.fadeContent ? 1 - Math.max(0, Math.min(0.9, Prefs.inactivePaneFadeStrength)) : 1
         Behavior on opacity { NumberAnimation { duration: Style.ms(140) } }
 
-        onKeyInput: json => Workspace.sendKey(card.blockId, json)
-        onTextInput: text => Workspace.writeText(card.blockId, text)
+        onKeyInput: json => { Nav.engaged = true; Workspace.sendKey(card.blockId, json); }
+        onTextInput: text => { Nav.engaged = true; Workspace.writeText(card.blockId, text); }
         onPaneText: text => Workspace.writeToBlock(card.blockId, text)
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
         // A press is a click on this pane even when it already has the

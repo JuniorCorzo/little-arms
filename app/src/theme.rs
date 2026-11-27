@@ -330,10 +330,6 @@ fn read_tokens() -> Value {
             } else {
                 obj["palette"].as_array().cloned().unwrap_or_default()
             };
-            // In a light theme, a bright hue the file leaves out along with
-            // its base takes the light default: Omarchy fills it in from the
-            // foreground otherwise, so every bright color comes out the same
-            // gray.
             let defined = defined_color_keys(&theme.join("colors.toml"));
             // Omarchy's own names for magenta count too.
             let has = |k: &str| {
@@ -345,12 +341,13 @@ fn read_tokens() -> Value {
                 .iter()
                 .enumerate()
                 .map(|(i, k)| {
-                    let base = k.strip_prefix("bright_");
-                    let filled_in = light
-                        && base.is_some_and(|b| b != "foreground")
-                        && !has(k)
-                        && !has(&format!("color{i}"))
-                        && !base.is_some_and(|b| has(b) || order.iter().position(|o| *o == b).is_some_and(|j| has(&format!("color{j}"))));
+                    // A hue (light or dark theme) the file leaves out, a
+                    // bright one along with its base: Omarchy would fill it
+                    // from the foreground, so the defaults stand in.
+                    const HUES: [&str; 6] = ["red", "green", "yellow", "blue", "magenta", "cyan"];
+                    let base = k.strip_prefix("bright_").unwrap_or(k);
+                    let defined_at = |name: &str| has(name) || order.iter().position(|o| *o == name).is_some_and(|j| has(&format!("color{j}")));
+                    let filled_in = HUES.contains(&base) && !defined_at(k) && !defined_at(base);
                     if filled_in { defaults[i].clone() } else { get(k).map(Value::from).unwrap_or_else(|| defaults[i].clone()) }
                 })
                 .collect();

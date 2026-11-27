@@ -103,7 +103,11 @@ Item {
         layer.effect: MultiEffect { shadowEnabled: true; shadowOpacity: 0.45; shadowBlur: 0.8; shadowVerticalOffset: 8 }
 
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
-        Keys.onEscapePressed: sheet.finish(false)
+        Keys.onEscapePressed: event => {
+            if (event.isAutoRepeat) return;
+            Nav.holdKey(event.key, event.nativeScanCode);
+            sheet.finish(false);
+        }
         // Only a fresh, plain Enter pastes: not a shortcut that has Enter in
         // it (Ctrl+Alt+Enter) or a key held from before the question.
         Keys.onReturnPressed: event => { if (sheet.plainEnter(event)) sheet.finish(true, event.key); }

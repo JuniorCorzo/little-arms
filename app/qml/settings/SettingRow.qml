@@ -156,7 +156,8 @@ Item {
         // The font size: the base size from the theme plus Prefs.fontDelta,
         // never below the 7 px the terminal draws at least.
         Row {
-            spacing: 6
+            id: stepper
+            spacing: narrow ? 4 : 6
             readonly property int lo: Math.max(row.spec.min, 7 - Style.t.monoSize)
             // Narrowed to a stacked row's width, Reset becomes an icon so +
             // stays inside the group.
@@ -176,7 +177,8 @@ Item {
             SettingButton { text: "−"; implicitWidth: 30; enabled: row.value > parent.lo; onClicked: row.set(Math.max(parent.lo, row.value - 1)) }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                width: 46
+                // Narrow: whatever the buttons and gaps leave.
+                width: stepper.narrow ? Math.max(30, stepper.maxWidth - (row.value !== 0 ? 30 : 0) - 68) : 46
                 horizontalAlignment: Text.AlignHCenter
                 text: Math.max(7, Style.t.monoSize + row.value) + " px"
                 color: Style.t.text

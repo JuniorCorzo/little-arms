@@ -127,6 +127,9 @@ C.Popup {
                 onTextChanged: picker.current = 0
                 Text { visible: !field.text; text: "Filter or create…"; color: Style.t.textPlaceholder; font: field.font }
                 Keys.onPressed: event => {
+                    // Escape closes the picker (its close policy); its repeats
+                    // mustn't reach the terminal behind.
+                    if (event.key === Qt.Key_Escape && !event.isAutoRepeat) Nav.holdKey(event.key, event.nativeScanCode);
                     // Alt+Shift+N picks the Nth session shown, as its badge
                     // says. By the key's place (evdev 2..10 are the digit row),
                     // since Shift turns the digit into a symbol on most layouts.
@@ -152,7 +155,8 @@ C.Popup {
                     if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        if (!event.isAutoRepeat) Nav.holdKey(event.key, event.nativeScanCode);
+                        if (event.isAutoRepeat) { event.accepted = true; return; }
+                        Nav.holdKey(event.key, event.nativeScanCode);
                         picker.activate(picker.current);
                         event.accepted = true;
                     }

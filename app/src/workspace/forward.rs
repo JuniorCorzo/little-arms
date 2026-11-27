@@ -185,6 +185,25 @@ impl Link {
         format!("{host}:{}", self.port)
     }
 
+    /// Where to open the forward: the listener's port, under the link's own
+    /// loopback name when the listener answers on it too (localhost, a
+    /// *.localhost name, or 127.x as 127.0.0.1), so an HTTPS certificate
+    /// made for that name still matches. Else the listener's address.
+    pub(super) fn local_authority(&self, listening: &str) -> String {
+        let Some((lhost, lport)) = listening.rsplit_once(':') else { return listening.to_string() };
+        let listener_loopback = lhost == "localhost" || lhost.parse::<Ipv4Addr>().is_ok_and(|a| a.is_loopback());
+        if !listener_loopback {
+            return listening.to_string();
+        }
+        if self.host == "localhost" || self.host.ends_with(".localhost") {
+            return format!("{}:{lport}", self.host);
+        }
+        match ipv4_of(&self.host) {
+            Some(v4) if v4.is_loopback() => format!("{v4}:{lport}"),
+            _ => listening.to_string(),
+        }
+    }
+
     /// `url` with its host and port swapped for `authority`.
     fn rewrite(&self, url: &str, authority: &str) -> String {
         format!("{}{authority}{}", &url[..self.authority.start], &url[self.authority.end..])
@@ -270,7 +289,7 @@ impl Forwards {
         };
         let phase = phase.wait_for(|p| !matches!(p, Phase::Starting)).await.map(|p| p.clone());
         match phase {
-            Ok(Phase::Listening(authority)) => Ok(Opened { url: link.rewrite(url, &authority), new }),
+            Ok(Phase::Listening(authority)) => Ok(Opened { url: link.rewrite(url, &link.local_authority(&authority)), new }),
             Ok(Phase::Failed(error)) => Err(error),
             // Closed while it started.
             _ => Err("the forward closed".into()),
@@ -409,6 +428,10 @@ mod tests {
             assert!(link.is_local_web(), "{url}");
             assert_eq!(link.target(), "localhost:3000");
         }
+        let tls = Link::parse("https://127.0.0.1:3000/review").unwrap();
+        assert_eq!(tls.local_authority("localhost:41000"), "127.0.0.1:41000");
+        assert_eq!(Link::parse("http://app.localhost:3000/").unwrap().local_authority("127.0.0.1:41000"), "app.localhost:41000");
+        assert_eq!(Link::parse("http://[::1]:3000/").unwrap().local_authority("localhost:41000"), "localhost:41000");
         let link = Link::parse("http://127.1:3000/x").unwrap();
         assert!(link.is_local_web());
         assert_eq!(link.target(), "127.0.0.1:3000");
