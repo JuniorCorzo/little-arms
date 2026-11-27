@@ -1482,44 +1482,87 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
 {
     if (!m_core) return;
     bool tracking = false;
+    // Alternate scroll (mode 1007, on by default): in the alternate screen,
+    // with no mouse reporting, the wheel sends cursor keys, as in Ghostty.
+    // It's how the wheel scrolls less and man.
+    bool alternateScroll = false;
+    bool applicationCursor = false;
     {
         std::lock_guard lock(m_core->mutex);
-        if (m_core->terminal)
-            ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+        if (GhosttyTerminal t = m_core->terminal) {
+            ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+            GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+            ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen);
+            if (!tracking && screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE) {
+                GhosttyTerminalModeConfig altScroll{GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL, false};
+                alternateScroll = ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &altScroll) == GHOSTTY_SUCCESS
+                    && altScroll.value;
+                GhosttyTerminalModeConfig cursorKeys{GHOSTTY_MODE_CURSOR_KEYS, false};
+                applicationCursor = ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &cursorKeys) == GHOSTTY_SUCCESS
+                    && cursorKeys.value;
+            }
+        }
     }
 
-    // Lines to scroll: notched wheels report 120 per notch, touchpads pixels.
+    // Lines and columns to scroll, down and right positive: notched wheels
+    // report 120 per notch, touchpads pixels. A notch is three lines, or
+    // one column, as in Ghostty.
     qreal lines = 0;
-    if (!event->pixelDelta().isNull())
+    qreal cols = 0;
+    if (!event->pixelDelta().isNull()) {
         lines = -event->pixelDelta().y() / m_cellHeight;
-    else
+        cols = -event->pixelDelta().x() / m_cellWidth;
+    } else {
         lines = -event->angleDelta().y() / 120.0 * 3;
+        cols = -event->angleDelta().x() / 120.0;
+    }
     m_wheelAccum += lines;
-    const int whole = int(m_wheelAccum);
-    if (whole == 0) {
+    m_wheelAccumX += cols;
+    const int dy = int(m_wheelAccum);
+    const int dx = int(m_wheelAccumX);
+    m_wheelAccum -= dy;
+    m_wheelAccumX -= dx;
+    if (dy == 0 && dx == 0) {
         event->accept();
         return;
     }
-    m_wheelAccum -= whole;
 
     if (tracking) {
+        // One event per axis: Rex reports one wheel button for each, and
+        // only the vertical one when both are set.
         const QPointF p = event->position();
-        QJsonObject payload;
-        payload[u"delta_x"] = 0;
-        payload[u"delta_y"] = whole;
-        payload[u"delta_z"] = 0;
-        payload[u"delta_mode"] = QStringLiteral("line");
-        payload[u"x"] = int(p.x() / m_cellWidth);
-        payload[u"y"] = int(p.y() / m_cellHeight);
-        payload[u"mods"] = modsString(event->modifiers());
-        emit wheelInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
-    } else {
+        const auto send = [&](int deltaX, int deltaY) {
+            QJsonObject payload;
+            payload[u"delta_x"] = deltaX;
+            payload[u"delta_y"] = deltaY;
+            payload[u"delta_z"] = 0;
+            payload[u"delta_mode"] = QStringLiteral("line");
+            payload[u"x"] = int(p.x() / m_cellWidth);
+            payload[u"y"] = int(p.y() / m_cellHeight);
+            payload[u"mods"] = modsString(event->modifiers());
+            emit wheelInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
+        };
+        if (dy)
+            send(0, dy);
+        if (dx)
+            send(dx, 0);
+    } else if (alternateScroll) {
+        // Up or Down for each line, in the cursor-key mode the program set,
+        // written as-is like Ghostty does, so key bindings and the Kitty
+        // protocol leave them alone. Sideways scrolling sends nothing.
+        if (dy) {
+            const QString seq = applicationCursor ? (dy < 0 ? u"\x1bOA"_s : u"\x1bOB"_s)
+                                                  : (dy < 0 ? u"\x1b[A"_s : u"\x1b[B"_s);
+            clearSelection();
+            emit textInput(seq.repeated(std::abs(dy)));
+        }
+    } else if (dy) {
         {
             std::lock_guard lock(m_core->mutex);
             if (m_core->terminal) {
                 GhosttyTerminalScrollViewport delta{};
                 delta.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
-                delta.value.delta = whole;
+                delta.value.delta = dy;
                 ghostty_terminal_scroll_viewport(m_core->terminal, delta);
             }
         }

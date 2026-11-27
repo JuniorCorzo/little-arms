@@ -103,7 +103,8 @@ signals:
     void gridChanged();
     // A key for `client.key`, as the JSON `key` object Rex expects.
     void keyInput(const QString &keyJson);
-    // Committed text from an input method, to type as-is.
+    // Text to type as-is: an input method's commit, or the cursor keys the
+    // wheel sends in alternate scroll.
     void textInput(const QString &text);
     // A key pressed while interceptKeys is on (the leader is waiting).
     void interceptedKey(const QString &text, int key, int modifiers);
@@ -202,7 +203,9 @@ private:
     QString m_preedit;
     // The cursor rectangle the input method was last told about.
     QRectF m_imCursorRect;
+    // Wheel lines and columns not yet a whole one.
     qreal m_wheelAccum = 0;
+    qreal m_wheelAccumX = 0;
     // Buttons whose press went to the program, so their release does too.
     Qt::MouseButtons m_reportedButtons;
     QPoint m_lastMouseCell{-1, -1};
