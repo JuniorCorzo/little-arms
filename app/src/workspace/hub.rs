@@ -623,7 +623,14 @@ impl HostTask {
                     st.publish_view();
                 }
             }
-            HostCmd::Flush(_done) => {}
+            // Answered once the server has answered what came before it (a
+            // held button's release): written isn't enough, since the server
+            // can drop a request it reads alongside the close.
+            HostCmd::Flush(_done) => {
+                if let Some(st) = self.state.as_ref() {
+                    st.control.settled(Duration::from_millis(350)).await;
+                }
+            }
             HostCmd::Command(Command::OpenLink(block, url)) => self.open_link(&block, url),
             HostCmd::Command(cmd) => {
                 let Some(st) = self.state.as_mut() else { return };

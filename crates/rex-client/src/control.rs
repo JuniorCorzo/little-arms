@@ -87,6 +87,15 @@ enum Stop {
     Failed,
 }
 
+/// Stop taking requests and tell the writer to send the ones already taken,
+/// then hang up. Under the pending lock, which `enqueue` holds while it
+/// queues, so every request is either queued before this or refused.
+fn close_gracefully(pending: &Pending, stop: &watch::Sender<Stop>) {
+    let mut p = pending.lock().unwrap();
+    p.closed = true;
+    stop_with(stop, Stop::Graceful);
+}
+
 /// Move `stop` from Running to `reason`; a later reason doesn't replace it.
 fn stop_with(stop: &watch::Sender<Stop>, reason: Stop) {
     stop.send_if_modified(|s| {
@@ -101,6 +110,7 @@ fn stop_with(stop: &watch::Sender<Stop>, reason: Stop) {
 /// See [`Control::hangup`].
 #[derive(Clone)]
 pub struct Hangup {
+    pending: Pending,
     stop: Arc<watch::Sender<Stop>>,
     written: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -108,7 +118,7 @@ pub struct Hangup {
 impl Hangup {
     /// Close the connection, as [`Control::close`] does.
     pub fn close(&self) {
-        stop_with(&self.stop, Stop::Graceful);
+        close_gracefully(&self.pending, &self.stop);
     }
 
     /// Whether the writer has finished, close frame attempt included. Set
@@ -199,6 +209,9 @@ impl Control {
             // queue and the close frame all finish by this one deadline.
             let mut deadline: Option<tokio::time::Instant> = None;
             let mut sent_ok = true;
+            // A request taken off the queue just as the stop came: sent with
+            // the rest on a graceful close, dropped on a failure.
+            let mut carried: Option<Message> = None;
             loop {
                 if *writer_stopped.borrow() != Stop::Running {
                     break;
@@ -211,6 +224,10 @@ impl Control {
                     _ = ping.tick() => Message::Ping(Vec::new().into()),
                     _ = writer_stopped.changed() => break,
                 };
+                if *writer_stopped.borrow() != Stop::Running {
+                    carried = Some(msg);
+                    break;
+                }
                 // A server that stops reading can hold a send forever. Once
                 // told to stop, the send in flight gets until the deadline.
                 let mut send = std::pin::pin!(sink.send(msg));
@@ -234,6 +251,11 @@ impl Control {
             let graceful = *writer_stopped.borrow() == Stop::Graceful && sent_ok;
             let _ = tokio::time::timeout_at(until, async {
                 if graceful {
+                    if let Some(msg) = carried
+                        && sink.send(msg).await.is_err()
+                    {
+                        return;
+                    }
                     while let Ok(msg) = out_rx.try_recv() {
                         if sink.send(msg).await.is_err() {
                             break;
@@ -299,8 +321,10 @@ impl Control {
             }
             // Fail everything still waiting so callers don't hang, and stop
             // the writer so later calls fail right away.
-            close_pending(&reader_pending);
+            // Failed first: a caller woken below that calls close() must not
+            // turn this into a graceful drain.
             stop_with(&reader_stop, Stop::Failed);
+            close_pending(&reader_pending);
         });
 
         let control = Control {
@@ -359,7 +383,16 @@ impl Control {
     /// Hang up. Every clone stops working, calls still waiting fail, and
     /// the socket closes.
     pub fn close(&self) {
-        stop_with(&self.stop, Stop::Graceful);
+        close_gracefully(&self.pending, &self.stop);
+    }
+
+    /// Wait, until `deadline` at most, for answers to every request sent so
+    /// far: they've been handled by then, not just written.
+    pub async fn settled(&self, deadline: Duration) {
+        let until = tokio::time::Instant::now() + deadline;
+        while !self.pending.lock().unwrap().calls.is_empty() && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Whether the writer has finished, including its attempt to send the
@@ -371,7 +404,7 @@ impl Control {
     /// A handle that can hang this connection up later without keeping it
     /// open: once every `Control` is dropped the connection closes as usual.
     pub fn hangup(&self) -> Hangup {
-        Hangup { stop: self.stop.clone(), written: self.written.clone() }
+        Hangup { pending: self.pending.clone(), stop: self.stop.clone(), written: self.written.clone() }
     }
 
     /// Whether the connection has gone away.
@@ -385,21 +418,20 @@ impl Control {
     fn enqueue(&self, method: &str, payload: Value) -> Result<(String, ReplyRx)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let (tx, rx) = oneshot::channel();
-        {
-            let mut pending = self.pending.lock().unwrap();
-            if pending.closed {
-                return Err(Error::Closed);
-            }
-            pending.calls.insert(id.clone(), (method.to_string(), tx));
-        }
         let mut request = json!({"type": "request", "id": id, "method": method});
         if !payload.is_null() {
             request["payload"] = payload;
         }
-        if self.out.send(Message::text(request.to_string())).is_err() {
-            self.pending.lock().unwrap().calls.remove(&id);
+        // Queued under the lock `close` takes, so a request either goes out
+        // before the hang-up or is refused, never sent after close returns.
+        let mut pending = self.pending.lock().unwrap();
+        if pending.closed {
             return Err(Error::Closed);
         }
+        if self.out.send(Message::text(request.to_string())).is_err() {
+            return Err(Error::Closed);
+        }
+        pending.calls.insert(id.clone(), (method.to_string(), tx));
         Ok((id, rx))
     }
 
@@ -731,6 +763,46 @@ mod tests {
         .unwrap();
         let took = started.elapsed();
         assert!(took < CLOSE_TIMEOUT + Duration::from_millis(400), "{took:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_request_after_close_never_goes_out() {
+        let dir = std::env::temp_dir().join(format!("rex-client-afterclose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sock");
+        let (go, read, got) = stalled_server(&path).await;
+        drop(go); // this server needn't send its event
+        let (control, _welcome, _events) = Control::connect_unix(&path, info()).await.unwrap();
+        let big = "x".repeat(1 << 20);
+        for _ in 0..16 {
+            control.send("noop", json!({"pad": big}));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        control.send("test.before", json!({}));
+        control.close();
+        let late = control.call("test.late", json!({})).await;
+        assert!(matches!(late, Err(Error::Closed)), "{late:?}");
+        read.send(()).unwrap();
+        let methods = tokio::time::timeout(Duration::from_secs(10), got).await.unwrap().unwrap();
+        assert!(!methods.iter().any(|m| m == "test.late"), "{methods:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn settled_waits_for_answers() {
+        let dir = std::env::temp_dir().join(format!("rex-client-settled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.sock");
+        let _hang_up = mute_server(&path).await;
+        let (control, _welcome, _events) = Control::connect_unix(&path, info()).await.unwrap();
+        control.send("test.unanswered", json!({}));
+        // Nobody answers: settled gives up at its deadline, not before.
+        let started = std::time::Instant::now();
+        control.settled(Duration::from_millis(150)).await;
+        assert!(started.elapsed() >= Duration::from_millis(140));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

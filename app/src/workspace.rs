@@ -303,7 +303,7 @@ pub fn shutdown(timeout: Duration) {
     // reach each host's connection before it closes.
     let (flushed, done) = std::sync::mpsc::channel();
     if runtime.commands.send(Command::Flush(flushed)).is_ok() {
-        let until = Instant::now() + Duration::from_millis(300);
+        let until = Instant::now() + Duration::from_millis(400);
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
             done.recv_timeout(until.saturating_duration_since(Instant::now()))
         {
