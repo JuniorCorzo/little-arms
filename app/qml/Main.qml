@@ -43,7 +43,9 @@ Window {
     }
     // While an overlay owns the keyboard, panes don't take focus from the
     // pointer and the workspace shortcuts stay quiet.
-    readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.opened
+    // The picker counts from the moment it starts opening (`visible`), not
+    // once its animation ends (`opened`): it has the keyboard by then.
+    readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.visible
     // The full-window overlays also take the pointer off the panes.
     readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open
     // When an overlay closes, the keyboard goes to the topmost one still

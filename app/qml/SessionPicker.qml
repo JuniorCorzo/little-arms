@@ -25,7 +25,8 @@ C.Popup {
     }
 
     padding: 6
-    width: 220
+    // Wider with remote hosts, to fit each session's host name.
+    width: Remote.hasRemotes ? 300 : 220
     focus: true
     // A press on its own button doesn't close it; the button toggles it.
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutsideParent
@@ -123,6 +124,16 @@ C.Popup {
                 onTextChanged: picker.current = 0
                 Text { visible: !field.text; text: "Filter or create…"; color: Style.t.textPlaceholder; font: field.font }
                 Keys.onPressed: event => {
+                    // Alt+Shift+N picks the Nth session shown, as its badge
+                    // says. By the key's place (evdev 2..10 are the digit row),
+                    // since Shift turns the digit into a symbol on most layouts.
+                    const digit = event.nativeScanCode - 8 - 1;
+                    if ((event.modifiers & Qt.AltModifier) && (event.modifiers & Qt.ShiftModifier)
+                            && digit >= 1 && digit <= 9) {
+                        if (digit <= picker.shown.length) picker.activate(digit - 1);
+                        event.accepted = true;
+                        return;
+                    }
                     if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -174,18 +185,32 @@ C.Popup {
                 Text {
                     anchors.left: parent.left
                     anchors.leftMargin: 30
-                    anchors.right: num.left
+                    anchors.right: hostName.visible ? hostName.left : num.left
+                    anchors.rightMargin: hostName.visible ? 6 : 0
                     anchors.verticalCenter: parent.verticalCenter
-                    // With remote hosts, say where each session lives.
-                    // Styled for the host name's color, so names are escaped.
-                    text: Actions.escapeHtml(srow.modelData.label || "untitled")
-                          + (Remote.hasRemotes ? "  <font color=\"" + (picker.current === srow.index ? Qt.alpha(Style.t.onAccent, 0.7) : Style.t.textTertiary)
-                             + "\">" + Actions.escapeHtml(Remote.hostName(Remote.host(srow.modelData.host))) + "</font>" : "")
-                    textFormat: Text.StyledText
+                    text: srow.modelData.label || "untitled"
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: srow.fg
                     font.family: Style.uiFont
                     font.pixelSize: 13
+                    renderType: Text.NativeRendering
+                }
+                // With remote hosts, say where each session lives, in its
+                // own space so a long label can't push it out (or it the label).
+                Text {
+                    id: hostName
+                    visible: Remote.hasRemotes
+                    anchors.right: num.visible ? num.left : parent.right
+                    anchors.rightMargin: num.visible ? 8 : 9
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, srow.width * 0.38)
+                    text: Remote.hasRemotes ? Remote.hostName(Remote.host(srow.modelData.host)) : ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: picker.current === srow.index ? Qt.alpha(Style.t.onAccent, 0.7) : Style.t.textTertiary
+                    font.family: Style.uiFont
+                    font.pixelSize: 12
                     renderType: Text.NativeRendering
                 }
                 Text {

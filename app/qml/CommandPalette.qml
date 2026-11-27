@@ -95,7 +95,10 @@ Item {
     function refreshKeepingSelection() {
         if (!open || inputPage) return;
         const was = list.currentIndex >= 0 && list.currentIndex < results.count ? results.get(list.currentIndex) : null;
-        const key = r => [r.kind, r.sessionId, r.windowId, r.name, r.choice, r.title].join("\u0001");
+        // By id where a row has one, so a rename keeps it selected; by title
+        // only for rows without (Create).
+        const key = r => (r.sessionId || r.windowId || r.name || r.choice
+                          ? [r.kind, r.sessionId, r.windowId, r.name, r.choice] : [r.kind, r.title]).join("\u0001");
         const wanted = was ? key(was) : "";
         rebuild();
         for (let i = 0; wanted && i < results.count; ++i) {
@@ -146,8 +149,11 @@ Item {
                         const m = Actions.match(q, title);
                         if (!m) continue;
                         const info = blocks[w.focused_block_id] || {};
+                        // With remote hosts, the subtitle names the host too.
+                        const host = Remote.remoteHosts.length > 0 ? Remote.hostName(Remote.host(s.host)) : "";
                         tabs.push({ kind: "tab", sessionId: s.session_id, windowId: w.window_id, title: title,
-                                    html: Actions.highlight(title, m.indices, tint), subtitle: s.label || "untitled",
+                                    html: Actions.highlight(title, m.indices, tint), detail: host,
+                                    subtitle: s.label || "untitled",
                                     program: info.program || "", tall: true, section: "Tabs", score: m.score,
                                     check: s.session_id === currentSessionId && w.window_id === s.active_window_id });
                     }
