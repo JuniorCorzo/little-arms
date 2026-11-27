@@ -1412,6 +1412,10 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         event->accept();
         return;
     }
+    // A fresh press of it means it was released somewhere we didn't see
+    // (in a field or overlay): stop swallowing.
+    if (!event->isAutoRepeat() && event->key() == s_swallowedKey && !m_interceptKeys)
+        s_swallowedKey = 0;
     if (m_interceptKeys) {
         // A held key's repeats aren't a second press: holding the leader's
         // Ctrl+Space mustn't count as pressing it twice.

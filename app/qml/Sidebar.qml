@@ -20,11 +20,22 @@ Item {
     // Hidden (by the button, Ctrl+?, or the toolbar layout) with the filter
     // open: close it too, and hand the keyboard back, since a hidden field
     // that keeps it would swallow typing.
-    onVisibleChanged: if (!visible && filtering) {
-        filterInput.text = "";
-        filtering = false;
-        focusReturned();
+    onVisibleChanged: {
+        if (!visible && filtering) {
+            filterInput.text = "";
+            filtering = false;
+            focusReturned();
+        }
+        // Opened: the tab on screen comes into view.
+        if (visible) {
+            revealedTab = "";
+            revealSelected();
+        }
     }
+    // The tab revealed last, so a rebuild of the list (another session
+    // renamed) doesn't scroll back to it.
+    property string revealedTab: ""
+    signal revealSelected()
     function closeFilter() {
         const had = filterInput.activeFocus;
         filterInput.text = "";
@@ -383,9 +394,16 @@ Item {
                             }
                             // Once the list has laid the row out (a new session's
                             // group is placed after it's made).
-                            Timer { id: revealTimer; interval: 40; onTriggered: row.reveal() }
-                            onSelectedChanged: if (selected) revealTimer.restart()
-                            Component.onCompleted: if (selected) revealTimer.restart()
+                            Timer { id: revealTimer; interval: 40; onTriggered: { sidebar.revealedTab = row.tabKey; row.reveal(); } }
+                            readonly property string tabKey: group.sid + "/" + modelData.window_id
+                            // Only when the tab on screen changes or the
+                            // sidebar opens, not on every rebuild of the list.
+                            function maybeReveal() {
+                                if (selected && sidebar.revealedTab !== tabKey) revealTimer.restart();
+                            }
+                            onSelectedChanged: maybeReveal()
+                            Component.onCompleted: maybeReveal()
+                            Connections { target: sidebar; function onRevealSelected() { row.maybeReveal(); } }
                             visible: !sidebar.filter || title.toLowerCase().indexOf(sidebar.filter.toLowerCase()) >= 0
                             x: 9
                             width: group.width - 20
