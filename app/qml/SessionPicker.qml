@@ -14,14 +14,34 @@ C.Popup {
     // What the selection is, by session id or action, so the highlight stays
     // on the same thing when another client adds or removes sessions.
     property string currentKey: ""
+    property var shown: []
+    property bool suppressFilter: false
     function keyAt(i) { return i < shown.length ? shown[i].session_id : i === shown.length ? "::new" : "::host"; }
     onCurrentChanged: currentKey = keyAt(current)
-    onShownChanged: {
+    // Recompute matching sessions. User edits to the filter reset selection
+    // to the top match (so backspacing back to an existing session picks it,
+    // not New Session); background session updates keep the selection by ID.
+    function rebuildShown(resetSelection) {
+        const q = field.text.toLowerCase();
+        const named = Remote.remoteHosts.length > 0;
+        shown = sessions.filter(s => !q || (s.label || "").toLowerCase().indexOf(q) >= 0
+                                || (named && Remote.hostName(Remote.host(s.host)).toLowerCase().indexOf(q) >= 0));
+        if (resetSelection) {
+            current = 0;
+            currentKey = keyAt(0);
+            return;
+        }
         const i = currentKey === "::new" ? shown.length : currentKey === "::host" ? shown.length + 1
                 : shown.findIndex(s => s.session_id === currentKey);
         // Gone: the nearest session, or Create when nothing matches.
         current = i >= 0 ? i : shown.length ? Math.min(current, shown.length - 1) : 0;
         currentKey = keyAt(current);
+    }
+    onSessionsChanged: rebuildShown(false)
+    Component.onCompleted: rebuildShown(false)
+    Connections {
+        target: Remote
+        function onRemoteHostsChanged() { picker.rebuildShown(false); }
     }
 
     padding: 6
@@ -31,13 +51,6 @@ C.Popup {
     // A press on its own button doesn't close it; the button toggles it.
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutsideParent
 
-    readonly property var shown: {
-        const q = field.text.toLowerCase();
-        // With remote hosts, the host's name finds its sessions too.
-        const named = Remote.remoteHosts.length > 0;
-        return sessions.filter(s => !q || (s.label || "").toLowerCase().indexOf(q) >= 0
-                                  || (named && Remote.hostName(Remote.host(s.host)).toLowerCase().indexOf(q) >= 0));
-    }
     readonly property int rowCount: shown.length + 2
 
     // Below its button, or above it when the toolbar sits at the bottom;
@@ -70,8 +83,12 @@ C.Popup {
         parent = anchor;
         x = 0;
         measure();
+        suppressFilter = true;
         field.text = "";
-        current = Math.max(0, sessions.findIndex(s => s.session_id === currentSessionId));
+        suppressFilter = false;
+        rebuildShown(false);
+        current = Math.max(0, shown.findIndex(s => s.session_id === currentSessionId));
+        currentKey = keyAt(current);
         open();
         field.forceActiveFocus();
         // Once it's laid out, show the selected row, even when the selection
@@ -124,7 +141,7 @@ C.Popup {
                 font.family: Style.uiFont
                 font.pixelSize: 13
                 clip: true
-                onTextChanged: picker.current = 0
+                onTextChanged: if (!picker.suppressFilter) picker.rebuildShown(true)
                 Text { visible: !field.text; text: "Filter or create…"; color: Style.t.textPlaceholder; font: field.font }
                 Keys.onPressed: event => {
                     const mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier);

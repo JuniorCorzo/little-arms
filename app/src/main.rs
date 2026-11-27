@@ -4,20 +4,45 @@ mod terminal_ffi;
 mod theme;
 mod workspace;
 
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 
-fn parse_exec_args(args: impl IntoIterator<Item = String>) -> Option<Vec<String>> {
+use cxx_qt_lib::{QByteArray, QQmlApplicationEngine, QString, QUrl, QVector};
+
+/// Split raw process argv around the first `-e`. Everything before `-e` goes
+/// to Qt; everything after `-e` is the child command's argument vector and
+/// must be valid UTF-8 so Rex's JSON API doesn't silently alter bytes.
+fn split_cli_args(args: impl IntoIterator<Item = OsString>) -> Result<(Vec<OsString>, Option<Vec<String>>), String> {
     let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        if arg == "-e" {
-            let cmd: Vec<String> = iter.collect();
-            return (!cmd.is_empty()).then_some(cmd);
-        }
+    let mut qt_args = Vec::new();
+    if let Some(prog) = iter.next() {
+        qt_args.push(prog);
     }
-    None
+    while let Some(arg) = iter.next() {
+        if arg == OsStr::new("-e") {
+            let mut cmd = Vec::new();
+            for item in iter {
+                match item.into_string() {
+                    Ok(s) => cmd.push(s),
+                    Err(_) => return Err("little-arms: -e arguments must be valid UTF-8".into()),
+                }
+            }
+            return Ok((qt_args, (!cmd.is_empty()).then_some(cmd)));
+        }
+        qt_args.push(arg);
+    }
+    Ok((qt_args, None))
 }
 
 fn main() {
+    let (qt_args, exec_cmd) = match split_cli_args(std::env::args_os()) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            eprintln!("{msg}");
+            std::process::exit(1);
+        }
+    };
+
     // Hyprland draws no decorations, and we draw our own chrome everywhere else.
     // SAFETY: set before Qt or any other thread starts.
     unsafe {
@@ -28,12 +53,16 @@ fn main() {
         }
     }
 
-    if let Some(argv) = parse_exec_args(std::env::args_os().skip(1).map(|s| s.to_string_lossy().into_owned())) {
+    if let Some(argv) = exec_cmd {
         let cwd = std::env::current_dir().ok().and_then(|p| p.into_os_string().into_string().ok());
         workspace::set_launch_command(argv, cwd);
     }
 
-    let mut app = QGuiApplication::new();
+    let mut qargs = QVector::<QByteArray>::default();
+    for arg in &qt_args {
+        qargs.append(QByteArray::from(arg.as_bytes()));
+    }
+    let mut app = platform::new_gui_application(&qargs);
     if let Some(mut app) = app.as_mut() {
         app.as_mut().set_application_name(&QString::from("little-arms"));
         app.as_mut().set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
@@ -62,21 +91,35 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_exec_args;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    use super::split_cli_args;
 
     #[test]
-    fn parses_exec_args_after_dash_e() {
-        let v = |s: &[&str]| s.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_exec_args(v(&[])), None);
-        assert_eq!(parse_exec_args(v(&["--screenshot=/tmp/x.png"])), None);
-        assert_eq!(parse_exec_args(v(&["-e"])), None);
+    fn splits_qt_and_exec_args_around_dash_e() {
+        let os = |s: &[&str]| s.iter().map(OsString::from).collect::<Vec<_>>();
+        let st = |s: &[&str]| s.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert_eq!(split_cli_args(os(&["little-arms"])).unwrap(), (os(&["little-arms"]), None));
         assert_eq!(
-            parse_exec_args(v(&["-e", "/usr/bin/touch", "/tmp/a b"])),
-            Some(v(&["/usr/bin/touch", "/tmp/a b"]))
+            split_cli_args(os(&["little-arms", "--screenshot=/tmp/x.png"])).unwrap(),
+            (os(&["little-arms", "--screenshot=/tmp/x.png"]), None)
+        );
+        assert_eq!(split_cli_args(os(&["little-arms", "-e"])).unwrap(), (os(&["little-arms"]), None));
+        assert_eq!(
+            split_cli_args(os(&["little-arms", "-e", "/usr/bin/echo", "-platform", "bogus"])).unwrap(),
+            (os(&["little-arms"]), Some(st(&["/usr/bin/echo", "-platform", "bogus"])))
         );
         assert_eq!(
-            parse_exec_args(v(&["--screenshot=/tmp/x.png", "-e", "sh", "-c", "echo -e --screenshot=/tmp/y.png"])),
-            Some(v(&["sh", "-c", "echo -e --screenshot=/tmp/y.png"]))
+            split_cli_args(os(&["little-arms", "--screenshot=/tmp/x.png", "-e", "sh", "-c", "echo -e"])).unwrap(),
+            (os(&["little-arms", "--screenshot=/tmp/x.png"]), Some(st(&["sh", "-c", "echo -e"])))
         );
+    }
+
+    #[test]
+    fn rejects_non_utf8_exec_args() {
+        let bad = OsString::from_vec(b"file-\xff".to_vec());
+        let args = vec![OsString::from("little-arms"), OsString::from("-e"), OsString::from("echo"), bad];
+        assert!(split_cli_args(args).is_err());
     }
 }

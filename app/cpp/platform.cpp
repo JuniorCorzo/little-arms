@@ -2,7 +2,37 @@
 
 #include <QGuiApplication>
 #include <QIcon>
+#include <QObject>
 #include <QString>
+
+#include <vector>
+
+namespace {
+// QGuiApplication stores references to argc and argv for its entire lifetime,
+// so keep the owned byte buffers parented to the application object.
+struct ArgvHolder : QObject {
+    QVector<QByteArray> storage;
+    std::vector<char *> ptrs;
+    int argc = 0;
+
+    explicit ArgvHolder(const QVector<QByteArray> &args) : storage(args)
+    {
+        ptrs.reserve(static_cast<size_t>(storage.size()) + 1);
+        for (QByteArray &arg : storage)
+            ptrs.push_back(arg.data());
+        ptrs.push_back(nullptr);
+        argc = static_cast<int>(storage.size());
+    }
+};
+} // namespace
+
+std::unique_ptr<QGuiApplication> la_new_gui_application(const QVector<QByteArray> &args)
+{
+    auto *holder = new ArgvHolder(args);
+    auto app = std::make_unique<QGuiApplication>(holder->argc, holder->ptrs.data());
+    holder->setParent(app.get());
+    return app;
+}
 
 void la_set_desktop_file_name(rust::Str name)
 {

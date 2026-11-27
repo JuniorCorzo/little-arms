@@ -149,23 +149,107 @@ fn xdg_config_home() -> Option<PathBuf> {
     std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".config"))
 }
 
-/// Ghostty's configured `font-size` (points -> px), checking both `config`
-/// and `config.ghostty` under the XDG config directory.
-fn ghostty_font_size_px(config_dir: &std::path::Path) -> Option<i64> {
-    let mut points = None;
-    for name in ["config", "config.ghostty"] {
-        let Ok(cfg) = std::fs::read_to_string(config_dir.join("ghostty").join(name)) else { continue };
-        for line in cfg.lines() {
-            let Some(rest) = line.trim().strip_prefix("font-size") else { continue };
-            let Some(val) = rest.trim_start().strip_prefix('=') else { continue };
-            if let Ok(p) = val.trim().parse::<f64>()
-                && p.is_finite()
-                && p > 0.0
-            {
-                points = Some(p);
+fn unquote_ghostty(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let mut out = String::with_capacity(s.len() - 2);
+        let mut chars = s[1..s.len() - 1].chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else {
+                out.push(c);
             }
         }
+        out
+    } else {
+        s.to_string()
     }
+}
+
+fn resolve_ghostty_include(base_dir: &std::path::Path, spec: &str) -> Option<PathBuf> {
+    let raw = unquote_ghostty(spec);
+    let path_str = raw.strip_prefix('?').unwrap_or(&raw).trim();
+    if path_str.is_empty() {
+        return None;
+    }
+    if let Some(rest) = path_str.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")?;
+        return Some(PathBuf::from(home).join(rest));
+    }
+    let p = PathBuf::from(path_str);
+    if p.is_absolute() { Some(p) } else { Some(base_dir.join(p)) }
+}
+
+fn parse_ghostty_file(path: &std::path::Path, points: &mut Option<f64>, includes: &mut Vec<PathBuf>) {
+    let Ok(cfg) = std::fs::read_to_string(path) else { return };
+    let base_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    for line in cfg.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else { continue };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "font-size" => {
+                if val.is_empty() {
+                    *points = None;
+                } else if let Ok(p) = unquote_ghostty(val).parse::<f64>()
+                    && p.is_finite()
+                    && p > 0.0
+                {
+                    *points = Some(p);
+                }
+            }
+            "config-file" => {
+                if val.is_empty() {
+                    includes.clear();
+                } else if let Some(inc) = resolve_ghostty_include(base_dir, val) {
+                    includes.push(inc);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn load_ghostty_includes(includes: Vec<PathBuf>, points: &mut Option<f64>, depth: usize, budget: &mut usize) {
+    if depth >= 16 || *budget == 0 {
+        return;
+    }
+    for inc in includes {
+        if *budget == 0 {
+            break;
+        }
+        if !inc.is_file() {
+            continue;
+        }
+        *budget -= 1;
+        let mut nested = Vec::new();
+        parse_ghostty_file(&inc, points, &mut nested);
+        if !nested.is_empty() {
+            load_ghostty_includes(nested, points, depth + 1, budget);
+        }
+    }
+}
+
+/// Ghostty's configured `font-size` (points -> px), following Ghostty's load
+/// order: `config`, then `config.ghostty`, then any `config-file` includes
+/// queued by them (with empty `font-size =` resetting to default and empty
+/// `config-file =` clearing earlier includes).
+fn ghostty_font_size_px(config_dir: &std::path::Path) -> Option<i64> {
+    let dir = config_dir.join("ghostty");
+    let mut points = None;
+    let mut includes = Vec::new();
+    for name in ["config", "config.ghostty"] {
+        parse_ghostty_file(&dir.join(name), &mut points, &mut includes);
+    }
+    let mut budget = 64;
+    load_ghostty_includes(includes, &mut points, 0, &mut budget);
     points.map(|p| (p * 4.0 / 3.0).round().clamp(7.0, 200.0) as i64)
 }
 
@@ -799,8 +883,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(40));
-        std::fs::write(dir.join("ghostty/config.ghostty"), "font-size = 15\n").unwrap();
+        // Empty `font-size =` resets to unset/default.
+        std::fs::write(dir.join("ghostty/config"), "font-size = 21\nfont-size =\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), None);
+        // Includes run after the declaring files; optional `?` and quotes work.
+        std::fs::write(dir.join("ghostty/inc.conf"), "font-size = 29\n").unwrap();
+        std::fs::write(dir.join("ghostty/config"), "config-file = \"?inc.conf\"\nfont-size = 15\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(39));
+        // `config.ghostty` runs before queued `config-file` includes from `config`.
+        std::fs::write(dir.join("ghostty/config.ghostty"), "font-size = 18\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(39));
+        // Empty `config-file =` clears earlier queued includes.
+        std::fs::write(dir.join("ghostty/config.ghostty"), "config-file =\nfont-size = 15\n").unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(20));
+        // Self-including cycles terminate cleanly.
+        std::fs::write(dir.join("ghostty/config"), "font-size = 18\nconfig-file = config\n").unwrap();
+        std::fs::remove_file(dir.join("ghostty/config.ghostty")).unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(24));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

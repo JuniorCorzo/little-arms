@@ -11,6 +11,11 @@ C.Popup {
     property var items: []
     property int hovered: -1
     property real menuWidth: 244
+    // While navigating with keys, ignore synthetic hover events caused by the
+    // list scrolling under a stationary pointer until the pointer actually moves.
+    property bool keyboardMode: false
+    property real lockX: -1
+    property real lockY: -1
 
     padding: 5
     margins: 8
@@ -18,6 +23,17 @@ C.Popup {
     focus: true
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
     implicitWidth: menuWidth
+
+    function lockPointer() {
+        keyboardMode = true;
+        if (pointerTracker.hovered) {
+            lockX = pointerTracker.point.position.x;
+            lockY = pointerTracker.point.position.y;
+        } else {
+            lockX = -1;
+            lockY = -1;
+        }
+    }
 
     function isEnabled(i) {
         return i >= 0 && i < items.length && !items[i].separator && items[i].enabled !== false;
@@ -39,6 +55,7 @@ C.Popup {
         for (let k = 0; k < n; k++) {
             idx = (idx + delta + n) % n;
             if (isEnabled(idx)) {
+                lockPointer();
                 hovered = idx;
                 reveal(idx);
                 return;
@@ -51,6 +68,7 @@ C.Popup {
         for (let k = 0; k < n; k++) {
             const idx = first ? k : n - 1 - k;
             if (isEnabled(idx)) {
+                lockPointer();
                 hovered = idx;
                 reveal(idx);
                 return;
@@ -71,6 +89,9 @@ C.Popup {
         menu.x = x;
         menu.y = y;
         hovered = -1;
+        keyboardMode = false;
+        lockX = -1;
+        lockY = -1;
         rows.contentY = 0;
         open();
         rows.forceActiveFocus();
@@ -105,6 +126,7 @@ C.Popup {
         clip: true
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
+        HoverHandler { id: pointerTracker }
         Keys.onPressed: event => {
             const mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier);
             if (mods !== Qt.NoModifier) return;
@@ -210,8 +232,22 @@ C.Popup {
                     anchors.fill: parent
                     hoverEnabled: true
                     enabled: !row.sep
-                    onEntered: menu.hovered = row.index
-                    onExited: if (menu.hovered === row.index) menu.hovered = -1
+                    onEntered: if (!menu.keyboardMode) menu.hovered = row.index
+                    onPositionChanged: mouse => {
+                        const p = mapToItem(rows, mouse.x, mouse.y);
+                        if (menu.keyboardMode) {
+                            if (menu.lockX < 0) {
+                                menu.lockX = p.x;
+                                menu.lockY = p.y;
+                                return;
+                            }
+                            if (Math.abs(p.x - menu.lockX) <= 0.5 && Math.abs(p.y - menu.lockY) <= 0.5)
+                                return;
+                            menu.keyboardMode = false;
+                        }
+                        menu.hovered = row.index;
+                    }
+                    onExited: if (!menu.keyboardMode && menu.hovered === row.index) menu.hovered = -1
                     onClicked: menu.activate(row.index)
                 }
             }
