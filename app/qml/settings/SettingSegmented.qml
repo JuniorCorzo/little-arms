@@ -15,20 +15,18 @@ Rectangle {
     property real maxWidth: 0
     readonly property real naturalWidth: natural.width + 4
     readonly property bool shared: maxWidth > 0 && naturalWidth > maxWidth
-    readonly property bool asMenu: shared && (maxWidth - 4) / Math.max(1, choices.length) - 12 < longest.width
+    readonly property bool asMenu: shared && (maxWidth - 4) / Math.max(1, choices.length) - 12 < longestLabel
     implicitHeight: 26
     implicitWidth: naturalWidth
     width: asMenu ? Math.min(maxWidth, Math.max(120, menuFallback.implicitWidth))
          : maxWidth > 0 ? Math.min(naturalWidth, maxWidth) : naturalWidth
 
-    // The widest label, which has to fit its share of the width.
-    Text {
-        id: longest
-        visible: false
-        text: control.choices.reduce((a, c) => c.title.length > a.length ? c.title : a, "")
-        font.family: Style.uiFont
-        font.pixelSize: 12
-        font.weight: Font.Medium
+    // The widest label as drawn (rounded up), which has to fit its share.
+    readonly property real longestLabel: {
+        let m = 0;
+        for (let i = 0; i < natural.children.length; i++)
+            m = Math.max(m, natural.children[i].implicitWidth || 0);
+        return Math.ceil(m);
     }
     SettingMenu {
         id: menuFallback

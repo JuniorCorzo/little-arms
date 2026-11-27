@@ -531,11 +531,13 @@ impl HostTask {
                 let args = event.payload.get("args").cloned().unwrap_or(Value::Null);
                 match self.state.as_mut() {
                     Some(st) if State::runs_action(name, &args) => {
-                        st.perform(&event.payload).await;
+                        // Into the history when it's sent, as the UI's closes
+                        // are, so the two keep the order they went out in.
                         let close = matches!(name, "pane.close" | "client.close" | "client.tab.close" | "session.close");
                         if close || matches!(name, "client.undo_close" | "session.undo_close") {
                             let _ = self.hub.send(HostMsg::CloseHistory { key: self.key.clone(), close });
                         }
+                        st.perform(&event.payload).await;
                     }
                     _ => {
                         let _ = self.hub.send(HostMsg::Perform { key: self.key.clone(), request: event.payload.clone() });

@@ -181,6 +181,13 @@ Item {
         }
         for (let i = panes.count - 1; i >= 0; i--)
             if (!wanted[panes.get(i).blockId]) panes.remove(i);
+        // A request for a pane no longer on screen (another tab or host is
+        // shown now) has nothing left to wait for.
+        if (pendingFocus !== "" && !wanted[pendingFocus]) {
+            pendingFocus = "";
+            pendingFocusTimer.stop();
+            Qt.callLater(followFocus);
+        }
         for (const item of items) {
             let found = -1;
             for (let i = 0; i < panes.count; i++)
@@ -306,8 +313,10 @@ Item {
         interval: 1000
         onTriggered: { area.pendingFocus = ""; Qt.callLater(area.followFocus); }
     }
-    function requestFocus(blockId) {
-        if (blockId === pendingFocus || (pendingFocus === "" && blockId === focusedBlockId)) return;
+    // `explicit`: a press, which always goes out (a move Rex resolves, like
+    // Focus Next, may be on its way without a pending request here).
+    function requestFocus(blockId, explicit) {
+        if (!explicit && (blockId === pendingFocus || (pendingFocus === "" && blockId === focusedBlockId))) return;
         // Even back to the pane Rex shows focused now: views of the earlier
         // request are still coming, and mustn't take the keyboard.
         pendingFocus = blockId;
@@ -710,7 +719,7 @@ Item {
             hoverFocus: !area.inputBlocked && !area.dragging
             inputHeld: area.inputHeld
             splitAllowed: name => area.splitRoom(blockId, name)
-            requestFocus: id => area.requestFocus(id)
+            requestFocus: (id, explicit) => area.requestFocus(id, explicit)
             canDock: area.canDock
             // Floating the only tiled pane would leave nothing to dock back into.
             canFloat: area.tiledCount > 1

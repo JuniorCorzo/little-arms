@@ -83,7 +83,7 @@ Item {
     property var splitAllowed: name => true
     // Asks Rex to focus this pane; the pane area keeps the requests in order
     // and knows which one is still on its way.
-    property var requestFocus: id => Workspace.focusBlock(id)
+    property var requestFocus: (id, explicit) => Workspace.focusBlock(id)
     // Held during a tab switch: the terminal takes no keys, clicks or focus.
     property bool inputHeld: false
     function act(name) {
@@ -142,7 +142,7 @@ Item {
             preventStealing: true
             cursorShape: pressed && !card.filling ? Qt.ClosedHandCursor : Qt.ArrowCursor
             onPressed: mouse => {
-                card.requestFocus(card.blockId);
+                card.requestFocus(card.blockId, true);
                 if (!card.filling) card.headerPressed(mapToItem(card.parent, mouse.x, mouse.y));
             }
             onPositionChanged: mouse => card.headerDragged(mapToItem(card.parent, mouse.x, mouse.y))
@@ -289,7 +289,7 @@ Item {
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
         // A press is a click on this pane even when it already has the
         // keyboard: a request for another pane may still be on its way.
-        onPressed: { card.requestFocus(card.blockId); Workspace.claimBlock(card.blockId); }
+        onPressed: { card.requestFocus(card.blockId, true); Workspace.claimBlock(card.blockId); }
         onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)
         onFocusInput: json => Workspace.blockEvent(card.blockId, "focus", json)
         onPasteRequested: text => card.paste(text)
@@ -297,6 +297,9 @@ Item {
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
         onActiveFocusChanged: if (activeFocus) card.requestFocus(card.blockId)
         onGridChanged: resizeTimer.restart()
+        // Cells in device pixels change with the display even when the grid
+        // doesn't (a move from a 2x screen to a 1x one).
+        Screen.onDevicePixelRatioChanged: resizeTimer.restart()
         onContextMenuRequested: (x, y) => {
             paneMenu.items = [
                 { title: "Copy", icon: "copy", shortcut: "Ctrl+Shift+C", enabled: term.hasSelection(),
