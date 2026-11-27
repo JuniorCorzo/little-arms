@@ -1139,9 +1139,36 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 ++i;
                 continue;
             }
+            // The grid is in VT order and, as in Ghostty, drawn that way,
+            // with no bidi. Qt's layout reorders right-to-left text, and an
+            // embedding or override control reorders everything after it,
+            // so a cell holding either is laid out on its own at its own
+            // column: each Hebrew or Arabic letter draws in the cell it
+            // copies from, shaped with its own marks.
+            const auto reorders = [](const QString &text) {
+                for (const char32_t cp : text.toUcs4()) {
+                    switch (QChar::direction(cp)) {
+                    case QChar::DirR:
+                    case QChar::DirAL:
+                    case QChar::DirLRE:
+                    case QChar::DirLRO:
+                    case QChar::DirRLE:
+                    case QChar::DirRLO:
+                    case QChar::DirPDF:
+                    case QChar::DirLRI:
+                    case QChar::DirRLI:
+                    case QChar::DirFSI:
+                    case QChar::DirPDI:
+                        return true;
+                    default:
+                        break;
+                    }
+                }
+                return false;
+            };
             const auto fitsGrid = [&](const Cell &c) {
                 return c.width == 1 && !c.text.isEmpty()
-                    && primaryMetrics.inFontUcs4(c.text.toUcs4().value(0));
+                    && primaryMetrics.inFontUcs4(c.text.toUcs4().value(0)) && !reorders(c.text);
             };
             const size_t start = i;
             Segment seg{int(start), std::max(cells[i].width, 1), cells[i].text, cells[i].style};
