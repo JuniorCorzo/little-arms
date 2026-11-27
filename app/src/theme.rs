@@ -184,11 +184,21 @@ fn resolve_ghostty_include(base_dir: &std::path::Path, spec: &str) -> Option<Pat
         return Some(PathBuf::from(home).join(rest));
     }
     let p = PathBuf::from(path_str);
-    if p.is_absolute() { Some(p) } else { Some(base_dir.join(p)) }
+    if p.is_absolute() {
+        // Ghostty keeps absolute include paths as spelled (preserving symlink
+        // aliases for both nested relative base dirs and duplicate detection).
+        Some(p)
+    } else {
+        // Relative includes follow symlinks via realpath so nested relative
+        // includes resolve from the target file's directory and `./a` matches `a`.
+        let joined = base_dir.join(p);
+        Some(std::fs::canonicalize(&joined).unwrap_or(joined))
+    }
 }
 
 fn parse_ghostty_file(path: &std::path::Path, points: &mut Option<f64>, includes: &mut Vec<PathBuf>) {
-    let Ok(cfg) = std::fs::read_to_string(path) else { return };
+    let Ok(raw) = std::fs::read_to_string(path) else { return };
+    let cfg = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let base_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     for line in cfg.lines() {
         let line = line.trim();
@@ -224,8 +234,8 @@ fn parse_ghostty_file(path: &std::path::Path, points: &mut Option<f64>, includes
 /// Ghostty's configured `font-size` (points -> px), following Ghostty's load
 /// order: `config`, then `config.ghostty`, then walking a single indexed
 /// `config-file` queue where nested includes append to the end, empty
-/// `config-file =` clears the queue, duplicate paths are skipped once loaded,
-/// and empty `font-size =` resets to default.
+/// `config-file =` clears the queue, duplicate expanded paths are skipped once
+/// loaded, and empty `font-size =` resets to default.
 fn ghostty_font_size_px(config_dir: &std::path::Path) -> Option<i64> {
     let dir = config_dir.join("ghostty");
     let mut points = None;
@@ -235,6 +245,7 @@ fn ghostty_font_size_px(config_dir: &std::path::Path) -> Option<i64> {
         let path = dir.join(name);
         if path.is_file() {
             loaded.insert(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()));
+            loaded.insert(path.clone());
             parse_ghostty_file(&path, &mut points, &mut includes);
         }
     }
@@ -242,12 +253,9 @@ fn ghostty_font_size_px(config_dir: &std::path::Path) -> Option<i64> {
     let mut budget = 64usize;
     while i < includes.len() && budget > 0 {
         let path = includes[i].clone();
-        if path.is_file() {
-            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if loaded.insert(key) {
-                budget -= 1;
-                parse_ghostty_file(&path, &mut points, &mut includes);
-            }
+        if path.is_file() && loaded.insert(path.clone()) {
+            budget -= 1;
+            parse_ghostty_file(&path, &mut points, &mut includes);
         }
         i += 1;
     }
@@ -918,6 +926,25 @@ mod tests {
         std::fs::write(dir.join("ghostty/file with spaces"), "font-size = 25\n").unwrap();
         std::fs::write(dir.join("ghostty/config"), "config-file = ?\"file with spaces\"\n").unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(33));
+        // Relative symlink include resolves nested relative includes from its target dir.
+        std::fs::create_dir_all(dir.join("ghostty/configs")).unwrap();
+        std::fs::write(dir.join("ghostty/configs/font"), "font-size = 30\n").unwrap();
+        std::fs::write(dir.join("ghostty/configs/actual"), "font-size = 15\nconfig-file = font\n").unwrap();
+        std::os::unix::fs::symlink("configs/actual", dir.join("ghostty/linked")).unwrap();
+        std::fs::write(dir.join("ghostty/config"), "config-file = linked\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(40));
+        // Absolute symlink alias keeps its path spelling for dedup, so a, b, abs(alias_a) ends at a's 15 pt.
+        std::os::unix::fs::symlink(dir.join("ghostty/a"), dir.join("ghostty/alias_a")).unwrap();
+        let abs_alias = dir.join("ghostty/alias_a");
+        std::fs::write(
+            dir.join("ghostty/config"),
+            format!("config-file = a\nconfig-file = b\nconfig-file = {}\n", abs_alias.display()),
+        )
+        .unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(20));
+        // Leading UTF-8 BOM doesn't hide the first directive.
+        std::fs::write(dir.join("ghostty/config"), "\u{feff}font-size = 30\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(40));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

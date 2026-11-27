@@ -14,8 +14,11 @@ C.Popup {
     // While navigating with keys, ignore synthetic hover events caused by the
     // list scrolling under a stationary pointer until the pointer actually moves.
     property bool keyboardMode: false
+    property real lastX: -1
+    property real lastY: -1
     property real lockX: -1
     property real lockY: -1
+    property int hoveredRow: -1
 
     padding: 5
     margins: 8
@@ -25,14 +28,40 @@ C.Popup {
     implicitWidth: menuWidth
 
     function lockPointer() {
-        keyboardMode = true;
-        if (pointerTracker.hovered) {
-            lockX = pointerTracker.point.scenePosition.x;
-            lockY = pointerTracker.point.scenePosition.y;
-        } else {
-            lockX = -1;
-            lockY = -1;
+        if (lastX >= 0) {
+            keyboardMode = true;
+            lockX = lastX;
+            lockY = lastY;
         }
+    }
+
+    function handleEnter(scenePos, index) {
+        hoveredRow = index;
+        handleHover(scenePos, index);
+    }
+
+    function handleExit(index) {
+        if (hoveredRow === index) {
+            hoveredRow = -1;
+            if (!keyboardMode) {
+                lastX = -1;
+                lastY = -1;
+                if (hovered === index) hovered = -1;
+            }
+        } else if (!keyboardMode && hovered === index) {
+            hovered = -1;
+        }
+    }
+
+    function handleHover(scenePos, index) {
+        lastX = scenePos.x;
+        lastY = scenePos.y;
+        if (keyboardMode) {
+            if (Math.abs(scenePos.x - lockX) <= 0.5 && Math.abs(scenePos.y - lockY) <= 0.5)
+                return;
+            keyboardMode = false;
+        }
+        hovered = index;
     }
 
     function isEnabled(i) {
@@ -90,8 +119,11 @@ C.Popup {
         menu.y = y;
         hovered = -1;
         keyboardMode = false;
+        lastX = -1;
+        lastY = -1;
         lockX = -1;
         lockY = -1;
+        hoveredRow = -1;
         rows.contentY = 0;
         open();
         rows.forceActiveFocus();
@@ -105,9 +137,6 @@ C.Popup {
         radius: Style.r(10)
         border.width: 1
         border.color: Style.t.popoverBorder
-        // Track the pointer in scene coordinates on the non-scrolling background
-        // so scrolling the Flickable never mixes content and viewport coordinates.
-        HoverHandler { id: pointerTracker }
         // No layer effects under the software renderer, which can't draw them
         // (the card would vanish); it goes without its shadow instead.
         layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
@@ -234,22 +263,9 @@ C.Popup {
                     anchors.fill: parent
                     hoverEnabled: true
                     enabled: !row.sep
-                    onEntered: if (!menu.keyboardMode) menu.hovered = row.index
-                    onPositionChanged: mouse => {
-                        const p = mapToItem(null, mouse.x, mouse.y);
-                        if (menu.keyboardMode) {
-                            if (menu.lockX < 0) {
-                                menu.lockX = p.x;
-                                menu.lockY = p.y;
-                                return;
-                            }
-                            if (Math.abs(p.x - menu.lockX) <= 0.5 && Math.abs(p.y - menu.lockY) <= 0.5)
-                                return;
-                            menu.keyboardMode = false;
-                        }
-                        menu.hovered = row.index;
-                    }
-                    onExited: if (!menu.keyboardMode && menu.hovered === row.index) menu.hovered = -1
+                    onEntered: menu.handleEnter(mapToItem(null, mouseX, mouseY), row.index)
+                    onPositionChanged: mouse => menu.handleHover(mapToItem(null, mouse.x, mouse.y), row.index)
+                    onExited: menu.handleExit(row.index)
                     onClicked: menu.activate(row.index)
                 }
             }

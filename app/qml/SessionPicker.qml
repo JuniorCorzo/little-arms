@@ -17,27 +17,38 @@ C.Popup {
     property var shown: []
     property bool suppressFilter: false
     // Lock hover on keyboard navigation and list rebuilds so a stationary
-    // pointer over a rebuilt or scrolled row never steals Enter's target.
+    // pointer over a rebuilt or scrolled row never steals Enter's target,
+    // while the very first real pointer move after keyboard nav unlocks it.
     property bool pointerLocked: false
+    property real lastX: -1
+    property real lastY: -1
     property real lockX: -1
     property real lockY: -1
+    property int hoveredRow: -1
     function lockPointer() {
-        pointerLocked = true;
-        if (pointerTracker.hovered) {
-            lockX = pointerTracker.point.scenePosition.x;
-            lockY = pointerTracker.point.scenePosition.y;
-        } else {
-            lockX = -1;
-            lockY = -1;
+        if (lastX >= 0) {
+            pointerLocked = true;
+            lockX = lastX;
+            lockY = lastY;
+        }
+    }
+    function handleEnter(scenePos, index) {
+        hoveredRow = index;
+        handleHover(scenePos, index);
+    }
+    function handleExit(index) {
+        if (hoveredRow === index) {
+            hoveredRow = -1;
+            if (!pointerLocked) {
+                lastX = -1;
+                lastY = -1;
+            }
         }
     }
     function handleHover(scenePos, index) {
+        lastX = scenePos.x;
+        lastY = scenePos.y;
         if (pointerLocked) {
-            if (lockX < 0) {
-                lockX = scenePos.x;
-                lockY = scenePos.y;
-                return;
-            }
             if (Math.abs(scenePos.x - lockX) <= 0.5 && Math.abs(scenePos.y - lockY) <= 0.5)
                 return;
             pointerLocked = false;
@@ -112,6 +123,12 @@ C.Popup {
         parent = anchor;
         x = 0;
         measure();
+        pointerLocked = false;
+        lastX = -1;
+        lastY = -1;
+        lockX = -1;
+        lockY = -1;
+        hoveredRow = -1;
         suppressFilter = true;
         field.text = "";
         suppressFilter = false;
@@ -143,7 +160,6 @@ C.Popup {
         radius: Style.r(12)
         border.width: 1
         border.color: Style.t.popoverBorder
-        HoverHandler { id: pointerTracker }
         // No layer effects under the software renderer, which can't draw them
         // (the card would vanish); it goes without its shadow instead.
         layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
@@ -309,8 +325,9 @@ C.Popup {
                 MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
-                    onEntered: if (!picker.pointerLocked) picker.current = srow.index
+                    onEntered: picker.handleEnter(mapToItem(null, mouseX, mouseY), srow.index)
                     onPositionChanged: mouse => picker.handleHover(mapToItem(null, mouse.x, mouse.y), srow.index)
+                    onExited: picker.handleExit(srow.index)
                     onClicked: picker.activate(srow.index)
                 }
             }
@@ -369,8 +386,9 @@ C.Popup {
                     anchors.fill: parent
                     hoverEnabled: true
                     enabled: arow.modelData.enabled
-                    onEntered: if (!picker.pointerLocked) picker.current = arow.at
+                    onEntered: picker.handleEnter(mapToItem(null, mouseX, mouseY), arow.at)
                     onPositionChanged: mouse => picker.handleHover(mapToItem(null, mouse.x, mouse.y), arow.at)
+                    onExited: picker.handleExit(arow.at)
                     onClicked: picker.activate(arow.at)
                 }
             }
