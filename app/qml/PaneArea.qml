@@ -108,6 +108,8 @@ Item {
             const wasDragging = dragging;
             dragging = false;
             dragBlockId = "";
+            dragLayerId = "";
+        dragLayerId = "";
             drop = null;
             if (wasDragging) area.paneDragEnded();
         }
@@ -148,6 +150,8 @@ Item {
     // --- Dragging a tiled pane onto another --------------------------------
 
     property string dragBlockId: ""
+    // The floating layer being dragged, whose cards all follow the pointer.
+    property string dragLayerId: ""
     property bool dragging: false
     property point dragStart
     property point dragPoint
@@ -192,6 +196,7 @@ Item {
     }
 
     function beginDrag(card, p) {
+        dragLayerId = card.floatingPane ? card.layerId : "";
         if (card.floatingPane)
             for (const c of layerCards(card.layerId)) { c.dx0 = c.dx; c.dy0 = c.dy; }
         dragBlockId = card.blockId;
@@ -222,6 +227,7 @@ Item {
         const wasDragging = dragging;
         dragging = false;
         dragBlockId = "";
+        dragLayerId = "";
         if (!wasDragging) return;
         if (card.floatingPane) {
             card.commitBounds();
@@ -256,6 +262,7 @@ Item {
         const wasDragging = dragging;
         dragging = false;
         dragBlockId = "";
+        dragLayerId = "";
         drop = null;
         if (card.floatingPane) for (const c of layerCards(card.layerId)) c.settle();
         if (wasDragging) area.paneDragEnded();
@@ -290,7 +297,11 @@ Item {
             property real dx0: 0
             property real dy0: 0
             property bool pending: false
-            readonly property bool interacting: (area.dragging && area.dragBlockId === blockId) || pending || resizing
+            // The whole layer counts while one of its cards is dragged, so none
+            // of them animates behind the pointer.
+            readonly property bool interacting: (area.dragging && (area.dragBlockId === blockId
+                                                  || (floating && area.dragLayerId !== "" && area.dragLayerId === layerId)))
+                                                 || pending || resizing
             property bool resizing: false
 
             onRxChanged: settle()

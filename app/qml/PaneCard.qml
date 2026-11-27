@@ -43,9 +43,10 @@ Item {
     readonly property string headerMode: Prefs.paneHeaderVisibility || "always"
     readonly property bool headerShown: headerMode === "always" || floatingPane
                                         || (headerMode === "hover" && hover.hovered)
-    // Whether the header takes space from the terminal. A hover header lays
-    // over it instead, so hovering never resizes the terminal (and its PTY).
-    readonly property bool headerReserved: headerMode === "always" || floatingPane
+    // Whether the header has its own strip above the terminal. A hover
+    // header keeps the strip and only fades in, so hovering neither resizes
+    // the terminal (and its PTY) nor covers its top rows.
+    readonly property bool headerReserved: headerMode === "always" || headerMode === "hover" || floatingPane
     readonly property color surface: fadeSurface ? Style.t.chrome : Style.t.card
 
     function takeFocus() { term.forceActiveFocus(); }
@@ -75,7 +76,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: card.headerShown ? 36 : 0
+        height: card.headerShown || card.headerReserved ? 36 : 0
         opacity: card.headerShown ? 1 : 0
         clip: true
         z: 2

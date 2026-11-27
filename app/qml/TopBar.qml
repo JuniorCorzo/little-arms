@@ -46,7 +46,9 @@ Item {
         // there's more than one session to tell apart.
         Rectangle {
             id: sessionButton
-            readonly property bool named: bar.sessions.length > 1
+            // Named once there's more than one session to tell apart, or
+            // when the one shown is on a remote host (say which).
+            readonly property bool named: bar.sessions.length > 1 || (Remote.hasRemotes && Workspace.hostKey !== "local")
             anchors.verticalCenter: parent.verticalCenter
             height: 32
             width: named ? sessionRow.implicitWidth + 24 : 32
