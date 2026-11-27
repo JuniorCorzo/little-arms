@@ -9,6 +9,9 @@ Window {
     id: root
     width: 1280
     height: 800
+    // Room for the sidebar at its narrowest and a usable terminal beside it.
+    minimumWidth: 480
+    minimumHeight: 320
     visible: true
     title: sessionLabel ? sessionLabel + " · Little Arms" : "Little Arms"
     color: Style.t.chrome
@@ -365,7 +368,8 @@ Window {
     Sidebar {
         id: sidebar
         visible: root.sidebarShown
-        width: Prefs.sidebarWidth
+        // Never more than half the window, so the panes always keep room.
+        width: Math.max(160, Math.min(Prefs.sidebarWidth, root.width / 2))
         height: parent.height
         x: root.layoutMode === "right" ? root.width - width : 0
         onRight: root.layoutMode === "right"

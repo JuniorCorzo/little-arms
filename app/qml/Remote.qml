@@ -124,8 +124,9 @@ QtObject {
     function tailscaleSignIn() {
         signingIn = true;
         const go = () => tailscaleCall("server.tailscale.login", {}, (ok, result) => {
+            // The status change above may have opened it already.
             const url = ok && result.tailscale ? result.tailscale.auth_url : "";
-            if (url) { signingIn = false; Qt.openUrlExternally(url); }
+            if (url && signingIn) { signingIn = false; Qt.openUrlExternally(url); }
         });
         if (!tailscale || tailscale.state === "disabled")
             tailscaleCall("server.tailscale.enable", { allow_tailnet_members: false }, ok => { if (ok) go(); });

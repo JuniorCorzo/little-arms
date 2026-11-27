@@ -38,6 +38,14 @@ Item {
 
     // A name from the address when none is given: the host part, short.
     function guessName(address) {
+        // A socket path: its file name, or its folder's when the file is the
+        // usual server.sock or rex.sock.
+        const path = address.trim().replace(/^unix:\/\//, "");
+        if (path.startsWith("/")) {
+            const parts = path.split("/").filter(p => p);
+            const file = (parts.pop() || "").replace(/\.sock$/, "");
+            return (file === "server" || file === "rex") && parts.length ? parts.pop() : (file || "socket");
+        }
         let a = address.trim().replace(/^[a-z]+:\/\//, "").replace(/^[^@/]*@/, "");
         a = a.split("/")[0].replace(/^\[|\](:\d+)?$/g, "").replace(/:\d+$/, "");
         if (/^\d+\.\d+\.\d+\.\d+$/.test(a)) return a;

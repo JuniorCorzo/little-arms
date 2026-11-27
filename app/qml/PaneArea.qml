@@ -90,6 +90,9 @@ Item {
     // A floating layer's live move offset while it's dragged, and until its
     // new bounds arrive, so its dividers move with its cards.
     property var layerOffset: ({})
+    // While a split border is dragged (and until its layout lands), panes
+    // take each new layout at once instead of animating behind the border.
+    property int splitDrags: 0
     function setLayerOffset(layerId, dx, dy) {
         const next = Object.assign({}, layerOffset);
         if (dx === 0 && dy === 0) delete next[layerId]; else next[layerId] = { dx: dx, dy: dy };
@@ -371,40 +374,50 @@ Item {
                     after_block_id: afterId, ratio: liveRatio }));
             }
             Timer { id: throttle; interval: 50; onTriggered: div.send() }
+            // Whether this border is holding the panes' animations off.
+            property bool holding: false
+            function hold(on) {
+                if (on === holding) return;
+                holding = on;
+                area.splitDrags += on ? 1 : -1;
+            }
+            function letGo() { liveRatio = -1; finalRatio = -1; settle.stop(); hold(false); }
+            Component.onDestruction: hold(false)
             onPressed: mouse => {
-                throttle.stop();
-                settle.stop();
-                finalRatio = -1;
                 moved = false;
                 pressAt = Qt.point(mouse.x, mouse.y);
                 pressOffset = horizontal ? mouse.x : mouse.y;
             }
             onPositionChanged: mouse => {
                 if (!pressed) return;
-                // A click isn't a drag: nothing moves until the pointer does.
+                // A click isn't a drag: nothing moves until the pointer does,
+                // and a click leaves a settling border alone.
                 if (!moved && Math.hypot(mouse.x - pressAt.x, mouse.y - pressAt.y) < 3) return;
+                if (!moved) {
+                    // A new drag: the previous one's timers are done with.
+                    throttle.stop();
+                    settle.stop();
+                    finalRatio = -1;
+                    hold(true);
+                }
                 moved = true;
                 liveRatio = ratioAt(mouse);
                 if (!throttle.running) throttle.start();
             }
             onReleased: mouse => {
-                throttle.stop();
                 if (!moved) return;
+                throttle.stop();
                 liveRatio = ratioAt(mouse);
                 finalRatio = liveRatio;
                 send();
-                settle.restart();
+                // Already there (the last throttled update landed it).
+                if (Math.abs(ratio - finalRatio) < 0.002) letGo();
+                else settle.restart();
             }
-            onCanceled: { throttle.stop(); moved = false; liveRatio = -1; finalRatio = -1; }
+            onCanceled: { throttle.stop(); if (moved) letGo(); moved = false; }
             // Hold the border where it was let go until the layout reaches it.
-            onRatioChanged: {
-                if (!pressed && finalRatio >= 0 && Math.abs(ratio - finalRatio) < 0.002) {
-                    liveRatio = -1;
-                    finalRatio = -1;
-                    settle.stop();
-                }
-            }
-            Timer { id: settle; interval: 1500; onTriggered: { div.liveRatio = -1; div.finalRatio = -1; } }
+            onRatioChanged: if (!pressed && finalRatio >= 0 && Math.abs(ratio - finalRatio) < 0.002) letGo()
+            Timer { id: settle; interval: 1500; onTriggered: div.letGo() }
             Rectangle {
                 anchors.centerIn: parent
                 width: div.horizontal ? 2 : parent.width - 16
@@ -521,10 +534,10 @@ Item {
             }
             onResizeReleased: { resizing = false; commitBounds(); }
 
-            Behavior on x { enabled: !Style.reduceMotion && !pane.interacting; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on y { enabled: !Style.reduceMotion && !pane.interacting; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on width { enabled: !Style.reduceMotion && !pane.interacting; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on height { enabled: !Style.reduceMotion && !pane.interacting; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on x { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on height { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
             Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
 
             // Floating panes get a soft shadow drawn behind the card only, so
