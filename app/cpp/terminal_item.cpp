@@ -467,6 +467,15 @@ public:
             TerminalItem::s_swallowedKey = key->key();
             TerminalItem::s_swallowedScan = int(key->nativeScanCode());
         }
+        // One held in a terminal whose repeats now arrive somewhere else (a
+        // menu opened by a click meanwhile): dropped from here to release.
+        if (type != QEvent::KeyRelease && key->isAutoRepeat()
+            && (key->key() == Qt::Key_Escape || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)
+            && !qobject_cast<TerminalItem *>(QGuiApplication::focusObject())
+            && !TerminalItem::isSwallowed(key)) {
+            TerminalItem::s_swallowedKey = key->key();
+            TerminalItem::s_swallowedScan = int(key->nativeScanCode());
+        }
         if (!TerminalItem::isSwallowed(key))
             return QObject::eventFilter(watched, event);
         if (key->isAutoRepeat() && type != QEvent::KeyRelease) {

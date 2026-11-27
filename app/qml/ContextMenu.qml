@@ -24,6 +24,7 @@ C.Popup {
         menu.x = x;
         menu.y = y;
         hovered = -1;
+        rows.contentY = 0;
         open();
     }
 
@@ -49,6 +50,7 @@ C.Popup {
     // Taller than the window allows (many hosts in a short window), the
     // rows scroll inside the menu.
     contentItem: Flickable {
+        id: rows
         implicitHeight: column.implicitHeight
         contentHeight: column.implicitHeight
         clip: true

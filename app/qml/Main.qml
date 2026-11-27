@@ -66,7 +66,9 @@ Window {
     // open, else back to the focused pane.
     // An overlay taking the keyboard cancels a waiting leader, so a key typed
     // after it closes goes to the program, not to a leader action.
-    onModalOpenChanged: if (modalOpen) { leaderActive = false; leaderTimeout.stop(); }
+    // Opening one (the palette, Settings, a picker) is using the window,
+    // however it was opened.
+    onModalOpenChanged: if (modalOpen) { leaderActive = false; leaderTimeout.stop(); Nav.engaged = true; }
     // So does anything else taking the keyboard from the terminal that armed
     // it (Activity, a menu, another pane): the leader only waits on that
     // terminal's next key.

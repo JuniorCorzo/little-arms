@@ -345,15 +345,17 @@ Item {
                                 if (mouse.button === Qt.RightButton) {
                                     const sid = group.sid;
                                     const args = JSON.stringify({ session_id: sid });
+                                    // Sessions move within their own host's order.
+                                    const own = sidebar.sessions.filter(x => x.host === group.modelData.host);
                                     sessionMenu.items = [
                                         { title: "New Tab in Session", icon: "plus", run: () => Nav.run("client.tab.new", { session_id: sid }) },
                                         { separator: true },
                                         { title: "Rename Session…", icon: "pencil", run: () => sidebar.paletteRequested("rename-session", sid) },
                                         { separator: true },
-                                        { title: "Move Session Up", icon: "arrow-up", enabled: sidebar.sessions[0].session_id !== sid,
+                                        { title: "Move Session Up", icon: "arrow-up", enabled: own.length > 0 && own[0].session_id !== sid,
                                           run: () => Workspace.runAction("session.move_up", args) },
                                         { title: "Move Session Down", icon: "arrow-down",
-                                          enabled: sidebar.sessions[sidebar.sessions.length - 1].session_id !== sid,
+                                          enabled: own.length > 0 && own[own.length - 1].session_id !== sid,
                                           run: () => Workspace.runAction("session.move_down", args) },
                                         { separator: true },
                                         { title: "Close Session", icon: "x", run: () => Workspace.runAction("session.close", args) },
