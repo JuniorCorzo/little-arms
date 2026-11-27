@@ -41,7 +41,7 @@ The name is Adwaita Sans Bold with -0.02em tracking. The lockup files have the t
 - Keep it flat. No outlines, drop shadows or 3D shading.
 - Don't darken or desaturate the gradient; it goes muddy fast.
 - The gap line that separates the near arm from the chest is a cut-out, so it shows whatever is behind the mark. That's expected.
-- Every SVG here has to render the same in librsvg and resvg. Check with `magick compare -metric RMSE a.png b.png null:`; anything under 0.01 is fine.
+- Every SVG here has to render the same in librsvg, resvg and QtSvg. Check with `magick compare -metric RMSE a.png b.png null:`; anything under 0.01 is fine.
 
 ## Rebuilding
 

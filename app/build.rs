@@ -96,6 +96,8 @@ fn main() {
     for f in QML.iter().chain(SINGLETONS).chain(JS) {
         println!("cargo::rerun-if-changed={f}");
     }
+    println!("cargo::rerun-if-changed=../packaging/icons/little-arms.svg");
+    println!("cargo::rerun-if-changed=../packaging/icons/little-arms-mark.svg");
     // Rex's program glyphs that keep their own colors (scripts/import-rex-glyphs.py).
     println!("cargo::rerun-if-changed=resources/glyphs");
     let mut glyphs: Vec<String> = std::fs::read_dir("resources/glyphs")
@@ -108,6 +110,7 @@ fn main() {
         .qml_files(SINGLETONS.iter().map(|f| QmlFile::from(*f).singleton(true)));
     let builder = CxxQtBuilder::new_qml_module(module)
         .qt_module("Quick")
+        .qrc("resources/brand.qrc")
         .qrc_resources(JS.iter().copied())
         .qrc_resources(glyphs.iter().map(String::as_str))
         .files(["src/integrations.rs", "src/platform.rs", "src/terminal_ffi.rs", "src/theme.rs", "src/workspace.rs"])

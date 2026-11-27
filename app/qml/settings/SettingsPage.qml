@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import QtCore
 import LittleArms
 import "../SettingsSchema.js" as Schema
@@ -80,9 +81,51 @@ Flickable {
             visible: active
             sourceComponent: SettingGroup {
                 title: "App Version"
-                SettingRow {
-                    title: "Little Arms " + Qt.application.version
-                    desc: "A Rex client for Linux. Update it with your package manager."
+                Item {
+                    width: parent ? parent.width : 400
+                    implicitHeight: Math.max(58, aboutTexts.implicitHeight + 22)
+                    Image {
+                        id: aboutMark
+                        x: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 36
+                        height: 36
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        mipmap: true
+                        sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
+                        sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
+                        source: Qt.resolvedUrl("../../../packaging/icons/little-arms-mark.svg")
+                    }
+                    Column {
+                        id: aboutTexts
+                        anchors.left: aboutMark.right
+                        anchors.leftMargin: 12
+                        anchors.right: parent.right
+                        anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+                        Text {
+                            width: parent.width
+                            text: "Little Arms " + Qt.application.version
+                            color: Style.t.text
+                            font.family: Style.uiFont
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                            renderType: Text.NativeRendering
+                        }
+                        Text {
+                            width: parent.width
+                            text: "A Rex client for Linux. Update it with your package manager."
+                            color: Style.t.textSecondary
+                            font.family: Style.uiFont
+                            font.pixelSize: 11
+                            lineHeight: 1.1
+                            wrapMode: Text.Wrap
+                            renderType: Text.NativeRendering
+                        }
+                    }
                 }
             }
         }

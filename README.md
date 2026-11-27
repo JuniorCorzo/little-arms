@@ -1,4 +1,7 @@
-# Little Arms
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/little-arms-lockup-dark.svg">
+  <img alt="Little Arms" src="docs/brand/little-arms-lockup-light.svg" width="320">
+</picture>
 
 A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/), built for Wayland and right at home on Omarchy.
 
@@ -6,7 +9,7 @@ It's a T. rex joke. It can't reach everything, and it doesn't need to; the Rex s
 
 ## Status
 
-Early. The scaffold builds and opens a window; the real client is being built on branches. Start with [docs/research.md](docs/research.md) for how Rex works and [docs/design.md](docs/design.md) for how it should look.
+Early. The scaffold builds and opens a window; the real client is being built on branches. Start with [docs/research.md](docs/research.md) for how Rex works, [docs/design.md](docs/design.md) for how it should look, and [docs/brand.md](docs/brand.md) for the logo and icon files.
 
 ## Building
 

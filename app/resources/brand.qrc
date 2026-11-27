@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/qt/qml/packaging/icons">
+    <file alias="little-arms.svg">../../packaging/icons/little-arms.svg</file>
+    <file alias="little-arms-mark.svg">../../packaging/icons/little-arms-mark.svg</file>
+  </qresource>
+</RCC>

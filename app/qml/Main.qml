@@ -704,13 +704,33 @@ Window {
         MouseArea { anchors.fill: parent; onClicked: Workspace.retryHost(Workspace.hostKey) }
     }
 
-    Text {
+    Column {
         anchors.centerIn: panes
         visible: !root.view
-        text: Workspace.status === "connecting" || !Workspace.status ? "Reaching for the server…" : Workspace.status
-        color: Style.t.textSecondary
-        font.family: Style.uiFont
-        font.pixelSize: 15
+        spacing: 14
+        Image {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 56
+            height: 56
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
+            sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
+            sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
+            source: Qt.resolvedUrl("../../packaging/icons/little-arms-mark.svg")
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.min(implicitWidth, Math.max(0, panes.width - 48))
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: Workspace.status === "connecting" || !Workspace.status ? "Reaching for the server…" : Workspace.status
+            textFormat: Text.PlainText
+            color: Style.t.textSecondary
+            font.family: Style.uiFont
+            font.pixelSize: 15
+            renderType: Text.NativeRendering
+        }
     }
 
     PasteConfirm { id: pasteConfirm; anchors.fill: parent; z: 11; onClosed: root.refocus() }

@@ -24,6 +24,7 @@ fn main() {
     }
 
     platform::set_desktop_file_name("little-arms");
+    platform::set_window_icon("little-arms", ":/qt/qml/packaging/icons/little-arms.svg");
 
     let mut engine = QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {
