@@ -268,7 +268,7 @@ Item {
         // release now, while there's still a connection to send it on.
         Connections {
             target: Qt.application
-            function onAboutToQuit() { term.releaseForwardedButtons(); }
+            function onAboutToQuit() { term.releaseForwardedButtons(); term.reportFocusOut(); }
         }
 
         Timer {

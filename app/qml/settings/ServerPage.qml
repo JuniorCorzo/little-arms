@@ -81,6 +81,8 @@ Item {
         id: srow
         property string title: ""
         property string detail: ""
+        // Why the row's last action failed, in red under the detail.
+        property string problem: ""
         property bool divider: true
         default property alias trailing: trailingRow.children
         width: parent ? parent.width : 0
@@ -109,6 +111,17 @@ Item {
                 text: srow.detail
                 wrapMode: Text.WordWrap
                 color: Style.t.textSecondary
+                font.family: Style.uiFont
+                font.pixelSize: 12
+                renderType: Text.NativeRendering
+            }
+            Text {
+                visible: !!srow.problem
+                width: parent.width
+                text: srow.problem
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: Style.t.palette[1]
                 font.family: Style.uiFont
                 font.pixelSize: 12
                 renderType: Text.NativeRendering

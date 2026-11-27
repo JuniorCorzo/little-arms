@@ -605,8 +605,8 @@ Window {
     Shortcut { sequence: "Alt+Shift+Return"; enabled: !root.modalOpen; onActivated: root.run("pane.split.right") }
     Shortcut { sequence: "Ctrl+Tab"; enabled: !root.modalOpen; onActivated: root.run("client.tab.next") }
     Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]; enabled: !root.modalOpen; onActivated: root.run("client.tab.previous") }
-    Shortcut { sequence: "Alt+Left"; enabled: !root.modalOpen; onActivated: root.run("client.tab.previous") }
-    Shortcut { sequence: "Alt+Right"; enabled: !root.modalOpen; onActivated: root.run("client.tab.next") }
+    // Alt+Left and Alt+Right stay with the terminal (word moves in shells
+    // and editors), as in Rex; tabs move with Ctrl+Tab and Ctrl+Shift+Tab.
     Shortcut { sequence: "Ctrl+Alt+Left"; enabled: !root.modalOpen; onActivated: root.run("pane.focus.left") }
     Shortcut { sequence: "Ctrl+Alt+Right"; enabled: !root.modalOpen; onActivated: root.run("pane.focus.right") }
     Shortcut { sequence: "Ctrl+Alt+Up"; enabled: !root.modalOpen; onActivated: root.run("pane.focus.up") }
