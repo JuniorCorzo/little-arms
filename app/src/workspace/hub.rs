@@ -184,7 +184,7 @@ enum HostMsg {
     /// A client_perform_requested event, for the UI to answer.
     Perform { key: String, request: Value },
     /// Text a focused pane's program copied, for the desktop clipboard.
-    Clipboard { text: String },
+    Clipboard { block: String, text: String },
     /// A link from openLink, ready to open (or not, with `error`).
     Link { key: String, url: String, original: String, forwarded: bool, error: String },
 }
@@ -653,11 +653,17 @@ impl HostTask {
     }
 
     /// Send a program's copy to the desktop clipboard. Rex leaves a big
-    /// copy's text out of the event; read it in parts by its id.
+    /// copy's text out of the event; read it in parts by its id. Copies past
+    /// MAX_COPY are dropped rather than read.
     fn copy_to_clipboard(&self, block: String, copy: Value) {
+        const MAX_COPY: u64 = 4 << 20;
         let hub = self.hub.clone();
         if let Some(text) = copy["text"].as_str() {
-            let _ = hub.send(HostMsg::Clipboard { text: text.to_string() });
+            let _ = hub.send(HostMsg::Clipboard { block, text: text.to_string() });
+            return;
+        }
+        if copy["bytes"].as_u64().unwrap_or(0) > MAX_COPY {
+            eprintln!("little-arms: not copying {} bytes a program sent to the clipboard", copy["bytes"]);
             return;
         }
         let (Some(st), Some(id)) = (self.state.as_ref(), copy["id"].as_u64()) else { return };
@@ -677,11 +683,14 @@ impl HostTask {
                 };
                 let data = part["data"].as_str().unwrap_or_default();
                 text.push_str(data);
+                if text.len() as u64 > MAX_COPY {
+                    return;
+                }
                 if part["eof"].as_bool().unwrap_or(true) || data.is_empty() {
                     break;
                 }
             }
-            let _ = hub.send(HostMsg::Clipboard { text });
+            let _ = hub.send(HostMsg::Clipboard { block, text });
         });
     }
 
@@ -1282,9 +1291,9 @@ impl Hub {
                 let request = QString::from(&request.to_string());
                 let _ = self.qt.queue(move |ws| ws.perform_requested(key, request));
             }
-            HostMsg::Clipboard { text } => {
-                let text = QString::from(&text);
-                let _ = self.qt.queue(move |ws| ws.clipboard_written(text));
+            HostMsg::Clipboard { block, text } => {
+                let (block, text) = (QString::from(&block), QString::from(&text));
+                let _ = self.qt.queue(move |ws| ws.clipboard_written(block, text));
             }
             HostMsg::Link { key, url, original, forwarded, error } => {
                 let (key, url, original, error) =

@@ -128,7 +128,7 @@ pub mod qobject {
         /// clipboard.
         #[qsignal]
         #[cxx_name = "clipboardWritten"]
-        fn clipboard_written(self: Pin<&mut Workspace>, text: QString);
+        fn clipboard_written(self: Pin<&mut Workspace>, block_id: QString, text: QString);
         /// Reconnect to a host now instead of waiting for the next retry.
         #[qinvokable]
         #[cxx_name = "retryHost"]
@@ -777,6 +777,11 @@ impl State {
             if let Ok(p) = self.control.call("com.superlogical.terminal.process", args.clone()).await {
                 info["program"] = p["foreground"]["name"].clone();
                 info["cwd"] = p["foreground"]["cwd"].clone();
+            }
+            // The directory the shell reported (OSC 7) before we connected;
+            // pwd_changed only brings later ones.
+            if let Ok(p) = self.control.call("com.superlogical.terminal.pwd", args.clone()).await {
+                info["pwd"] = p["pwd"].clone();
             }
             if let Ok(st) = self.control.call("com.superlogical.terminal.program_status", args).await {
                 for record in st["records"].as_array().into_iter().flatten() {

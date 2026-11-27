@@ -90,8 +90,13 @@ Window {
         target: Workspace
         function onSessionIdChanged() { if (Workspace.sessionId) Prefs.lastSessionId = Workspace.sessionId; }
         function onPerformRequested(hostKey, json) { root.performFor(hostKey, json); }
-        // A program in the focused pane copied (OSC 52).
-        function onClipboardWritten(text) { clipboardProbe.copyText(text); }
+        // A program copied (OSC 52). It reaches the clipboard only while
+        // you're in that pane: the window active, nothing over the panes,
+        // and the pane still the focused one when the copy arrives.
+        function onClipboardWritten(blockId, text) {
+            if (root.active && !root.modalOpen && blockId === panes.focusedBlockId)
+                clipboardProbe.copyText(text);
+        }
         // A Ctrl+clicked link, forwarded first when it was a remote host's
         // localhost link.
         function onLinkReady(hostKey, url, original, forwarded, error) {
