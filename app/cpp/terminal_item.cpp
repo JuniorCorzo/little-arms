@@ -1182,10 +1182,20 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         text.clear();
     const Qt::KeyboardModifiers mods = event->modifiers() & ~Qt::KeypadModifier;
 
+    // The layout's character for the key with no modifiers, as Ghostty
+    // reads it from the keymap: on QWERTZ, Shift+Z and Alt+Z are z, though
+    // the physical key is US Y. Alt leaves the character alone, and Shift
+    // on a letter only changes its case (Caps Lock can flip it either way).
+    // Shift on anything else (? from ß) hides the unshifted character, so
+    // that falls back to the US one.
     uint32_t unshifted = usUnshifted(evdev);
-    if (!text.isEmpty() && !(mods & (Qt::ShiftModifier | Qt::AltModifier))) {
-        const uint first = text.toUcs4().value(0);
-        unshifted = QChar::toLower(char32_t(first));
+    if (!text.isEmpty()) {
+        const char32_t first = char32_t(text.toUcs4().value(0));
+        const bool cased = QChar::isLetter(first) && QChar::toLower(first) != QChar::toUpper(first);
+        if (!(mods & Qt::ShiftModifier) || cased)
+            unshifted = QChar::toLower(first);
+    } else if (event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z) {
+        unshifted = char32_t('a' + (event->key() - Qt::Key_A));
     }
 
     // Trust the scancode only when it agrees with what the key typed: a
