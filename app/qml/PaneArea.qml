@@ -427,81 +427,114 @@ Item {
     }
 
     // Minimized floating panes, as capsules in a corner of the tab.
-    Row {
-        id: taskbar
-        readonly property string corner: Prefs.floatingTaskbarCorner || "bottom-right"
-        // Each capsule's share of the pane area's width, so the row never
-        // runs past it (into the sidebar or off the window): capsules shrink
-        // to their icon before that.
-        readonly property real fitWidth: {
-            const n = Math.max(1, area.minimized.length);
-            return (area.width - 20 - spacing * (n - 1)) / n;
-        }
+    // The capsules scroll sideways inside the pane area once even their
+    // icon-only size doesn't fit, so none spills over the sidebar or off the
+    // window. The view is taller than the capsules to leave their shadows
+    // room.
+    Flickable {
+        id: taskbarView
+        readonly property bool rightSide: taskbar.corner.indexOf("right") >= 0
+        readonly property real shadowRoom: 14
         z: 800
-        spacing: 6
-        layoutDirection: corner.indexOf("right") >= 0 ? Qt.RightToLeft : Qt.LeftToRight
-        anchors.margins: 10
-        anchors.right: corner.indexOf("right") >= 0 ? parent.right : undefined
-        anchors.left: corner.indexOf("left") >= 0 ? parent.left : undefined
-        anchors.bottom: corner.indexOf("bottom") >= 0 ? parent.bottom : undefined
-        anchors.top: corner.indexOf("top") >= 0 ? parent.top : undefined
+        width: Math.min(taskbar.width, Math.max(0, area.width - 20))
+        height: 32 + 2 * shadowRoom
+        contentWidth: taskbar.width
+        contentHeight: height
+        flickableDirection: Flickable.HorizontalFlick
+        interactive: contentWidth > width
+        boundsBehavior: Flickable.StopAtBounds
+        clip: contentWidth > width
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        anchors.topMargin: 10 - shadowRoom
+        anchors.bottomMargin: 10 - shadowRoom
+        anchors.right: rightSide ? parent.right : undefined
+        anchors.left: taskbar.corner.indexOf("left") >= 0 ? parent.left : undefined
+        anchors.bottom: taskbar.corner.indexOf("bottom") >= 0 ? parent.bottom : undefined
+        anchors.top: taskbar.corner.indexOf("top") >= 0 ? parent.top : undefined
+        // A right-hand row starts scrolled to its right end, by the corner.
+        function settle() { contentX = rightSide ? Math.max(0, contentWidth - width) : 0; }
+        onContentWidthChanged: settle()
+        onWidthChanged: settle()
+        WheelHandler {
+            enabled: taskbarView.interactive
+            onWheel: event => {
+                const d = event.angleDelta.x !== 0 ? event.angleDelta.x : event.angleDelta.y;
+                taskbarView.contentX = Math.max(0, Math.min(taskbarView.contentWidth - taskbarView.width,
+                                                            taskbarView.contentX - d / 2));
+            }
+        }
 
-        Repeater {
-            model: area.minimized
-            delegate: Rectangle {
-                id: chip
-                required property var modelData
-                readonly property var info: area.blocks[modelData.blockId] || ({})
-                // The widest this one may be: 220, or its share of the row.
-                readonly property real maxW: Math.max(36, Math.min(220, taskbar.fitWidth))
-                height: 32
-                width: Math.min(maxW, chipRow.implicitWidth + 22)
-                radius: Style.capsule(32)
-                color: chipMouse.containsMouse ? Style.t.containerActive : Style.t.container
-                border.width: 1
-                border.color: Style.t.popoverBorder
-                RectangularShadow {
-                    z: -1
-                    anchors.fill: parent
-                    radius: parent.radius
-                    offset.y: 4
-                    blur: 14
-                    color: Qt.rgba(0, 0, 0, 0.35)
-                }
-                Row {
-                    id: chipRow
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: 8
-                    spacing: 7
-                    ProgramIcon { anchors.verticalCenter: parent.verticalCenter; size: 19
-                        program: chip.info.program || ""; title: chip.info.title || "" }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        // What's left after the icon and padding (8 + 19 + 7 + 14).
-                        width: Math.max(0, Math.min(implicitWidth, 170, chip.maxW - 48))
-                        visible: width > 12
-                        elide: Text.ElideRight
-                        text: Actions.displayTitle(chip.info) || "shell"
-                        textFormat: Text.PlainText
-                        color: Style.t.text
-                        font.family: Style.uiFont
-                        font.pixelSize: 13
-                        renderType: Text.NativeRendering
+        Row {
+            id: taskbar
+            readonly property string corner: Prefs.floatingTaskbarCorner || "bottom-right"
+            // Each capsule's share of the pane area's width; past the 36 px
+            // icon-only size the row scrolls instead.
+            readonly property real fitWidth: {
+                const n = Math.max(1, area.minimized.length);
+                return (area.width - 20 - spacing * (n - 1)) / n;
+            }
+            y: taskbarView.shadowRoom
+            spacing: 6
+            layoutDirection: corner.indexOf("right") >= 0 ? Qt.RightToLeft : Qt.LeftToRight
+
+            Repeater {
+                model: area.minimized
+                delegate: Rectangle {
+                    id: chip
+                    required property var modelData
+                    readonly property var info: area.blocks[modelData.blockId] || ({})
+                    // The widest this one may be: 220, or its share of the row.
+                    readonly property real maxW: Math.max(36, Math.min(220, taskbar.fitWidth))
+                    height: 32
+                    width: Math.min(maxW, chipRow.implicitWidth + 22)
+                    radius: Style.capsule(32)
+                    color: chipMouse.containsMouse ? Style.t.containerActive : Style.t.container
+                    border.width: 1
+                    border.color: Style.t.popoverBorder
+                    RectangularShadow {
+                        z: -1
+                        anchors.fill: parent
+                        radius: parent.radius
+                        offset.y: 4
+                        blur: 14
+                        color: Qt.rgba(0, 0, 0, 0.35)
                     }
-                }
-                MouseArea {
-                    id: chipMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-                    onClicked: mouse => {
-                        if (mouse.button === Qt.MiddleButton) {
-                            Workspace.call("block.close", JSON.stringify({ session_id: Workspace.sessionId,
-                                block_id: chip.modelData.blockId, undoable: true }));
-                            return;
+                    Row {
+                        id: chipRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 8
+                        spacing: 7
+                        ProgramIcon { anchors.verticalCenter: parent.verticalCenter; size: 19
+                            program: chip.info.program || ""; title: chip.info.title || "" }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            // What's left after the icon and padding (8 + 19 + 7 + 14).
+                            width: Math.max(0, Math.min(implicitWidth, 170, chip.maxW - 48))
+                            visible: width > 12
+                            elide: Text.ElideRight
+                            text: Actions.displayTitle(chip.info) || "shell"
+                            textFormat: Text.PlainText
+                            color: Style.t.text
+                            font.family: Style.uiFont
+                            font.pixelSize: 13
+                            renderType: Text.NativeRendering
                         }
-                        Workspace.call("session.set_layer_state", JSON.stringify({ session_id: Workspace.sessionId,
-                            layer_id: chip.modelData.layerId, state: "normal", focus: true }));
+                    }
+                    MouseArea {
+                        id: chipMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                        onClicked: mouse => {
+                            if (mouse.button === Qt.MiddleButton) {
+                                Workspace.call("block.close", JSON.stringify({ session_id: Workspace.sessionId,
+                                    block_id: chip.modelData.blockId, undoable: true }));
+                                return;
+                            }
+                            Workspace.call("session.set_layer_state", JSON.stringify({ session_id: Workspace.sessionId,
+                                layer_id: chip.modelData.layerId, state: "normal", focus: true }));
+                        }
                     }
                 }
             }

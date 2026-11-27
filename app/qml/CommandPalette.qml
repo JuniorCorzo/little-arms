@@ -106,6 +106,9 @@ Item {
         }
     }
     onSessionsChanged: refreshKeepingSelection()
+    // Tab results carry their titles, so a title change refreshes them.
+    // Without a query no tabs are listed, so nothing to refresh.
+    onBlocksChanged: if (query.text) refreshKeepingSelection()
     Connections { target: Remote; function onHostsChanged() { cmd.refreshKeepingSelection(); } }
 
     function rebuild() {

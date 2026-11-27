@@ -134,6 +134,14 @@ C.Popup {
                         event.accepted = true;
                         return;
                     }
+                    // Ctrl+Shift+N, as the New Session row says (the window's
+                    // own shortcut is off while the picker has the keyboard).
+                    if (event.key === Qt.Key_N && (event.modifiers & Qt.ControlModifier)
+                            && (event.modifiers & Qt.ShiftModifier)) {
+                        picker.activate(picker.shown.length);
+                        event.accepted = true;
+                        return;
+                    }
                     if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
