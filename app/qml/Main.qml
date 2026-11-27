@@ -73,6 +73,8 @@ Window {
     // it (Activity, a menu, another pane): the leader only waits on that
     // terminal's next key.
     onActiveFocusItemChanged: {
+        // A field taking the keyboard (the sidebar filter) is using the window.
+        if (activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit) Nav.engaged = true;
         if (leaderActive && activeFocusItem !== leaderTerminal) {
             leaderActive = false;
             leaderTimeout.stop();

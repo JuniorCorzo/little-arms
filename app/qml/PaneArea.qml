@@ -362,15 +362,16 @@ Item {
     }
     // Rex moved focus: the keyboard follows, unless a switch just handed it
     // to a field (an explicit refocus still goes through).
-    // Not from a field outside the panes (the sidebar filter): typing there
-    // stays there when Rex moves focus (a pane exiting).
+    // Not from anything outside the panes that has the keyboard (the
+    // sidebar filter, the Activity popover): it stays there when Rex moves
+    // focus (a pane exiting), and the panes get it back when it lets go.
     function followFocus() {
         if (holdFocus || pendingFocus !== "") return;
         const f = area.Window.activeFocusItem;
         if (f && f !== area.Window.contentItem) {
             let inside = false;
             for (let p = f; p; p = p.parent) if (p === area) { inside = true; break; }
-            if (!inside && (f instanceof TextInput || f instanceof TextEdit)) return;
+            if (!inside) return;
         }
         focusActive();
     }

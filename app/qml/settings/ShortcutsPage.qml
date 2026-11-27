@@ -60,7 +60,8 @@ Flickable {
             Rectangle {
                 x: shortcutsHeader.stacked ? 0 : parent.width - 34 - width
                 y: shortcutsHeader.stacked ? 30 + 8 : 2
-                width: shortcutsHeader.stacked ? Math.min(200, parent.width) : 200
+                // Clear of the close button in the corner, stacked or not.
+                width: shortcutsHeader.stacked ? Math.min(200, parent.width - 34) : 200
                 height: 26
                 radius: Style.r(7)
                 color: Style.t.field
