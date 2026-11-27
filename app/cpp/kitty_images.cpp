@@ -141,6 +141,7 @@ void KittyImages::freeTexture(uint32_t imageId)
 void KittyImages::collect(GhosttyRenderState state, GhosttyTerminal terminal)
 {
     m_next.placements.clear();
+    m_shown.clear();
     m_next.cols = m_next.rows = 0;
     ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLS, &m_next.cols);
     ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROWS, &m_next.rows);
@@ -196,6 +197,7 @@ void KittyImages::collect(GhosttyRenderState state, GhosttyTerminal terminal)
                 continue;
             p.layer = int(layer);
             m_next.placements.push_back(p);
+            m_shown.insert(p.imageId);
 
             // Copy the pixels of an image there's no texture for yet. Only
             // placements with pixels to draw are listed, so they're here.
@@ -215,9 +217,7 @@ void KittyImages::collect(GhosttyRenderState state, GhosttyTerminal terminal)
     // terminal deletes or replaces the image.
     for (auto it = m_textures.cbegin(); it != m_textures.cend(); ++it) {
         const uint32_t id = it.key();
-        const bool shown = std::any_of(m_next.placements.cbegin(), m_next.placements.cend(),
-                                       [&](const Placement &p) { return p.imageId == id; });
-        if (shown)
+        if (m_shown.count(id))
             continue;
         uint64_t generation = 0;
         GhosttyKittyGraphicsImage image = graphics ? ghostty_kitty_graphics_image(graphics, id) : nullptr;
@@ -227,11 +227,6 @@ void KittyImages::collect(GhosttyRenderState state, GhosttyTerminal terminal)
             || generation != it->generation)
             m_gone.push_back(id);
     }
-
-    // Draw order: by layer, then z-index, lowest first.
-    std::stable_sort(m_next.placements.begin(), m_next.placements.end(), [](const Placement &a, const Placement &b) {
-        return a.layer != b.layer ? a.layer < b.layer : a.z < b.z;
-    });
 }
 
 void KittyImages::draw(QQuickWindow *window, QSGNode *belowText, QSGNode *aboveText, qreal cellWidth,
@@ -248,6 +243,10 @@ void KittyImages::draw(QQuickWindow *window, QSGNode *belowText, QSGNode *aboveT
     }
     m_uploads.clear();
 
+    // Draw order: by layer, then z-index, lowest first.
+    std::stable_sort(m_next.placements.begin(), m_next.placements.end(), [](const Placement &a, const Placement &b) {
+        return a.layer != b.layer ? a.layer < b.layer : a.z < b.z;
+    });
     m_next.cellWidth = cellWidth;
     m_next.cellHeight = cellHeight;
     m_next.dpr = dpr;
@@ -305,6 +304,7 @@ void KittyImages::clear(QSGNode *belowText, QSGNode *aboveText)
     m_textures.clear();
     m_uploads.clear();
     m_gone.clear();
+    m_shown.clear();
     m_next = {};
     m_drawn = {};
     m_haveDrawn = false;

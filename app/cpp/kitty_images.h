@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QRectF>
 
+#include <unordered_set>
 #include <vector>
 
 class QQuickWindow;
@@ -19,6 +20,8 @@ class QSGTexture;
 //
 //   collect() with core->mutex held, right after ghostty_render_state_update,
 //   copies the placements and the pixels of images it has no texture for.
+//   Apart from those copies its work is linear in the placements and
+//   textures, since it holds up the terminal's output.
 //
 //   draw() without the lock uploads those pixels and rebuilds two layers:
 //   images under the text (negative z) and images over it.
@@ -79,6 +82,7 @@ private:
     Frame m_next;
     QHash<uint32_t, std::pair<uint64_t, QImage>> m_uploads; // id -> generation, pixels
     std::vector<uint32_t> m_gone; // ids whose image the terminal no longer has
+    std::unordered_set<uint32_t> m_shown; // ids with a placement in m_next
     // Owned by draw().
     QHash<uint32_t, Texture> m_textures;
     Frame m_drawn;
