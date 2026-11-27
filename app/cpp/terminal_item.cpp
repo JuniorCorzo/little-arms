@@ -1722,6 +1722,56 @@ static std::optional<bool> rowWraps(GhosttyTerminal t, uint32_t row)
     return wraps;
 }
 
+// The text of the cell at screen (col, row): its grapheme, a space for an
+// empty cell, or nothing for a wide character's spacer. Nullopt if it can't
+// be read.
+static std::optional<QString> cellText(GhosttyTerminal t, int col, int64_t row)
+{
+    GhosttyGridRef ref{};
+    GhosttyCell raw = 0;
+    GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+    if (!screenRef(t, {uint16_t(col), uint32_t(row)}, ref) || ghostty_grid_ref_cell(&ref, &raw) != GHOSTTY_SUCCESS)
+        return std::nullopt;
+    ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+    if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD)
+        return QString();
+    uint32_t cps[16];
+    size_t n = 0;
+    const GhosttyResult got = ghostty_grid_ref_graphemes(&ref, cps, 16, &n);
+    return got == GHOSTTY_SUCCESS && n > 0 ? QString::fromUcs4(reinterpret_cast<const char32_t *>(cps), qsizetype(n))
+                                           : QStringLiteral(" ");
+}
+
+// The URL characters on the rows above screen row `top`, back to the start
+// of their run: the cell after something no URL can hold, or the start of
+// the line. Row `top - 1` must wrap onto `top`. It reads at most
+// kMaxRunCells cells, and nullopt means the run went on past them or a row
+// couldn't be read.
+static std::optional<QString> runAbove(GhosttyTerminal t, int64_t top, int cols)
+{
+    constexpr int kMaxRunCells = 512;
+    int left = kMaxRunCells;
+    QString run;
+    for (int64_t r = top - 1; r >= 0; --r) {
+        const std::optional<bool> wraps = rowWraps(t, uint32_t(r));
+        if (!wraps)
+            return std::nullopt;
+        if (!*wraps)
+            return run; // row r ends the line before
+        for (int c = cols - 1; c >= 0; --c) {
+            if (left-- == 0)
+                return std::nullopt;
+            const std::optional<QString> glyph = cellText(t, c, r);
+            if (!glyph)
+                return std::nullopt;
+            if (std::any_of(glyph->cbegin(), glyph->cend(), endsUrl))
+                return run;
+            run.prepend(*glyph);
+        }
+    }
+    return run; // the top of the scrollback
+}
+
 QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
 {
     if (spans)
@@ -1793,29 +1843,20 @@ QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
     QString text;
     std::vector<QPoint> cellOf; // the cell each UTF-16 unit of `text` came from, in screen rows
     qsizetype at = -1;
-    uint32_t cps[16];
     for (int64_t r = top; r <= bottom; ++r) {
         for (int c = 0; c < grid.cols; ++c) {
-            GhosttyGridRef ref{};
-            GhosttyCell raw = 0;
-            GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
-            if (!screenRef(t, {uint16_t(c), uint32_t(r)}, ref) || ghostty_grid_ref_cell(&ref, &raw) != GHOSTTY_SUCCESS)
+            const std::optional<QString> glyph = cellText(t, c, r);
+            if (!glyph)
                 return {};
-            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
-            if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) {
+            if (glyph->isEmpty()) { // a wide character's spacer
                 if (r == screenRow && c == col)
                     at = text.size() - 1;
                 continue;
             }
-            size_t n = 0;
-            const GhosttyResult got = ghostty_grid_ref_graphemes(&ref, cps, 16, &n);
-            const QString glyph = got == GHOSTTY_SUCCESS && n > 0
-                ? QString::fromUcs4(reinterpret_cast<const char32_t *>(cps), qsizetype(n))
-                : QStringLiteral(" ");
             if (r == screenRow && c == col)
                 at = text.size();
-            text += glyph;
-            cellOf.insert(cellOf.end(), size_t(glyph.size()), QPoint(c, int(r - viewTop)));
+            text += *glyph;
+            cellOf.insert(cellOf.end(), size_t(glyph->size()), QPoint(c, int(r - viewTop)));
         }
     }
     const TextLink link = findLinkAt(text, at);
@@ -1828,14 +1869,19 @@ QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
     if (openBelow && link.matchEnd == text.size())
         return {};
     // Read from partway into a line, the match could be the tail of a URL
-    // that starts above what was read ("...?next=https://..."). Only open it
-    // when something no URL can hold comes before it in what was read.
+    // that starts above what was read ("...?next=https://..."). It opens
+    // when something no URL can hold comes before it, in what was read or a
+    // little way above, and matching from there still starts it where it
+    // did. Otherwise its start is too far up to tell.
     if (openAbove) {
         qsizetype i = link.start;
         while (i > 0 && !endsUrl(text.at(i - 1)))
             --i;
-        if (i == 0)
-            return {};
+        if (i == 0) {
+            const std::optional<QString> above = runAbove(t, top, grid.cols);
+            if (!above || findLinkAt(*above + text, above->size() + at).start != above->size() + link.start)
+                return {};
+        }
     }
     if (spans) {
         for (qsizetype i = link.start; i < link.end; ++i) {
