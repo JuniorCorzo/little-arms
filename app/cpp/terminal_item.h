@@ -77,6 +77,9 @@ public:
     qreal cellHeight() const { return m_cellHeight; }
 
     Q_INVOKABLE void scrollToBottom();
+    // Input that didn't come through a key event (a paste from the menu or
+    // a shortcut): back to the live view, and the cursor solid, as typing.
+    Q_INVOKABLE void userInput();
     Q_INVOKABLE QString clipboardText() const;
     Q_INVOKABLE void copyText(const QString &text) const;
     // Whether the terminal has selected text. The selection belongs to the

@@ -27,11 +27,15 @@ Item {
     // moves with this and would loop.
     // Controls that narrow report the width they want (naturalWidth), which
     // doesn't change as they narrow.
-    readonly property real controlWidth: !control.item ? 0
+    // Custom content (buttons, keycaps) is measured as laid out in the slot;
+    // it doesn't change size when the row stacks.
+    readonly property real controlWidth: !control.item ? slot.childrenRect.width
         : control.item.naturalWidth !== undefined ? control.item.naturalWidth
         : Math.max(control.item.implicitWidth, control.item.width)
     readonly property bool stacked: controlWidth > 0 && width - controlWidth - 50 < 220
-    implicitHeight: stacked ? texts.implicitHeight + slot.height + 28 : Math.max(46, texts.implicitHeight + 20)
+    // The shortest the row is when it isn't stacked.
+    property real minHeight: 46
+    implicitHeight: stacked ? texts.implicitHeight + slot.height + 28 : Math.max(minHeight, texts.implicitHeight + 20)
 
     Rectangle {
         visible: !row.Positioner.isFirstItem

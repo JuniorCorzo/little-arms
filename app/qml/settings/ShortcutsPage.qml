@@ -41,10 +41,15 @@ Flickable {
         spacing: 22
 
         Item {
+            id: shortcutsHeader
             width: parent.width
-            height: 30
+            // Too narrow for the filter beside the title (and clear of the
+            // close button): it goes under the title.
+            readonly property bool stacked: width < shortcutsTitle.implicitWidth + 16 + 200 + 34
+            height: stacked ? 30 + 8 + 26 : 30
             Text {
-                anchors.verticalCenter: parent.verticalCenter
+                id: shortcutsTitle
+                y: (30 - height) / 2
                 text: "Shortcuts"
                 color: Style.t.text
                 font.family: Style.uiFont
@@ -53,10 +58,9 @@ Flickable {
                 renderType: Text.NativeRendering
             }
             Rectangle {
-                anchors.right: parent.right
-                anchors.rightMargin: 34
-                anchors.verticalCenter: parent.verticalCenter
-                width: 200
+                x: shortcutsHeader.stacked ? 0 : parent.width - 34 - width
+                y: shortcutsHeader.stacked ? 30 + 8 : 2
+                width: shortcutsHeader.stacked ? Math.min(200, parent.width) : 200
                 height: 26
                 radius: Style.r(7)
                 color: Style.t.field
@@ -101,7 +105,7 @@ Flickable {
                     delegate: SettingRow {
                         required property var modelData
                         title: modelData.title
-                        implicitHeight: 36
+                        minHeight: 36
                         Row {
                             spacing: 8
                             Text {

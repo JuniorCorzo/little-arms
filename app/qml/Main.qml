@@ -628,7 +628,7 @@ Window {
         onActivated: {
             const block = panes.focusedBlockId;
             const text = clipboardProbe.clipboardText();
-            if (block && text) Workspace.paste(block, text);
+            if (block && text) panes.paste(block, text);
         }
     }
     Repeater {

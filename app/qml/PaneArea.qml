@@ -168,6 +168,15 @@ Item {
         }
     }
 
+    // Paste into a pane by its block, through the pane (live view, cursor).
+    function paste(blockId, text) {
+        for (let i = 0; i < repeater.count; ++i) {
+            const card = repeater.itemAt(i);
+            if (card && card.blockId === blockId) { card.paste(text); return; }
+        }
+        if (text) Workspace.paste(blockId, text);
+    }
+
     function hasBlock(blockId) {
         for (let i = 0; i < panes.count; i++)
             if (panes.get(i).blockId === blockId) return true;

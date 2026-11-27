@@ -74,6 +74,9 @@ C.Popup {
         current = Math.max(0, sessions.findIndex(s => s.session_id === currentSessionId));
         open();
         field.forceActiveFocus();
+        // Once it's laid out, show the selected row, even when the selection
+        // didn't change and the list kept an old scroll position.
+        Qt.callLater(() => { if (current < shown.length) list.reveal(current); });
     }
 
     function activate(i) {

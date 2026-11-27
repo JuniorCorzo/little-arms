@@ -162,12 +162,18 @@ Item {
             spacing: 8
 
             Item {
+                id: hostsHeader
                 width: parent.width
-                height: Math.max(titleText.implicitHeight, addButton.height)
+                // Too narrow for the button beside the title (and clear of
+                // the close button): it goes under the title.
+                readonly property bool stacked: page.showTitle
+                    && width < titleText.implicitWidth + 16 + addButton.width + 28
+                height: stacked ? titleText.implicitHeight + 8 + addButton.height
+                                : Math.max(titleText.implicitHeight, addButton.height)
                 Text {
                     id: titleText
                     visible: page.showTitle
-                    anchors.verticalCenter: parent.verticalCenter
+                    y: hostsHeader.stacked ? 0 : (parent.height - height) / 2
                     text: "Remote Hosts"
                     color: Style.t.text
                     font.family: Style.uiFont
@@ -177,10 +183,9 @@ Item {
                 }
                 Pill {
                     id: addButton
-                    anchors.right: parent.right
                     // Clear of Settings' close button in the card's corner.
-                    anchors.rightMargin: page.showTitle ? 28 : 0
-                    anchors.verticalCenter: parent.verticalCenter
+                    x: hostsHeader.stacked ? 0 : parent.width - width - (page.showTitle ? 28 : 0)
+                    y: hostsHeader.stacked ? titleText.implicitHeight + 8 : (parent.height - height) / 2
                     text: "Add Host…"
                     icon: "plus"
                     primary: true

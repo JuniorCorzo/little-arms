@@ -54,9 +54,19 @@ Item {
     // header keeps the strip and only fades in, so hovering neither resizes
     // the terminal (and its PTY) nor covers its top rows.
     readonly property bool headerReserved: headerMode === "always" || headerMode === "hover" || floatingPane
+    // The handle (glyph and a short title, about 90 px) plus the buttons
+    // don't fit: the header goes compact.
+    readonly property bool compactHeader: width < 8 + 90 + 8 + buttons.implicitWidth + 8
     readonly property color surface: fadeSurface ? Style.t.chrome : Style.t.card
 
     function takeFocus() { term.forceActiveFocus(); }
+    // Every paste (shortcut, menu, middle click) comes here, so each returns
+    // to the live view and steadies the cursor, as typing does.
+    function paste(text) {
+        if (!text) return;
+        term.userInput();
+        Workspace.paste(card.blockId, text);
+    }
     function act(name) { Workspace.runAction(name, JSON.stringify({ block_id: card.blockId })); }
 
     HoverHandler {
@@ -159,7 +169,7 @@ Item {
             id: titleText
             anchors.left: headerIcon.right
             anchors.leftMargin: 7
-            width: Math.max(0, Math.min(implicitWidth, buttons.x - 8 - x))
+            width: Math.max(0, Math.min(implicitWidth, (card.compactHeader ? more.x : buttons.x) - 8 - x))
             anchors.verticalCenter: parent.verticalCenter
             text: Actions.displayTitle(card.info) || "shell"
             textFormat: Text.PlainText
@@ -171,8 +181,23 @@ Item {
             renderType: Text.NativeRendering
             Behavior on color { ColorAnimation { duration: Style.ms(140) } }
         }
+        // Too narrow for the buttons beside the handle: one button opens the
+        // pane's menu, which has them all, so none sits over the handle.
+        IconButton {
+            id: more
+            visible: card.compactHeader
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "chevron-down"; restOpacity: 0.45
+            onClicked: {
+                const p = more.mapToItem(term, 0, more.height);
+                term.contextMenuRequested(p.x, Math.max(0, p.y));
+            }
+        }
         Row {
             id: buttons
+            visible: !card.compactHeader
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
@@ -231,7 +256,7 @@ Item {
         onPressed: Workspace.claimBlock(card.blockId)
         onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)
         onFocusInput: json => Workspace.blockEvent(card.blockId, "focus", json)
-        onPasteRequested: text => Workspace.paste(card.blockId, text)
+        onPasteRequested: text => card.paste(text)
         onLinkActivated: url => Workspace.openLink(card.blockId, url)
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
         onActiveFocusChanged: if (activeFocus && !card.focused) Workspace.focusBlock(card.blockId)
@@ -241,7 +266,7 @@ Item {
                 { title: "Copy", icon: "copy", shortcut: "Ctrl+Shift+C", enabled: term.hasSelection(),
                   run: () => term.copySelection() },
                 { title: "Paste", icon: "clipboard-paste", shortcut: "Ctrl+Shift+V",
-                  run: () => { const text = term.clipboardText(); if (text) Workspace.paste(card.blockId, text); } },
+                  run: () => card.paste(term.clipboardText()) },
                 { separator: true },
                 { title: "Split Right", icon: "columns-2", shortcut: "Ctrl+Shift+D", run: () => card.act("pane.split.right") },
                 { title: "Split Left", icon: "columns-2", run: () => card.act("pane.split.left") },

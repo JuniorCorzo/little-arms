@@ -634,6 +634,12 @@ void TerminalItem::onOutput()
     update();
 }
 
+void TerminalItem::userInput()
+{
+    scrollToBottom();
+    resetCursorBlink();
+}
+
 void TerminalItem::scrollToBottom()
 {
     if (!m_core) return;
