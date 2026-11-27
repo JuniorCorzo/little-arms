@@ -32,7 +32,10 @@ C.Popup {
 
     readonly property var shown: {
         const q = field.text.toLowerCase();
-        return sessions.filter(s => !q || (s.label || "").toLowerCase().indexOf(q) >= 0);
+        // With remote hosts, the host's name finds its sessions too.
+        const named = Remote.remoteHosts.length > 0;
+        return sessions.filter(s => !q || (s.label || "").toLowerCase().indexOf(q) >= 0
+                                  || (named && Remote.hostName(Remote.host(s.host)).toLowerCase().indexOf(q) >= 0));
     }
     readonly property int rowCount: shown.length + 2
 

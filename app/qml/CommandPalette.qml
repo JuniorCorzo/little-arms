@@ -76,6 +76,35 @@ Item {
                                        windowId: "", choice: "", tall: false, page: "", score: 0 }, row));
     }
 
+    // A session's row, or null when the query doesn't find it. With remote
+    // hosts it names the session's host, and the host's name finds it too.
+    function sessionRow(s, q, tint, extra) {
+        const label = s.label || "untitled";
+        const host = Remote.remoteHosts.length > 0 ? Remote.hostName(Remote.host(s.host)) : "";
+        const m = Actions.match(q, label) || (host && Actions.match(q, label + " " + host));
+        if (!m) return null;
+        const inLabel = (m.indices || []).filter(i => i < label.length);
+        return Object.assign({ kind: "session", sessionId: s.session_id, title: label,
+                               html: Actions.highlight(label, inLabel, tint), detail: host,
+                               check: s.session_id === currentSessionId }, extra || {});
+    }
+
+    // Sessions or hosts changed while it's open: rebuild, keeping the
+    // selected row when it's still there, so Enter can't act on a stale one
+    // (a "Create" for a session that now exists, say).
+    function refreshKeepingSelection() {
+        if (!open || inputPage) return;
+        const was = list.currentIndex >= 0 && list.currentIndex < results.count ? results.get(list.currentIndex) : null;
+        const key = r => [r.kind, r.sessionId, r.windowId, r.name, r.choice, r.title].join("\u0001");
+        const wanted = was ? key(was) : "";
+        rebuild();
+        for (let i = 0; wanted && i < results.count; ++i) {
+            if (key(results.get(i)) === wanted) { list.currentIndex = i; break; }
+        }
+    }
+    onSessionsChanged: refreshKeepingSelection()
+    Connections { target: Remote; function onHostsChanged() { cmd.refreshKeepingSelection(); } }
+
     function rebuild() {
         results.clear();
         if (inputPage) return;
@@ -101,17 +130,9 @@ Item {
             }
             push({ kind: "action", name: "client.host.add", title: "Add Remote Host…", html: "Add Remote Host…" });
         } else if (page === "sessions") {
-            // With remote hosts, say where each session lives, and let the
-            // host's name find it too.
-            const named = Remote.remoteHosts.length > 0;
             for (const s of sessions) {
-                const label = s.label || "untitled";
-                const host = named ? Remote.hostName(Remote.host(s.host)) : "";
-                const m = Actions.match(q, label) || (host && Actions.match(q, label + " " + host));
-                if (!m) continue;
-                const inLabel = m.indices.filter(i => i < label.length);
-                push({ kind: "session", sessionId: s.session_id, title: label, html: Actions.highlight(label, inLabel, tint),
-                       detail: host, check: s.session_id === currentSessionId });
+                const r = sessionRow(s, q, tint);
+                if (r) push(r);
             }
             if (q && results.count === 0)
                 push({ kind: "create", title: q, html: "Create “" + Actions.escapeHtml(q) + "”" });
@@ -134,11 +155,8 @@ Item {
                 tabs.sort((a, b) => b.score - a.score);
                 for (const t of tabs.slice(0, 6)) push(t);
                 for (const s of sessions) {
-                    const label = s.label || "untitled";
-                    const m = Actions.match(q, label);
-                    if (!m) continue;
-                    push({ kind: "session", sessionId: s.session_id, title: label, section: "Sessions",
-                           html: Actions.highlight(label, m.indices, tint), check: s.session_id === currentSessionId });
+                    const r = sessionRow(s, q, tint, { section: "Sessions" });
+                    if (r) push(r);
                 }
             }
             const commands = [];
@@ -404,6 +422,11 @@ Item {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             visible: !!row.detail
+                            // Never more than about half the row, so a long
+                            // host name can't push the title out.
+                            width: Math.min(implicitWidth, row.width * 0.45)
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
                             text: row.detail
                             color: row.selected ? Qt.alpha(Style.t.onAccent, 0.8) : Style.t.textSecondary
                             font.family: Style.uiFont
