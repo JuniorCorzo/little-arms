@@ -1637,12 +1637,18 @@ void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
         qInfo("im commit=%s preedit=%s", qPrintable(event->commitString()), qPrintable(event->preeditString()));
     // With an input method (fcitx5), ordinary keys can arrive as commits, so
     // a waiting leader has to see them here too.
+    // One character is a key (key 0: from the input method, so the text
+    // decides); more is composed text, which ends the leader with no action
+    // and is typed as usual.
     if (m_interceptKeys && !event->commitString().isEmpty()) {
         const QString text = event->commitString();
-        emit interceptedKey(text, int(text.at(0).toUpper().unicode()), 0);
         m_preedit.clear();
-        event->accept();
-        return;
+        if (text.toUcs4().size() == 1) {
+            emit interceptedKey(text, 0, 0);
+            event->accept();
+            return;
+        }
+        emit interceptedKey(QString(), 0, 0);
     }
     if (!event->commitString().isEmpty()) {
         // Committed text is typing, so it clears the selection too.

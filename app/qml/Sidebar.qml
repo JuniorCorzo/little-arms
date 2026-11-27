@@ -47,8 +47,12 @@ Item {
     property bool filtering: false
     property var collapsed: JSON.parse(Prefs.collapsedSessions || "[]")
     readonly property bool showingActivity: Prefs.sidebarShowsActivity
-    // The filter is for tabs; Activity has none to filter.
-    onShowingActivityChanged: if (showingActivity && filtering) closeFilter()
+    // The filter is for tabs; Activity has none to filter. Back from
+    // Activity to the tab list, the tab on screen comes into view.
+    onShowingActivityChanged: {
+        if (showingActivity && filtering) closeFilter();
+        if (!showingActivity) revealSelected();
+    }
     // Blocked or failed tabs not yet seen, from Main; the eye's dot.
     property var attention: []
     property var isUnread: null
@@ -385,16 +389,19 @@ Item {
                             readonly property bool selected: group.sid === sidebar.currentSessionId
                                                              && modelData.window_id === group.modelData.active_window_id
                             // The tab on screen is kept in view, as the tab strip does.
+                            // Whether the row could be placed (it's hidden while
+                            // Activity shows, say).
                             function reveal() {
-                                if (!selected || !visible) return;
+                                if (!selected || !visible || list.height <= 0) return false;
                                 const p = row.mapToItem(list.contentItem, 0, 0);
                                 if (p.y < list.contentY) list.contentY = Math.max(0, p.y - 6);
                                 else if (p.y + height > list.contentY + list.height)
                                     list.contentY = Math.min(Math.max(0, list.contentHeight - list.height), p.y + height - list.height + 6);
+                                return true;
                             }
                             // Once the list has laid the row out (a new session's
                             // group is placed after it's made).
-                            Timer { id: revealTimer; interval: 40; onTriggered: { sidebar.revealedTab = row.tabKey; row.reveal(); } }
+                            Timer { id: revealTimer; interval: 40; onTriggered: if (row.reveal()) sidebar.revealedTab = row.tabKey }
                             readonly property string tabKey: group.sid + "/" + modelData.window_id
                             // Only when the tab on screen changes or the
                             // sidebar opens, not on every rebuild of the list.

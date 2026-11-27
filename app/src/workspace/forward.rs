@@ -41,6 +41,39 @@ pub(super) struct Link {
     authority: std::ops::Range<usize>,
 }
 
+/// A host as an IPv4 address the way a browser's URL parser reads it: one to
+/// four dot-separated numbers in decimal, 0x hex or 0 octal, the last filling
+/// the remaining bytes ("127.1" is 127.0.0.1). None for anything else.
+fn ipv4_of(host: &str) -> Option<Ipv4Addr> {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let num = |p: &str| -> Option<u64> {
+        if p.is_empty() {
+            return None;
+        }
+        if let Some(h) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+            return if h.is_empty() { Some(0) } else { u64::from_str_radix(h, 16).ok() };
+        }
+        if p.len() > 1 && p.starts_with('0') {
+            return u64::from_str_radix(&p[1..], 8).ok();
+        }
+        p.parse::<u64>().ok()
+    };
+    let nums: Vec<u64> = parts.iter().map(|p| num(p)).collect::<Option<_>>()?;
+    let (last, head) = nums.split_last()?;
+    if head.iter().any(|&n| n > 255) || *last >= 256u64.pow(5 - nums.len() as u32) {
+        return None;
+    }
+    let mut v: u64 = *last;
+    for (i, n) in head.iter().enumerate() {
+        v += n << (8 * (3 - i));
+    }
+    Some(Ipv4Addr::from(v as u32))
+}
+
 impl Link {
     /// Parse `scheme://[userinfo@]host[:port][/...]`. None for anything else.
     pub(super) fn parse(url: &str) -> Option<Link> {
@@ -100,7 +133,7 @@ impl Link {
         if host == "localhost" || host.ends_with(".localhost") {
             return true;
         }
-        if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        if let Some(v4) = ipv4_of(host) {
             return v4.is_loopback() || v4.is_unspecified();
         }
         if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
@@ -113,7 +146,10 @@ impl Link {
     /// address is reached as localhost, so the 0.0.0.0 and localhost links
     /// a dev server prints share one forward.
     fn target(&self) -> String {
-        let host = match self.host.as_str() {
+        // An IPv4 address in any form a browser reads (127.1, 0x7f.0.0.1)
+        // as the dotted one, which the remote resolves the same way.
+        let dotted = ipv4_of(&self.host).map(|a| a.to_string());
+        let host = match dotted.as_deref().unwrap_or(self.host.as_str()) {
             "0.0.0.0" => "localhost",
             h if h.strip_prefix('[').and_then(|h| h.strip_suffix(']')).and_then(|a| a.parse::<Ipv6Addr>().ok())
                 == Some(Ipv6Addr::UNSPECIFIED) =>
@@ -326,6 +362,21 @@ async fn terminate(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_ipv4_as_a_browser_does() {
+        for (host, want) in [("127.1", "127.0.0.1"), ("127.0.0.1", "127.0.0.1"), ("0x7f.1", "127.0.0.1"),
+                             ("2130706433", "127.0.0.1"), ("0177.0.0.1", "127.0.0.1"), ("0", "0.0.0.0"),
+                             ("10.1.2", "10.1.0.2")] {
+            assert_eq!(ipv4_of(host).map(|a| a.to_string()).as_deref(), Some(want), "{host}");
+        }
+        for host in ["localhost", "1.2.3.4.5", "256.1.1.1", "1..2", "example.com", ""] {
+            assert_eq!(ipv4_of(host), None, "{host}");
+        }
+        let link = Link::parse("http://127.1:3000/x").unwrap();
+        assert!(link.is_local_web());
+        assert_eq!(link.target(), "127.0.0.1:3000");
+    }
 
     #[test]
     fn parses_links() {

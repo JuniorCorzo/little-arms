@@ -520,6 +520,9 @@ Window {
         // Letters by their key and Shift, not the text: Caps Lock turns k
         // into K, and K closes the whole session.
         let chord = text;
+        // Composed text from an input method (more than one character) is
+        // never a binding.
+        if (key === 0 && chord.length > 1) return;
         if (key >= Qt.Key_A && key <= Qt.Key_Z) {
             const c = String.fromCharCode(key).toLowerCase();
             chord = (modifiers & Qt.ShiftModifier) ? c.toUpperCase() : c;
@@ -754,30 +757,32 @@ Window {
     // the client reads its keymap from the server.
     // Off while the leader waits, so a second Ctrl+Space reaches leaderKey,
     // which sends it through to the program.
-    Shortcut { sequence: "Ctrl+Space"; autoRepeat: false; enabled: !root.modalOpen && !root.leaderActive; onActivated: root.startLeader() }
+    // Only in a terminal: the leader's next key has to reach one.
+    Shortcut { sequence: "Ctrl+Space"; autoRepeat: false; enabled: !root.modalOpen && !root.leaderActive && root.terminalFocused
+               onActivated: root.startLeader() }
     // The host sheet sits above both; it keeps the keyboard until it closes.
-    Shortcut { sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open && !pasteConfirm.open && !root.leaderActive; onActivated: root.run("client.palette.toggle") }
-    Shortcut { sequence: "Ctrl+,"; enabled: !hostSheet.open && !pasteConfirm.open && !root.leaderActive; onActivated: root.run("client.settings") }
-    Shortcut { sequence: "Ctrl+Shift+K"; enabled: !root.shortcutsOff; onActivated: root.run("session.switch") }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: !root.shortcutsOff; onActivated: root.run("session.new") }
-    Shortcut { sequence: "Ctrl+Shift+T"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.new") }
-    Shortcut { sequence: "Ctrl+Shift+W"; enabled: !root.shortcutsOff; onActivated: root.run("pane.close") }
-    Shortcut { sequences: ["Ctrl+Shift+D", "Ctrl+Shift+O"]; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.right") }
-    Shortcut { sequence: "Ctrl+Shift+E"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.down") }
-    Shortcut { sequence: "Ctrl+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.zoom") }
-    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: !root.shortcutsOff; onActivated: root.run("client.undo_close") }
-    Shortcut { sequence: "Ctrl+."; enabled: !root.shortcutsOff; onActivated: root.run("client.sidebar.activity.toggle") }
-    Shortcut { sequence: "Ctrl+Alt+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.float") }
-    Shortcut { sequence: "Ctrl+Alt+M"; enabled: !root.shortcutsOff; onActivated: root.run("pane.minimize_floating") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.minimize_all_floating") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open && !pasteConfirm.open && !root.leaderActive; onActivated: root.run("client.palette.toggle") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+,"; enabled: !hostSheet.open && !pasteConfirm.open && !root.leaderActive; onActivated: root.run("client.settings") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+K"; enabled: !root.shortcutsOff; onActivated: root.run("session.switch") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+N"; enabled: !root.shortcutsOff; onActivated: root.run("session.new") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+T"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.new") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+W"; enabled: !root.shortcutsOff; onActivated: root.run("pane.close") }
+    Shortcut { autoRepeat: false; sequences: ["Ctrl+Shift+D", "Ctrl+Shift+O"]; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.right") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+E"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.down") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.zoom") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+Z"; enabled: !root.shortcutsOff; onActivated: root.run("client.undo_close") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+."; enabled: !root.shortcutsOff; onActivated: root.run("client.sidebar.activity.toggle") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Alt+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.float") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Alt+M"; enabled: !root.shortcutsOff; onActivated: root.run("pane.minimize_floating") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Alt+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.minimize_all_floating") }
     Shortcut { sequence: "Ctrl+Alt+Shift+Left"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.left") }
     Shortcut { sequence: "Ctrl+Alt+Shift+Right"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.right") }
     Shortcut { sequence: "Ctrl+Alt+Shift+Up"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.up") }
     Shortcut { sequence: "Ctrl+Alt+Shift+Down"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.down") }
-    Shortcut { sequence: "Ctrl+Shift+S"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab_style.toggle") }
-    Shortcut { sequences: ["Ctrl+?", "Ctrl+Shift+/"]; enabled: !root.shortcutsOff; onActivated: root.run("client.sidebar.toggle") }
-    Shortcut { sequence: "Alt+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.down") }
-    Shortcut { sequence: "Alt+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.right") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+S"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab_style.toggle") }
+    Shortcut { autoRepeat: false; sequences: ["Ctrl+?", "Ctrl+Shift+/"]; enabled: !root.shortcutsOff; onActivated: root.run("client.sidebar.toggle") }
+    Shortcut { autoRepeat: false; sequence: "Alt+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.down") }
+    Shortcut { autoRepeat: false; sequence: "Alt+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.right") }
     Shortcut { sequence: "Ctrl+Tab"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.next") }
     Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.previous") }
     // Alt+Left and Alt+Right stay with the terminal (word moves in shells
@@ -788,9 +793,10 @@ Window {
     Shortcut { sequence: "Ctrl+Alt+Down"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.down") }
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; enabled: !root.shortcutsOff; onActivated: root.run("client.font.increase") }
     Shortcut { sequence: "Ctrl+-"; enabled: !root.shortcutsOff; onActivated: root.run("client.font.decrease") }
-    Shortcut { sequence: "Ctrl+0"; enabled: !root.shortcutsOff; onActivated: root.run("client.font.reset") }
+    Shortcut { autoRepeat: false; sequence: "Ctrl+0"; enabled: !root.shortcutsOff; onActivated: root.run("client.font.reset") }
     Shortcut {
         sequence: "Ctrl+Shift+C"
+        autoRepeat: false
         enabled: !root.shortcutsOff
         onActivated: {
             const block = root.keyboardBlockId || panes.focusedBlockId;
@@ -799,6 +805,7 @@ Window {
     }
     Shortcut {
         sequence: "Ctrl+Shift+V"
+        autoRepeat: false
         enabled: !root.shortcutsOff && root.terminalFocused
         onActivated: {
             const block = root.keyboardBlockId;
@@ -810,6 +817,7 @@ Window {
     // (and X terminals before it); Ctrl+Shift+V pastes the clipboard.
     Shortcut {
         sequence: "Shift+Insert"
+        autoRepeat: false
         enabled: !root.shortcutsOff && root.terminalFocused
         onActivated: {
             const block = root.keyboardBlockId;

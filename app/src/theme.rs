@@ -309,7 +309,18 @@ fn read_tokens() -> Value {
                 "bright_red", "bright_green", "bright_yellow", "bright_blue", "bright_magenta", "bright_cyan",
                 "bright_foreground",
             ];
-            let defaults = obj["palette"].as_array().cloned().unwrap_or_default();
+            // Missing colors in a light theme take light-background
+            // defaults, so they still read (the built-in ones are for dark).
+            let light = obj["mode"].as_str() == Some("light");
+            let defaults: Vec<Value> = if light {
+                ["#1f2328", "#c4313b", "#2f7d32", "#8a6100", "#2f5fbf", "#8e44ad", "#0f6e7d", "#4a4e55",
+                 "#5f646d", "#b02a35", "#276b2a", "#7a5600", "#2a54a8", "#7d3c98", "#0d6170", "#2b2f36"]
+                    .iter()
+                    .map(|c| Value::from(*c))
+                    .collect()
+            } else {
+                obj["palette"].as_array().cloned().unwrap_or_default()
+            };
             let palette: Vec<Value> = order
                 .iter()
                 .enumerate()
@@ -714,6 +725,13 @@ mod tests {
         let c = t["dangerText"].as_str().unwrap();
         for on in state_text_surfaces("#7f7f7f", "#7b7b7b", "#626262") {
             assert!(contrast(c, &on) >= 4.5, "{c} on {on}");
+        }
+    }
+
+    #[test]
+    fn light_defaults_read_on_light_backgrounds() {
+        for c in ["#c4313b", "#2f7d32", "#8a6100", "#2f5fbf", "#8e44ad", "#0f6e7d"] {
+            assert!(contrast(c, "#f6f1e9") >= 4.5, "{c}");
         }
     }
 
