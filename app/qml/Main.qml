@@ -562,8 +562,8 @@ Window {
     PaneArea {
         id: panes
         // Only while the pane it was approved for is still there.
-        confirmPaste: (text, go, blockId) => pasteConfirm.ask(text, () => { if (panes.cardFor(blockId)) go(); })
-        refusePaste: message => linkNotice.failure(message)
+        confirmPaste: (text, go, blockId, reason) => pasteConfirm.ask(text, () => { if (panes.cardFor(blockId)) go(); }, reason)
+        refusePaste: message => linkNotice.failure(message, "Too big to paste")
         readonly property real sideInset: root.sidebarShown ? sidebar.width : Style.gap
         x: root.sidebarShown && root.layoutMode === "left" ? sidebar.width : Style.gap
         y: root.barShown && !root.barAtBottom ? topBar.height : Style.gap

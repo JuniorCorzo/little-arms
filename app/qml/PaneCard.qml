@@ -75,16 +75,19 @@ Item {
     // Asked before a paste that could run commands: line breaks into a
     // program that hasn't asked for bracketed paste (each line would run),
     // or text that ends a bracketed paste early. As Ghostty does.
-    property var confirmPaste: (text, go, blockId) => go()
+    property var confirmPaste: (text, go, blockId, reason) => go()
     property var refusePaste: message => {}
-    // Rex takes a message of about a megabyte; a paste near that would drop
-    // the connection, so it's refused with a notice instead.
-    readonly property int maxPasteBytes: 768 * 1024
-    function utf8Length(s) {
+    // Rex reads a request of up to 1 MiB; a bigger one drops the connection.
+    // This is the paste's size as it goes out, JSON-escaped, with room left
+    // for the rest of the request.
+    readonly property int maxPasteBytes: 1000000
+    function jsonLength(s) {
         let n = 0;
         for (let i = 0; i < s.length; i++) {
             const c = s.charCodeAt(i);
-            if (c < 0x80) n += 1;
+            if (c === 0x22 || c === 0x5c || c === 0x08 || c === 0x0c || c === 0x0a || c === 0x0d || c === 0x09) n += 2;
+            else if (c < 0x20) n += 6;
+            else if (c < 0x80) n += 1;
             else if (c < 0x800) n += 2;
             else if (c >= 0xd800 && c < 0xdc00) { n += 4; i++; }
             else n += 3;
@@ -93,9 +96,9 @@ Item {
     }
     function paste(text, typed) {
         if (!text) return;
-        const bytes = utf8Length(text);
+        const bytes = jsonLength(text);
         if (bytes > maxPasteBytes) {
-            refusePaste("Too big to paste: " + Math.round(bytes / 1024) + " KB (up to " + (maxPasteBytes / 1024) + " KB)");
+            refusePaste("Too big to paste: " + Math.round(bytes / 1024) + " KB as sent (up to " + Math.floor(maxPasteBytes / 1024) + " KB)");
             return;
         }
         const bracketed = term.bracketedPaste();
@@ -103,7 +106,8 @@ Item {
         if (risky) {
             // Approved for this pane, so it goes to this pane, wherever
             // Rex's focus has moved while the question was up.
-            confirmPaste(text, () => { term.userInput(); Workspace.paste(card.blockId, text); }, card.blockId);
+            confirmPaste(text, () => { term.userInput(); Workspace.paste(card.blockId, text); }, card.blockId,
+                         bracketed ? "marker" : "lines");
             return;
         }
         term.userInput();

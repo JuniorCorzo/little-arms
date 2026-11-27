@@ -27,7 +27,7 @@ Rectangle {
     function forwarded(hostLabel, original, url) {
         show(false, "Forwarding " + authority(original) + " from " + hostLabel, "Forwarded", url);
     }
-    function failure(text) { show(true, text, "Can't open", ""); }
+    function failure(text, short) { show(true, text, short || "Can't open", ""); }
     function show(isError, text, short, url) {
         failed = isError;
         message = text;

@@ -11,19 +11,26 @@ Item {
     property bool open: false
     property string text: ""
     property var go: null
+    // Why it asks: "lines" (line breaks without bracketed paste) or
+    // "marker" (text that would end a bracketed paste early).
+    property string reason: "lines"
     signal closed()
 
     visible: opacity > 0.01
     opacity: open ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: Style.ms(100); easing.type: Easing.OutCubic } }
 
-    function ask(t, onPaste) {
+    function ask(t, onPaste, why) {
         text = t;
         go = onPaste;
+        reason = why || "lines";
         open = true;
         card.forceActiveFocus();
     }
     function refocus() { card.forceActiveFocus(); }
+    function plainEnter(event) {
+        return !event.isAutoRepeat && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier;
+    }
     function finish(paste) {
         const run = paste ? go : null;
         go = null;
@@ -95,8 +102,10 @@ Item {
 
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
         Keys.onEscapePressed: sheet.finish(false)
-        Keys.onReturnPressed: sheet.finish(true)
-        Keys.onEnterPressed: sheet.finish(true)
+        // Only a fresh, plain Enter pastes: not a shortcut that has Enter in
+        // it (Ctrl+Alt+Enter) or a key held from before the question.
+        Keys.onReturnPressed: event => { if (sheet.plainEnter(event)) sheet.finish(true); }
+        Keys.onEnterPressed: event => { if (sheet.plainEnter(event)) sheet.finish(true); }
         // Nothing else typed while it's up reaches a terminal.
         Keys.onPressed: event => event.accepted = true
 
@@ -109,7 +118,7 @@ Item {
 
             Text {
                 width: parent.width
-                text: "Paste text with line breaks?"
+                text: sheet.reason === "marker" ? "Paste text that ends a bracketed paste?" : "Paste text with line breaks?"
                 color: Style.t.text
                 font.family: Style.uiFont
                 font.pixelSize: 15
@@ -119,7 +128,9 @@ Item {
             }
             Text {
                 width: parent.width
-                text: "The program in this pane hasn't asked for bracketed paste, so each line runs as soon as it's pasted."
+                text: sheet.reason === "marker"
+                      ? "It contains the marker that ends a bracketed paste, so whatever follows it reaches the program as typed input."
+                      : "The program in this pane hasn't asked for bracketed paste, so each line runs as soon as it's pasted."
                 color: Style.t.textSecondary
                 font.family: Style.uiFont
                 font.pixelSize: 12

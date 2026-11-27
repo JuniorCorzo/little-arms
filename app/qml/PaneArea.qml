@@ -123,7 +123,7 @@ Item {
     property var layerResize: ({})
     // Asked before a risky paste, and told of one too big to send; Main
     // shows them.
-    property var confirmPaste: (text, go, blockId) => go()
+    property var confirmPaste: (text, go, blockId, reason) => go()
     property var refusePaste: message => {}
     property string resizingLayer: ""
     function resizeLayer(layerId, edges, ddx, ddy) {
@@ -770,12 +770,19 @@ Item {
 
             function commitBounds() {
                 const W = area.width, H = area.height;
+                // A resize's live bounds, or a move's offsets (`dx`, `dy`).
                 const r = area.layerResize[layerId] || { dx: 0, dy: 0, dw: 0, dh: 0 };
-                let x = area.px(lx, W) + r.dx, y = area.px(ly, H) + r.dy;
-                let w = area.px(lw, W) + r.dw, h = area.px(lh, H) + r.dh;
+                let x = area.px(lx, W) + r.dx + dx, y = area.px(ly, H) + r.dy + dy;
+                const ow = area.px(lw, W), oh = area.px(lh, H);
+                let w = ow + r.dw, h = oh + r.dh;
+                // The minimum only along an axis the drag changed, and never
+                // past where it started (as the live preview), so a vertical
+                // drag can't widen a narrow layer on release.
+                if (r.dw !== 0) w = Math.max(w, Math.min(160, ow));
+                if (r.dh !== 0) h = Math.max(h, Math.min(100, oh));
                 // Keep it inside the window, as the server requires.
-                w = Math.min(Math.max(w, 160), W + area.gap);
-                h = Math.min(Math.max(h, 100), H + area.gap);
+                w = Math.min(w, W + area.gap);
+                h = Math.min(h, H + area.gap);
                 x = Math.min(Math.max(x, 0), W + area.gap - w);
                 y = Math.min(Math.max(y, 0), H + area.gap - h);
                 const b = [area.frac(x, W), area.frac(y, H), area.frac(w, W), area.frac(h, H)]
@@ -814,7 +821,7 @@ Item {
             inputHeld: area.inputHeld
             splitAllowed: name => area.splitRoom(blockId, name)
             requestFocus: (id, explicit) => area.requestFocus(id, explicit)
-            confirmPaste: (text, go, blockId) => area.confirmPaste(text, go, blockId)
+            confirmPaste: (text, go, blockId, reason) => area.confirmPaste(text, go, blockId, reason)
             refusePaste: message => area.refusePaste(message)
             onCellWChanged: area.reportArea()
             onCellHChanged: area.reportArea()
