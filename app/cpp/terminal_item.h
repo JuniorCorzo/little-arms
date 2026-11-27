@@ -141,6 +141,7 @@ protected:
 
 private:
     qreal preeditX() const;
+    QRectF imCursorRect() const;
     void updateMetrics();
     void updateGrid();
     void releaseCore();
@@ -198,6 +199,8 @@ private:
     int m_rows = 0;
     QPointF m_cursorPos;
     QString m_preedit;
+    // The cursor rectangle the input method was last told about.
+    QRectF m_imCursorRect;
     qreal m_wheelAccum = 0;
     // Buttons whose press went to the program, so their release does too.
     Qt::MouseButtons m_reportedButtons;

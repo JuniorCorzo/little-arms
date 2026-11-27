@@ -1131,6 +1131,14 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         text->addTextLayout(QPointF(x, m_cursorPos.y() + textTop), &layout);
         root->cursor->appendChildNode(text);
     }
+
+    // Tell the input method when the cursor moves, so its candidate window
+    // follows. This runs on the render thread while the GUI thread waits,
+    // so the update goes out from the GUI thread afterwards.
+    if (const QRectF r = imCursorRect(); r != m_imCursorRect) {
+        m_imCursorRect = r;
+        QMetaObject::invokeMethod(this, [this] { updateInputMethod(Qt::ImCursorRectangle); }, Qt::QueuedConnection);
+    }
     return root;
 }
 
@@ -1142,6 +1150,13 @@ qreal TerminalItem::preeditX() const
         return m_cursorPos.x();
     const qreal w = QFontMetricsF(m_font).horizontalAdvance(m_preedit);
     return std::max<qreal>(0, std::min<qreal>(m_cursorPos.x(), width() - w));
+}
+
+// Where the input method puts its candidate window. Follows the preedit
+// when it's moved left to fit.
+QRectF TerminalItem::imCursorRect() const
+{
+    return QRectF(QPointF(preeditX(), m_cursorPos.y()), QSizeF(m_cellWidth, m_cellHeight));
 }
 
 static bool debugInput()
@@ -1320,7 +1335,16 @@ void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
         scrollToBottom();
         emit textInput(event->commitString());
     }
-    m_preedit = event->preeditString();
+    const QString preedit = event->preeditString();
+    // Composing is typing: it brings back the live view, where the preedit
+    // draws at the cursor.
+    if (!preedit.isEmpty())
+        scrollToBottom();
+    if (preedit != m_preedit) {
+        m_preedit = preedit;
+        // preeditX() moves with the preedit's width.
+        updateInputMethod(Qt::ImCursorRectangle);
+    }
     update();
     event->accept();
 }
@@ -1331,8 +1355,7 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
     case Qt::ImEnabled:
         return true;
     case Qt::ImCursorRectangle:
-        // Follows the preedit when it's moved left to fit.
-        return QRectF(QPointF(preeditX(), m_cursorPos.y()), QSizeF(m_cellWidth, m_cellHeight));
+        return imCursorRect();
     case Qt::ImFont:
         return m_font;
     case Qt::ImHints:
