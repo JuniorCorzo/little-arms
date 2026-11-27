@@ -197,6 +197,11 @@ Item {
 
     function focusActive() {
         if (inputBlocked) return;
+        // A pane's menu keeps the keyboard until it closes.
+        for (let i = 0; i < repeater.count; i++) {
+            const c = repeater.itemAt(i);
+            if (c && c.menuOpen) return;
+        }
         for (let i = 0; i < repeater.count; i++) {
             const card = repeater.itemAt(i);
             if (card && card.blockId === focusedBlockId) {
@@ -242,6 +247,13 @@ Item {
         const d = { left: u, right: 1 - u, up: v, down: 1 - v };
         let zone = "left";
         for (const k in d) if (d[k] < d[zone]) zone = k;
+        // Dropping on an edge splits that pane, so it needs the same room a
+        // split does: about 12 columns or 4 rows (plus a header) per half.
+        const cellW = area.fontSize * 0.62, cellH = area.fontSize * 1.35;
+        const across = zone === "left" || zone === "right";
+        const half = (across ? c.width : c.height) / 2;
+        if (half < (across ? 12 * cellW + 18 + area.gap : 4 * cellH + 36 + 18 + area.gap))
+            return null;
         const r = zone === "left" ? Qt.rect(c.x, c.y, c.width / 2, c.height)
                 : zone === "right" ? Qt.rect(c.x + c.width / 2, c.y, c.width / 2, c.height)
                 : zone === "up" ? Qt.rect(c.x, c.y, c.width, c.height / 2)
@@ -536,6 +548,7 @@ Item {
             focused: blockId === area.focusedBlockId
             floatingPane: floating
             zoomed: blockId === area.zoomedBlockId
+            onMenuOpenChanged: if (!menuOpen) Qt.callLater(area.focusActive)
             // Which of this card's edges are its layer's outer edges.
             outerEdges: {
                 const e = 0.0005;

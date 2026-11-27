@@ -441,11 +441,13 @@ Item {
                                     if (mouse.button === Qt.MiddleButton)
                                         Workspace.runAction("client.tab.close", JSON.stringify({ session_id: group.sid, window_id: row.modelData.window_id }));
                                     else {
+                                        // Picking the tab already shown means typing
+                                        // into it, and its pane doesn't change, so
+                                        // hand the keyboard back now. Another tab
+                                        // takes it when it shows, never the old one
+                                        // in between.
+                                        if (row.selected) sidebar.focusReturned();
                                         Workspace.focusWindow(group.sid, row.modelData.window_id);
-                                        // Picking a tab means typing into it, even
-                                        // the one already shown (its pane doesn't
-                                        // change, so nothing else would refocus).
-                                        sidebar.focusReturned();
                                     }
                                 }
                             }

@@ -17,6 +17,8 @@ Item {
     // Zoomed to fill the area. With its header hidden it gets a small
     // floating control to unzoom or close, as in Rex.
     property bool zoomed: false
+    // Its menu is up and has the keyboard (Escape closes it, not the shell).
+    readonly property bool menuOpen: paneMenu.visible
     // The card's edges that are its floating layer's outer edges (1 left,
     // 2 top, 4 right, 8 bottom). Only those resize the layer; an inner edge
     // is a divider between the layer's panes.

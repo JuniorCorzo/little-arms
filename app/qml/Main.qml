@@ -51,6 +51,9 @@ Window {
     readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.visible
     // The full-window overlays also take the pointer off the panes.
     readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open
+    // The keyboard is in a terminal (not the sidebar filter or a field),
+    // so terminal paste and program clipboard writes apply.
+    readonly property bool terminalFocused: activeFocusItem instanceof TerminalItem
     // When an overlay closes, the keyboard goes to the topmost one still
     // open, else back to the focused pane.
     // An overlay taking the keyboard cancels a waiting leader, so a key typed
@@ -99,7 +102,7 @@ Window {
         // you're in that pane: the window active, nothing over the panes,
         // and the pane still the focused one when the copy arrives.
         function onClipboardWritten(blockId, text) {
-            if (root.active && !root.modalOpen && blockId === panes.focusedBlockId)
+            if (root.active && !root.modalOpen && root.terminalFocused && blockId === panes.focusedBlockId)
                 clipboardProbe.copyText(text);
         }
         // A Ctrl+clicked link, forwarded first when it was a remote host's
@@ -627,7 +630,7 @@ Window {
     }
     Shortcut {
         sequence: "Ctrl+Shift+V"
-        enabled: !root.modalOpen
+        enabled: !root.modalOpen && root.terminalFocused
         onActivated: {
             const block = panes.focusedBlockId;
             const text = clipboardProbe.clipboardText();
@@ -638,7 +641,7 @@ Window {
     // (and X terminals before it); Ctrl+Shift+V pastes the clipboard.
     Shortcut {
         sequence: "Shift+Insert"
-        enabled: !root.modalOpen
+        enabled: !root.modalOpen && root.terminalFocused
         onActivated: {
             const block = panes.focusedBlockId;
             const text = clipboardProbe.primaryText();

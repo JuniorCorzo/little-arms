@@ -178,9 +178,10 @@ Item {
     Rectangle {
         id: card
         width: 400
-        height: column.implicitHeight + 32
+        // Never taller than the window: the form scrolls inside instead.
+        height: Math.min(column.implicitHeight + 16 + 12 + footer.height + 16, sheet.height - 24)
         x: (sheet.width - width) / 2
-        y: Math.max(40, (sheet.height - height) / 3)
+        y: Math.max(Math.min(40, (sheet.height - height) / 2), (sheet.height - height) / 3)
         radius: Style.r(14)
         color: Style.t.container
         border.width: 1
@@ -195,11 +196,21 @@ Item {
         MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
         Keys.onEscapePressed: sheet.hide()
 
-        Column {
-            id: column
+        // The form scrolls when the window is too short for it; the buttons
+        // stay put below it.
+        Flickable {
+            id: form
             x: 16
             y: 16
             width: parent.width - 32
+            height: parent.height - 16 - 12 - footer.height - 16
+            contentHeight: column.implicitHeight
+            clip: true
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+        Column {
+            id: column
+            width: form.width
             spacing: 12
 
             Row {
@@ -315,24 +326,29 @@ Item {
                 }
             }
 
-            Item {
-                width: parent.width
-                height: 30
+        }
+        }
+        Item {
+            id: footer
+            x: 16
+            width: parent.width - 32
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 16
+            height: 30
+            SheetButton {
+                text: sheet.checkState === "checking" ? "Checking…" : "Test Connection"
+                enabledButton: addressField.text.trim() !== "" && sheet.checkState !== "checking"
+                onClicked: sheet.check()
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: 8
+                SheetButton { text: "Cancel"; onClicked: sheet.hide() }
                 SheetButton {
-                    text: sheet.checkState === "checking" ? "Checking…" : "Test Connection"
-                    enabledButton: addressField.text.trim() !== "" && sheet.checkState !== "checking"
-                    onClicked: sheet.check()
-                }
-                Row {
-                    anchors.right: parent.right
-                    spacing: 8
-                    SheetButton { text: "Cancel"; onClicked: sheet.hide() }
-                    SheetButton {
-                        text: sheet.saving ? "Saving…" : sheet.editing ? "Save" : "Add Host"
-                        primary: true
-                        enabledButton: addressField.text.trim() !== "" && !sheet.saving
-                        onClicked: sheet.save()
-                    }
+                    text: sheet.saving ? "Saving…" : sheet.editing ? "Save" : "Add Host"
+                    primary: true
+                    enabledButton: addressField.text.trim() !== "" && !sheet.saving
+                    onClicked: sheet.save()
                 }
             }
         }
