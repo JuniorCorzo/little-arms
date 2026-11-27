@@ -627,8 +627,10 @@ impl HostTask {
             // held button's release): written isn't enough, since the server
             // can drop a request it reads alongside the close.
             HostCmd::Flush(_done) => {
+                // Terminal input only (keys, text, paste, mouse); a slow
+                // Settings call mustn't hold up quitting.
                 if let Some(st) = self.state.as_ref() {
-                    st.control.settled(Duration::from_millis(350)).await;
+                    st.control.settled(&["client.key", "block.event"], Duration::from_millis(350)).await;
                 }
             }
             HostCmd::Command(Command::OpenLink(block, url)) => self.open_link(&block, url),

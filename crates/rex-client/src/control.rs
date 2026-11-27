@@ -387,10 +387,12 @@ impl Control {
     }
 
     /// Wait, until `deadline` at most, for answers to every request sent so
-    /// far: they've been handled by then, not just written.
-    pub async fn settled(&self, deadline: Duration) {
+    /// far to one of `methods`: they've been handled by then, not just
+    /// written. Other calls still waiting don't hold it up.
+    pub async fn settled(&self, methods: &[&str], deadline: Duration) {
         let until = tokio::time::Instant::now() + deadline;
-        while !self.pending.lock().unwrap().calls.is_empty() && tokio::time::Instant::now() < until {
+        let waiting = || self.pending.lock().unwrap().calls.values().any(|(m, _)| methods.contains(&m.as_str()));
+        while waiting() && tokio::time::Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
@@ -422,13 +424,15 @@ impl Control {
         if !payload.is_null() {
             request["payload"] = payload;
         }
+        // Encoded first: a big paste mustn't hold the lock replies need.
+        let message = Message::text(request.to_string());
         // Queued under the lock `close` takes, so a request either goes out
         // before the hang-up or is refused, never sent after close returns.
         let mut pending = self.pending.lock().unwrap();
         if pending.closed {
             return Err(Error::Closed);
         }
-        if self.out.send(Message::text(request.to_string())).is_err() {
+        if self.out.send(message).is_err() {
             return Err(Error::Closed);
         }
         pending.calls.insert(id.clone(), (method.to_string(), tx));
@@ -801,8 +805,12 @@ mod tests {
         control.send("test.unanswered", json!({}));
         // Nobody answers: settled gives up at its deadline, not before.
         let started = std::time::Instant::now();
-        control.settled(Duration::from_millis(150)).await;
+        control.settled(&["test.unanswered"], Duration::from_millis(150)).await;
         assert!(started.elapsed() >= Duration::from_millis(140));
+        // A call it isn't waiting for doesn't hold it up.
+        let started = std::time::Instant::now();
+        control.settled(&["block.event"], Duration::from_millis(150)).await;
+        assert!(started.elapsed() < Duration::from_millis(50));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
