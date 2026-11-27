@@ -76,17 +76,7 @@ impl Endpoint {
     pub fn display(&self) -> String {
         match self {
             Endpoint::Unix(p) => p.display().to_string(),
-            Endpoint::Ssh { target, port, socket } => {
-                let mut s = format!("ssh://{target}");
-                if let Some(p) = port {
-                    s.push_str(&format!(":{p}"));
-                }
-                if let Some(sock) = socket {
-                    s.push_str(sock);
-                }
-                s
-            }
-            Endpoint::Web { base } => base.clone(),
+            Endpoint::Ssh { .. } | Endpoint::Web { .. } => self.address(),
         }
     }
 
@@ -453,6 +443,8 @@ mod tests {
             assert_eq!(parsed[0].address(), a);
             assert_eq!(Endpoint::parse(&parsed[0].address()).unwrap(), parsed);
         }
+        assert_eq!(Endpoint::parse("ssh://r90@[::1]:2222").unwrap()[0].display(), "ssh://r90@[::1]:2222");
+        assert_eq!(Endpoint::parse("/tmp/x.sock").unwrap()[0].display(), "/tmp/x.sock");
     }
 
     #[test]

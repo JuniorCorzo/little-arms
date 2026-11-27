@@ -59,7 +59,7 @@ Item {
 
     function check() {
         const address = addressField.text.trim();
-        if (!address) return;
+        if (!address || saving) return;
         const seq = ++probeSeq;
         checkState = "checking";
         checkText = "Reaching " + address + "…";
@@ -91,8 +91,12 @@ Item {
         Remote.saveHost(record && record.record ? record.record : null, label, address, probedHostId, (ok, result) => {
             if (seq !== saveSeq || !open) return;
             saving = false;
-            if (ok) hide();
-            else saveError = Remote.errorText(result);
+            if (ok) {
+                if (addressField.text.trim() === address && (nameField.text.trim() || guessName(address)) === label)
+                    hide();
+            } else {
+                saveError = Remote.errorText(result);
+            }
         });
     }
 
@@ -107,12 +111,14 @@ Item {
         id: fieldBox
         property alias input: input
         property alias text: input.text
+        property alias readOnly: input.readOnly
         property string placeholder: ""
         signal accepted()
-            height: 32
+        height: 32
         radius: Style.r(8)
         color: Style.t.field
-        border.width: input.activeFocus ? 1 : 0
+        opacity: input.readOnly ? 0.65 : 1
+        border.width: input.activeFocus && !input.readOnly ? 1 : 0
         border.color: Qt.alpha(Style.t.accent, 0.8)
         TextInput {
             id: input
@@ -248,6 +254,7 @@ Item {
                 Field {
                     id: addressField
                     width: parent.width
+                    readOnly: sheet.saving
                     placeholder: "studio.tail1234.ts.net, ssh://me@box, host:7297"
                     onTextChanged: { sheet.probeSeq++; sheet.checkState = ""; sheet.checkText = ""; sheet.probedHostId = ""; sheet.saveError = ""; }
                     onAccepted: sheet.checkState === "ok" ? sheet.save() : sheet.check()
@@ -271,6 +278,7 @@ Item {
                 Field {
                     id: nameField
                     width: parent.width
+                    readOnly: sheet.saving
                     placeholder: (addressField.text.trim() ? sheet.guessName(addressField.text) : "") || "studio"
                     onAccepted: sheet.save()
                     KeyNavigation.tab: addressField.input
@@ -341,7 +349,7 @@ Item {
             height: 30
             SheetButton {
                 text: sheet.checkState === "checking" ? "Checking…" : "Test Connection"
-                enabledButton: addressField.text.trim() !== "" && sheet.checkState !== "checking"
+                enabledButton: addressField.text.trim() !== "" && sheet.checkState !== "checking" && !sheet.saving
                 onClicked: sheet.check()
             }
             Row {

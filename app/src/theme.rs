@@ -155,6 +155,80 @@ fn unquote_ghostty(raw: &str) -> &str {
     raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw)
 }
 
+/// Strip `_` separators only when they sit between digits of `radix`.
+fn strip_digit_underscores(s: &str, radix: u32) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_' {
+            let prev = i.checked_sub(1).and_then(|j| bytes.get(j)).is_some_and(|&c| (c as char).is_digit(radix));
+            let next = bytes.get(i + 1).is_some_and(|&c| (c as char).is_digit(radix));
+            if !prev || !next {
+                return None;
+            }
+        } else {
+            out.push(b as char);
+        }
+    }
+    Some(out)
+}
+
+/// Parse Ghostty's Zig `std.fmt.parseFloat` syntax (decimal or `0x`/`0X` hex
+/// floats with optional `_` digit separators and `p`/`P` binary exponents).
+fn parse_ghostty_float(s: &str) -> Option<f64> {
+    if s.is_empty() || s.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    let (neg, rest) = match s.as_bytes().first() {
+        Some(b'+') => (false, &s[1..]),
+        Some(b'-') => (true, &s[1..]),
+        _ => (false, s),
+    };
+    if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        let (mantissa, exp) = match hex.find(['p', 'P']) {
+            Some(i) => {
+                let exp_raw = &hex[i + 1..];
+                let (exp_neg, exp_digits) = match exp_raw.as_bytes().first() {
+                    Some(b'+') => (false, &exp_raw[1..]),
+                    Some(b'-') => (true, &exp_raw[1..]),
+                    _ => (false, exp_raw),
+                };
+                let cleaned = strip_digit_underscores(exp_digits, 10)?;
+                if cleaned.is_empty() || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let mag: i32 = cleaned.parse().ok()?;
+                (&hex[..i], if exp_neg { mag.checked_neg()? } else { mag })
+            }
+            None => (hex, 0),
+        };
+        let (int_raw, frac_raw) = match mantissa.split_once('.') {
+            Some((a, b)) if !b.contains('.') => (a, b),
+            Some(_) => return None,
+            None => (mantissa, ""),
+        };
+        let int_clean = strip_digit_underscores(int_raw, 16)?;
+        let frac_clean = strip_digit_underscores(frac_raw, 16)?;
+        if int_clean.is_empty() && frac_clean.is_empty() {
+            return None;
+        }
+        let mut val = 0.0_f64;
+        for c in int_clean.chars() {
+            val = val * 16.0 + f64::from(c.to_digit(16)?);
+        }
+        let mut scale = 1.0_f64;
+        for c in frac_clean.chars() {
+            scale /= 16.0;
+            val += f64::from(c.to_digit(16)?) * scale;
+        }
+        let scaled = val * 2.0_f64.powi(exp);
+        return Some(if neg { -scaled } else { scaled });
+    }
+    let cleaned = strip_digit_underscores(rest, 10)?;
+    let val: f64 = cleaned.parse().ok()?;
+    Some(if neg { -val } else { val })
+}
+
 fn resolve_ghostty_include(base_dir: &std::path::Path, spec: &str) -> Option<PathBuf> {
     resolve_ghostty_include_with_home(base_dir, spec, std::env::var_os("HOME").as_deref())
 }
@@ -216,7 +290,7 @@ fn parse_ghostty_file(path: &std::path::Path, points: &mut Option<f64>, includes
                 let unquoted = unquote_ghostty(val);
                 if unquoted.is_empty() {
                     *points = None;
-                } else if let Ok(p) = unquoted.parse::<f64>()
+                } else if let Some(p) = parse_ghostty_float(unquoted)
                     && p.is_finite()
                     && p > 0.0
                 {
@@ -996,6 +1070,17 @@ mod tests {
         .unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(40));
         std::fs::write(dir.join("ghostty/config"), "font-size = 30\nfont-size = \"\"\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), None);
+        // Hexadecimal and underscore-separated Ghostty font sizes (Zig parseFloat).
+        std::fs::write(dir.join("ghostty/config"), "font-size = 22\nfont-size = 0x10\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(21));
+        std::fs::write(dir.join("ghostty/config"), "font-size = 0x10.8p0\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(22));
+        std::fs::write(dir.join("ghostty/config"), "font-size = 0x10p1\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(43));
+        std::fs::write(dir.join("ghostty/config"), "font-size = 1_6\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(21));
+        std::fs::write(dir.join("ghostty/config"), "font-size = \" 20 \"\n").unwrap();
         assert_eq!(ghostty_font_size_px(&dir), None);
         // `~//...` preserves `$HOME` instead of letting PathBuf::join treat `/...` as absolute,
         // and missing/empty `HOME` returns None without panicking.
