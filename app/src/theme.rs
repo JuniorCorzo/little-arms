@@ -150,10 +150,9 @@ fn xdg_config_home() -> Option<PathBuf> {
 }
 
 fn unquote_ghostty(raw: &str) -> String {
-    let s = raw.trim();
-    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
-        let mut out = String::with_capacity(s.len() - 2);
-        let mut chars = s[1..s.len() - 1].chars();
+    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+        let mut out = String::with_capacity(raw.len() - 2);
+        let mut chars = raw[1..raw.len() - 1].chars();
         while let Some(c) = chars.next() {
             if c == '\\' {
                 if let Some(next) = chars.next() {
@@ -165,22 +164,37 @@ fn unquote_ghostty(raw: &str) -> String {
         }
         out
     } else {
-        s.to_string()
+        raw.to_string()
     }
 }
 
 fn resolve_ghostty_include(base_dir: &std::path::Path, spec: &str) -> Option<PathBuf> {
+    resolve_ghostty_include_with_home(base_dir, spec, std::env::var_os("HOME").as_deref())
+}
+
+fn resolve_ghostty_include_with_home(
+    base_dir: &std::path::Path,
+    spec: &str,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
     let trimmed = spec.trim();
-    // Ghostty allows optional `?` both before quotes (`?"path with spaces"`)
-    // and inside quotes (`"?path with spaces"`).
-    let after_q = trimmed.strip_prefix('?').unwrap_or(trimmed).trim_start();
+    // Ghostty allows optional `?` before quotes (`?" path "`) or inside
+    // quotes (`"? path "`), preserving whitespace inside quotes and after `?`.
+    let (after_q, had_outer_q) = match trimmed.strip_prefix('?') {
+        Some(rest) => (rest, true),
+        None => (trimmed, false),
+    };
     let unquoted = unquote_ghostty(after_q);
-    let path_str = unquoted.strip_prefix('?').unwrap_or(&unquoted).trim();
+    let path_str = if had_outer_q {
+        unquoted.as_str()
+    } else {
+        unquoted.strip_prefix('?').unwrap_or(&unquoted)
+    };
     if path_str.is_empty() {
         return None;
     }
     if let Some(rest) = path_str.strip_prefix("~/") {
-        let mut expanded = std::env::var_os("HOME")?;
+        let mut expanded = home.filter(|h| !h.is_empty())?.to_os_string();
         expanded.push("/");
         expanded.push(rest);
         return Some(PathBuf::from(expanded));
@@ -214,7 +228,7 @@ fn parse_ghostty_file(path: &std::path::Path, points: &mut Option<f64>, includes
             "font-size" => {
                 if val.is_empty() {
                     *points = None;
-                } else if let Ok(p) = unquote_ghostty(val).parse::<f64>()
+                } else if let Ok(p) = unquote_ghostty(val).trim().parse::<f64>()
                     && p.is_finite()
                     && p > 0.0
                 {
@@ -965,11 +979,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(20));
-        // `~//...` preserves `$HOME` instead of letting PathBuf::join treat `/...` as absolute.
-        let home_expanded = resolve_ghostty_include(&dir, "~//configs/a").unwrap();
-        let home = std::env::var_os("HOME").unwrap();
-        assert!(home_expanded.as_os_str().as_encoded_bytes().starts_with(home.as_encoded_bytes()));
-        assert!(home_expanded.to_string_lossy().ends_with("//configs/a"));
+        // Quoted filenames preserve leading/trailing whitespace.
+        std::fs::write(dir.join("ghostty/ file "), "font-size = 24\n").unwrap();
+        std::fs::write(dir.join("ghostty/file"), "font-size = 16\n").unwrap();
+        std::fs::write(dir.join("ghostty/config"), "config-file = \" file \"\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(32));
+        std::fs::write(dir.join("ghostty/config"), "config-file = ?\" file \"\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(32));
+        std::fs::write(dir.join("ghostty/config"), "config-file = \"? file \"\n").unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(32));
+        // `~//...` preserves `$HOME` instead of letting PathBuf::join treat `/...` as absolute,
+        // and missing/empty `HOME` returns None without panicking.
+        let fake_home = std::ffi::OsStr::new("/tmp/little-arms-home");
+        assert_eq!(
+            resolve_ghostty_include_with_home(&dir, "~//configs/a", Some(fake_home)),
+            Some(PathBuf::from("/tmp/little-arms-home//configs/a"))
+        );
+        assert_eq!(resolve_ghostty_include_with_home(&dir, "~//configs/a", None), None);
+        assert_eq!(resolve_ghostty_include_with_home(&dir, "~/configs/a", Some(std::ffi::OsStr::new(""))), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

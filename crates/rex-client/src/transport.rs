@@ -108,6 +108,78 @@ impl Endpoint {
         }
     }
 
+    /// Whether this endpoint connects in cleartext over HTTP to a host that
+    /// does not look local, private, or on a tailnet.
+    pub fn is_cleartext_public(&self) -> bool {
+        let Endpoint::Web { base } = self else { return false };
+        if !base.starts_with("http://") {
+            return false;
+        }
+        let Some((host, _)) = split_web_host(base) else { return false };
+        if host.chars().any(char::is_whitespace) {
+            return false;
+        }
+        let lower = host.to_ascii_lowercase();
+        let trimmed = lower.trim_end_matches('.');
+        if trimmed.is_empty() {
+            return false;
+        }
+        let ip_candidate = trimmed.split('%').next().unwrap_or(trimmed);
+        if let Ok(ip) = ip_candidate.parse::<std::net::IpAddr>() {
+            return !match ip {
+                std::net::IpAddr::V4(v4) => is_non_public_v4(v4),
+                std::net::IpAddr::V6(v6) => is_non_public_v6(v6),
+            };
+        }
+        !(trimmed == "localhost"
+            || trimmed.ends_with(".localhost")
+            || trimmed.ends_with(".ts.net")
+            || trimmed.ends_with(".local"))
+    }
+
+    /// Whether any parsed endpoint for `address` would try cleartext HTTP to a
+    /// public host.
+    pub fn address_looks_open(address: &str) -> bool {
+        Endpoint::parse(address).is_ok_and(|eps| eps.iter().any(Endpoint::is_cleartext_public))
+    }
+
+    /// A short default display name derived from an address string.
+    pub fn guess_name(address: &str) -> String {
+        let Ok(eps) = Endpoint::parse(address) else {
+            return String::new();
+        };
+        let Some(first) = eps.first() else {
+            return String::new();
+        };
+        match first {
+            Endpoint::Unix(path) => {
+                let mut parts: Vec<&str> = path.to_str().unwrap_or_default().split('/').filter(|p| !p.is_empty()).collect();
+                let last = parts.pop().unwrap_or_default();
+                let file = last.strip_suffix(".sock").unwrap_or(last);
+                if (file == "server" || file == "rex")
+                    && let Some(parent) = parts.pop()
+                {
+                    parent.to_string()
+                } else if !file.is_empty() {
+                    file.to_string()
+                } else {
+                    "socket".to_string()
+                }
+            }
+            Endpoint::Ssh { target, .. } => {
+                let host = target.rsplit_once('@').map_or(target.as_str(), |(_, h)| h);
+                shorten_host_name(host, host.contains(':'))
+            }
+            Endpoint::Web { base } => {
+                if let Some((host, bracketed)) = split_web_host(base) {
+                    shorten_host_name(host, bracketed)
+                } else {
+                    String::new()
+                }
+            }
+        }
+    }
+
     /// Open a WebSocket to `path` (such as `/api/control`) asking for
     /// `subprotocol`.
     pub(crate) async fn websocket(&self, path: &str, subprotocol: &'static str) -> Result<WebSocketStream<BoxIo>> {
@@ -216,6 +288,42 @@ fn has_port(hostport: &str) -> bool {
         return rest.split(']').nth(1).is_some_and(|p| p.starts_with(':'));
     }
     hostport.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Extract `(host, was_bracketed)` from an `Endpoint::Web` `base` (`http(s)://...`).
+fn split_web_host(base: &str) -> Option<(&str, bool)> {
+    let hostport = base.strip_prefix("https://").or_else(|| base.strip_prefix("http://"))?;
+    let bare = hostport.rsplit('@').next().unwrap_or(hostport);
+    if let Some(after) = bare.strip_prefix('[') {
+        let (v6, _) = after.split_once(']')?;
+        return (!v6.is_empty()).then_some((v6, true));
+    }
+    let host = if has_port(bare) { bare.rsplit_once(':').map_or(bare, |(h, _)| h) } else { bare };
+    (!host.is_empty()).then_some((host, false))
+}
+
+fn is_non_public_v4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || (a == 100 && (64..=127).contains(&b))
+}
+
+fn is_non_public_v6(ip: std::net::Ipv6Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local()
+        || ip.to_ipv4_mapped().is_some_and(is_non_public_v4)
+}
+
+fn shorten_host_name(host: &str, bracketed: bool) -> String {
+    if bracketed || host.contains(':') || host.parse::<std::net::IpAddr>().is_ok() {
+        return host.to_string();
+    }
+    host.split('.').next().filter(|s| !s.is_empty()).unwrap_or(host).to_string()
 }
 
 fn parse_ssh(rest: &str) -> Result<Endpoint> {
@@ -405,5 +513,80 @@ mod tests {
     fn quotes_for_sh() {
         assert_eq!(shell_quote("plain"), "'plain'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn classifies_public_cleartext_addresses() {
+        for open in [
+            "http://[2001:db8::1]:7297",
+            "ws://[2001:db8::1]:7297",
+            "[2001:db8::1]",
+            "[2001:db8::1]:7297",
+            "http://[::ffff:198.51.100.1]:7297",
+            "http://[::ffff:c633:6401]:7297",
+            "http://203.0.113.5:7297",
+            "ws://203.0.113.5:7297",
+            "203.0.113.5",
+            "http://100.128.0.1:7297",
+            "http://172.32.0.1:7297",
+            "http://example.com:7297",
+            "ws://example.com:7297",
+            "example.com",
+            "host:7297",
+        ] {
+            assert!(Endpoint::address_looks_open(open), "{open:?} should warn as open");
+        }
+        for safe in [
+            "",
+            "/tmp/rex.sock",
+            "unix:///tmp/rex.sock",
+            "ssh://me@[2001:db8::1]",
+            "https://[2001:db8::1]:7297",
+            "wss://[2001:db8::1]:7297",
+            "http://[::1]:50372",
+            "http://[::01]:50372",
+            "ws://[::01]:50372",
+            "[::01]",
+            "http://[0:0:0:0:0:0:0:1]:7297",
+            "http://[::ffff:127.0.0.1]:7297",
+            "http://[::ffff:7f00:1]:7297",
+            "http://[::ffff:100.64.0.1]:7297",
+            "http://[fd7a:115c:a1e0::1]:7297",
+            "http://[fe80::1%eth0]:7297",
+            "http://[::]:7297",
+            "http://127.0.0.1:7297",
+            "http://10.0.0.5:7297",
+            "http://172.16.0.1:7297",
+            "http://172.31.255.254:7297",
+            "http://192.168.1.1:7297",
+            "http://100.64.0.1:7297",
+            "http://100.127.255.254:7297",
+            "http://169.254.1.1:7297",
+            "http://0.0.0.0:7297",
+            "http://localhost:7297",
+            "http://localhost.:7297",
+            "studio.tail1234.ts.net",
+            "http://studio.tail1234.ts.net:7297",
+            "http://box.local:7297",
+            "http://[2001:db8::1",
+        ] {
+            assert!(!Endpoint::address_looks_open(safe), "{safe:?} should not warn as open");
+        }
+    }
+
+    #[test]
+    fn guesses_default_host_names() {
+        assert_eq!(Endpoint::guess_name("http://[::01]:50372"), "::01");
+        assert_eq!(Endpoint::guess_name("[::1]"), "::1");
+        assert_eq!(Endpoint::guess_name("ws://[2001:db8::1]:7297"), "2001:db8::1");
+        assert_eq!(Endpoint::guess_name("http://[::ffff:127.0.0.1]:7297"), "::ffff:127.0.0.1");
+        assert_eq!(Endpoint::guess_name("ssh://me@[2001:db8::1]:22/run/rex.sock"), "2001:db8::1");
+        assert_eq!(Endpoint::guess_name("http://192.168.1.5:7297"), "192.168.1.5");
+        assert_eq!(Endpoint::guess_name("studio.tail1234.ts.net"), "studio");
+        assert_eq!(Endpoint::guess_name("ssh://me@box.example.com:2222"), "box");
+        assert_eq!(Endpoint::guess_name("/run/user/1000/rex/server.sock"), "rex");
+        assert_eq!(Endpoint::guess_name("unix:///tmp/custom.sock"), "custom");
+        assert_eq!(Endpoint::guess_name("unix:///"), "socket");
+        assert_eq!(Endpoint::guess_name(""), "");
     }
 }

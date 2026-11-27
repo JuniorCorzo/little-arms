@@ -38,47 +38,20 @@ Item {
     function hide() { open = false; closed(); }
     function revealResult() {
         if (!checkResult.visible || form.contentHeight <= form.height) return;
-        form.contentY = Math.max(0, form.contentHeight - form.height);
+        const maxY = Math.max(0, form.contentHeight - form.height);
+        const bottomY = Math.max(0, checkResult.y + checkResult.height - form.height);
+        const target = checkResult.height > form.height ? checkResult.y : bottomY;
+        form.contentY = Math.max(0, Math.min(maxY, target));
     }
     onCheckStateChanged: if (checkState) Qt.callLater(revealResult)
     onCheckTextChanged: if (checkText) Qt.callLater(revealResult)
     onSaveErrorChanged: if (saveError) Qt.callLater(revealResult)
 
     // A name from the address when none is given: the host part, short.
-    function guessName(address) {
-        // A socket path: its file name, or its folder's when the file is the
-        // usual server.sock or rex.sock.
-        const path = address.trim().replace(/^unix:\/\//, "");
-        if (path.startsWith("/")) {
-            const parts = path.split("/").filter(p => p);
-            const file = (parts.pop() || "").replace(/\.sock$/, "");
-            return (file === "server" || file === "rex") && parts.length ? parts.pop() : (file || "socket");
-        }
-        let a = address.trim().replace(/^[a-z]+:\/\//, "").replace(/^[^@/]*@/, "");
-        a = a.split("/")[0].replace(/^\[|\](:\d+)?$/g, "").replace(/:\d+$/, "");
-        if (/^\d+\.\d+\.\d+\.\d+$/.test(a)) return a;
-        return a.split(".")[0] || a;
-    }
+    function guessName(address) { return Workspace.guessHostName(address); }
 
     // Plain HTTP to a public address lets anyone in, as Rex warns.
-    readonly property bool looksOpen: {
-        const a = addressField.text.trim();
-        if (!/^http:\/\//i.test(a) && !/^(\[[^\]]+\]|[^/:]+):\d+$/.test(a)) return false;
-        const authority = a.replace(/^http:\/\//i, "").replace(/^[^@/]*@/, "").split("/")[0].toLowerCase();
-        if (authority.startsWith("[")) {
-            const end = authority.indexOf("]");
-            const raw = (end > 0 ? authority.slice(1, end) : authority.slice(1)).split("%")[0];
-            // IPv6 loopback (::1 / ::ffff:127.*), unique-local (fc00::/7, incl. Tailscale), and link-local (fe80::/10).
-            return raw !== "::1"
-                && !/^(0+:){7}0*1$/.test(raw)
-                && !/^::ffff:127\./.test(raw)
-                && !/^f[cd][0-9a-f]{2}:/.test(raw)
-                && !/^fe[89ab][0-9a-f]:/.test(raw);
-        }
-        const host = authority.split(":")[0];
-        return !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host)
-            && !/\.(localhost|ts\.net|local)$/.test(host);
-    }
+    readonly property bool looksOpen: Workspace.addressLooksOpen(addressField.text)
 
     function check() {
         const address = addressField.text.trim();
@@ -291,7 +264,7 @@ Item {
                 Field {
                     id: nameField
                     width: parent.width
-                    placeholder: addressField.text.trim() ? sheet.guessName(addressField.text) : "studio"
+                    placeholder: (addressField.text.trim() ? sheet.guessName(addressField.text) : "") || "studio"
                     onAccepted: sheet.save()
                     KeyNavigation.tab: addressField.input
                 }
@@ -333,7 +306,7 @@ Item {
                 spacing: 7
                 onImplicitHeightChanged: if (visible) Qt.callLater(sheet.revealResult)
                 Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
+                    y: 4
                     width: 8; height: 8; radius: 4
                     color: sheet.saveError || sheet.checkState === "failed" ? "#e5534b"
                          : sheet.checkState === "ok" ? "#3fb950" : Style.t.textTertiary

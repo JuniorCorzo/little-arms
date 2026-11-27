@@ -145,6 +145,15 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "retryHost"]
         fn retry_host(self: Pin<&mut Workspace>, host: &QString);
+        /// Whether any parsed endpoint for `address` can connect over plain HTTP
+        /// to a public host.
+        #[qinvokable]
+        #[cxx_name = "addressLooksOpen"]
+        fn address_looks_open(&self, address: &QString) -> bool;
+        /// Short default host name guessed from an address string.
+        #[qinvokable]
+        #[cxx_name = "guessHostName"]
+        fn guess_host_name(&self, address: &QString) -> QString;
     }
 
     impl cxx_qt::Threading for Workspace {}
@@ -333,6 +342,12 @@ impl qobject::Workspace {
     }
     pub fn open_link(self: Pin<&mut Self>, block_id: &QString, url: &QString) {
         self.command(Command::OpenLink(block_id.to_string(), url.to_string()));
+    }
+    pub fn address_looks_open(&self, address: &QString) -> bool {
+        Endpoint::address_looks_open(&address.to_string())
+    }
+    pub fn guess_host_name(&self, address: &QString) -> QString {
+        QString::from(&Endpoint::guess_name(&address.to_string()))
     }
 }
 
