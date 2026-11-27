@@ -165,6 +165,13 @@ private:
     // The mouse tracking mode a program turned on: 0 (none), 9 (X10),
     // 1000 (normal), 1002 (button motion) or 1003 (any motion).
     int mouseMode() const;
+    // Whether the program asked for SGR-pixels reports (mode 1016).
+    bool mousePixels() const;
+    // A point in item coordinates as the device pixel Rex reports.
+    QPoint devicePixel(QPointF pos) const;
+    // Whether motion to `pos` is news to the program: another cell, or in
+    // SGR-pixels mode another pixel.
+    bool mouseMoved(QPointF pos) const;
     void sendMouse(const char *action, Qt::MouseButton button, Qt::MouseButtons held, QPointF pos,
                    Qt::KeyboardModifiers mods);
 
@@ -224,6 +231,7 @@ private:
     // Buttons whose press went to the program, so their release does too.
     Qt::MouseButtons m_reportedButtons;
     QPoint m_lastMouseCell{-1, -1};
+    QPoint m_lastMousePixel{-1, -1}; // in device pixels, for SGR-pixels (1016) motion
     QPointF m_lastMousePos; // where the program last heard the pointer was
     // Whether the program last heard it had focus.
     bool m_focusReported = false;

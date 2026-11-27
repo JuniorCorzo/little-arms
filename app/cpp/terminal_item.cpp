@@ -1537,6 +1537,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
         // One event per axis: Rex reports one wheel button for each, and
         // only the vertical one when both are set.
         const QPointF p = event->position();
+        const QPoint pixel = devicePixel(p);
         const auto send = [&](int deltaX, int deltaY) {
             QJsonObject payload;
             payload[u"delta_x"] = deltaX;
@@ -1545,6 +1546,9 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
             payload[u"delta_mode"] = QStringLiteral("line");
             payload[u"x"] = int(p.x() / m_cellWidth);
             payload[u"y"] = int(p.y() / m_cellHeight);
+            // The pixel too, as clicks have it, for SGR-pixels (1016).
+            // Without it Rex guesses one from the cell.
+            payload[u"pixel"] = QJsonObject{{u"x"_s, pixel.x()}, {u"y"_s, pixel.y()}};
             payload[u"mods"] = modsString(event->modifiers());
             emit wheelInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
         };
@@ -1596,6 +1600,32 @@ int TerminalItem::mouseMode() const
     return 0;
 }
 
+bool TerminalItem::mousePixels() const
+{
+    if (!m_core)
+        return false;
+    std::lock_guard lock(m_core->mutex);
+    GhosttyTerminalModeConfig query{GHOSTTY_MODE_MOUSE_FORMAT_SGR_PIXELS, false};
+    return m_core->terminal
+        && ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_MODE, &query) == GHOSTTY_SUCCESS
+        && query.value;
+}
+
+QPoint TerminalItem::devicePixel(QPointF pos) const
+{
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    return QPoint(int(std::max(0.0, pos.x()) * dpr), int(std::max(0.0, pos.y()) * dpr));
+}
+
+bool TerminalItem::mouseMoved(QPointF pos) const
+{
+    // As in Ghostty, motion reports once per cell, but every pixel counts
+    // to a program tracking pixels.
+    if (mousePixels())
+        return devicePixel(pos) != m_lastMousePixel;
+    return QPoint(int(pos.x() / m_cellWidth), int(pos.y() / m_cellHeight)) != m_lastMouseCell;
+}
+
 static const char *mouseButtonName(Qt::MouseButton button)
 {
     switch (button) {
@@ -1616,7 +1646,8 @@ void TerminalItem::sendMouse(const char *action, Qt::MouseButton button, Qt::Mou
     const int row = std::clamp(int(pos.y() / m_cellHeight), 0, qMax(0, m_rows - 1));
     m_lastMouseCell = QPoint(col, row);
     m_lastMousePos = pos;
-    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    const QPoint pixel = devicePixel(pos);
+    m_lastMousePixel = pixel;
 
     QJsonObject buttons;
     for (const Qt::MouseButton b : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton}) {
@@ -1629,7 +1660,7 @@ void TerminalItem::sendMouse(const char *action, Qt::MouseButton button, Qt::Mou
     payload[u"buttons"] = buttons.isEmpty() ? QJsonValue() : QJsonValue(buttons);
     payload[u"x"] = col;
     payload[u"y"] = row;
-    payload[u"pixel"] = QJsonObject{{u"x"_s, int(std::max(0.0, pos.x()) * dpr)}, {u"y"_s, int(std::max(0.0, pos.y()) * dpr)}};
+    payload[u"pixel"] = QJsonObject{{u"x"_s, pixel.x()}, {u"y"_s, pixel.y()}};
     payload[u"mods"] = modsString(mods);
     emit mouseInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
 }
@@ -1918,12 +1949,11 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
 void TerminalItem::mouseMoveEvent(QMouseEvent *event)
 {
     // A drag: button-event (1002) and any-event (1003) tracking report it,
-    // once per cell, with only the buttons the program saw pressed. One
-    // that opened a link, or made a selection, stays ours.
+    // once per cell (or pixel), with only the buttons the program saw
+    // pressed. One that opened a link, or made a selection, stays ours.
     const Qt::MouseButtons reported = event->buttons() & m_reportedButtons;
     if (reported && !(event->modifiers() & Qt::ShiftModifier) && mouseMode() >= 1002) {
-        const QPoint cell(int(event->position().x() / m_cellWidth), int(event->position().y() / m_cellHeight));
-        if (cell != m_lastMouseCell)
+        if (mouseMoved(event->position()))
             sendMouse("motion", Qt::NoButton, reported, event->position(), event->modifiers());
     } else if (m_selectDrag != SelectDrag::None && (event->buttons() & Qt::LeftButton)) {
         selectDrag(event->position());
@@ -1976,8 +2006,7 @@ void TerminalItem::hoverMoveEvent(QHoverEvent *event)
     updateHoverLink();
     // Motion with nothing held goes only to any-event (1003) tracking.
     if (!(event->modifiers() & Qt::ShiftModifier) && mouseMode() == 1003) {
-        const QPoint cell(int(event->position().x() / m_cellWidth), int(event->position().y() / m_cellHeight));
-        if (cell != m_lastMouseCell)
+        if (mouseMoved(event->position()))
             sendMouse("motion", Qt::NoButton, Qt::NoButton, event->position(), event->modifiers());
     }
     QQuickItem::hoverMoveEvent(event);
