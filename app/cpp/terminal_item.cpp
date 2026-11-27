@@ -163,10 +163,17 @@ const char *sidedModifierName(uint32_t keysym)
 // and control_right are, escape and caps_lock aren't.
 bool sameKeyKind(const char *a, const char *b)
 {
+    // Only modifiers come in sides that name the same key: arrow_left and
+    // arrow_right are different keys, and a layout that swaps them must
+    // send the one it made.
     const auto base = [](std::string_view n) {
         for (const std::string_view side : {"_left", "_right"}) {
-            if (n.size() > side.size() && n.substr(n.size() - side.size()) == side)
-                return n.substr(0, n.size() - side.size());
+            if (n.size() > side.size() && n.substr(n.size() - side.size()) == side) {
+                const std::string_view stem = n.substr(0, n.size() - side.size());
+                for (const std::string_view mod : {"control", "shift", "alt", "meta", "super", "hyper"})
+                    if (stem == mod)
+                        return stem;
+            }
         }
         return n;
     };
