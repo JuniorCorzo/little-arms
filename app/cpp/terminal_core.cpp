@@ -242,6 +242,12 @@ void TerminalCore::tryDecodeSnapshot()
 // doesn't fire again on every reconnect.
 void TerminalCore::installCallbacks()
 {
+    // Kitty graphics need image storage. A snapshot carries its terminal's
+    // limit; if that's none, use the library's default so images still draw.
+    uint64_t imageLimit = 0;
+    if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT, &imageLimit) == GHOSTTY_SUCCESS
+        && imageLimit == 0)
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, nullptr);
     ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, this);
     ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
                          reinterpret_cast<const void *>(&TerminalCore::onDesktopNotification));

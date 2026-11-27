@@ -1,4 +1,5 @@
 #include "terminal_item.h"
+#include "kitty_images.h"
 #include "link_detect.h"
 
 #include <QClipboard>
@@ -352,11 +353,15 @@ struct CellStyle {
     }
 };
 
-// Root layout: [0] background, [1] rows container, [2] link underline
-// container, [3] cursor container.
+// Root layout: [0] background, [1] images under the text, [2] rows
+// container, [3] images over the text, [4] link underline container,
+// [5] cursor container.
 struct RootNode : QSGNode {
     QSGRectangleNode *background = nullptr;
+    QSGNode *imagesBelow = nullptr;
     QSGNode *rows = nullptr;
+    QSGNode *imagesAbove = nullptr;
+    KittyImages images;
     QSGNode *links = nullptr;
     QSGNode *cursor = nullptr;
     std::vector<QSGNode *> rowNodes;
@@ -630,11 +635,15 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     if (!root) {
         root = new RootNode;
         root->background = window()->createRectangleNode();
+        root->imagesBelow = new QSGNode;
         root->rows = new QSGNode;
+        root->imagesAbove = new QSGNode;
         root->links = new QSGNode;
         root->cursor = new QSGNode;
         root->appendChildNode(root->background);
+        root->appendChildNode(root->imagesBelow);
         root->appendChildNode(root->rows);
+        root->appendChildNode(root->imagesAbove);
         root->appendChildNode(root->links);
         root->appendChildNode(root->cursor);
         m_rebuildAll = true;
@@ -658,6 +667,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         std::lock_guard lock(m_core->mutex);
         if (m_core->terminal) {
             ghostty_render_state_update(m_renderState, m_core->terminal);
+            root->images.collect(m_renderState, m_core->terminal);
             haveTerminal = true;
             // The default background, ignoring a program's OSC 11 override.
             GhosttyColorRgb rgb;
@@ -691,6 +701,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     }
     if (!haveTerminal) {
         root->background->setColor(m_background);
+        root->images.clear(root->imagesBelow, root->imagesAbove);
         deleteChildren(root->rows);
         deleteChildren(root->links);
         deleteChildren(root->cursor);
@@ -829,7 +840,9 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             GhosttyCodepointBuffer graphemes{cps, 16, 0};
             const GhosttyResult got = ghostty_render_state_row_cells_get(
                 m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, &graphemes);
-            if ((got == GHOSTTY_SUCCESS || got == GHOSTTY_OUT_OF_SPACE) && graphemes.len > 0)
+            // Kitty's image placeholder (U+10EEEE) marks where an image
+            // goes; the image is drawn there, not the character.
+            if ((got == GHOSTTY_SUCCESS || got == GHOSTTY_OUT_OF_SPACE) && graphemes.len > 0 && cps[0] != 0x10EEEE)
                 cell.text = QString::fromUcs4(reinterpret_cast<const char32_t *>(cps),
                                               static_cast<qsizetype>(std::min<size_t>(graphemes.len, 16)));
 
@@ -1040,6 +1053,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     }
     ghostty_render_state_clean(m_renderState);
     m_rebuildAll = false;
+    root->images.draw(window(), root->imagesBelow, root->imagesAbove, m_cellWidth, m_cellHeight,
+                      window()->effectiveDevicePixelRatio(), boundingRect());
 
     // The link under the pointer while Ctrl is held, underlined in its own
     // text color.
