@@ -341,6 +341,18 @@ char32_t XkbKeymap::levelZero(uint32_t evdev)
     return xkb_keysym_to_utf32(syms[0]);
 }
 
+std::optional<XkbKeymap::Locks> XkbKeymap::locks()
+{
+    readPending();
+    if (!m_state)
+        return std::nullopt;
+    const int caps = xkb_state_mod_name_is_active(m_state, XKB_MOD_NAME_CAPS, XKB_STATE_MODS_EFFECTIVE);
+    const int num = xkb_state_mod_name_is_active(m_state, XKB_MOD_NAME_NUM, XKB_STATE_MODS_EFFECTIVE);
+    if (caps < 0 || num < 0)
+        return std::nullopt;
+    return Locks{caps > 0, num > 0};
+}
+
 bool XkbKeymap::keyTypes(uint32_t keycode, char32_t c) const
 {
     return anyChar(m_keymap, keycode, [c](char32_t k) { return sameLetter(k, c); });

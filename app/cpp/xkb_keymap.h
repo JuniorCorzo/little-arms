@@ -4,6 +4,7 @@
 #include <QMetaObject>
 
 #include <cstdint>
+#include <optional>
 
 class QTimer;
 struct xkb_context;
@@ -40,6 +41,11 @@ public:
     // the keysym Ghostty reads for Kitty's primary key code. 0 when it types
     // none (Escape, a dead key) or there's no keymap.
     char32_t levelZero(uint32_t evdev);
+
+    // Whether Caps Lock and Num Lock are on, as the keymap's state has them.
+    // None with no keymap, or one without the Lock and Mod2 modifiers.
+    struct Locks { bool caps = false; bool num = false; };
+    std::optional<Locks> locks();
 
     enum class Trust { NoKeymap, Trusted, Untrusted };
     // Whether an event's scancode is the physical key that made it. A

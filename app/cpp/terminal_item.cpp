@@ -226,13 +226,17 @@ const char *keyForChar(char32_t c)
     return table.value(c, "unidentified");
 }
 
-QString modsString(Qt::KeyboardModifiers m)
+// Rex's mods string: the names joined with + in its order, the locks
+// after the held keys.
+QString modsString(Qt::KeyboardModifiers m, bool capsLock = false, bool numLock = false)
 {
     QStringList parts;
     if (m & Qt::ShiftModifier) parts << QStringLiteral("shift");
     if (m & Qt::ControlModifier) parts << QStringLiteral("ctrl");
     if (m & Qt::AltModifier) parts << QStringLiteral("alt");
     if (m & Qt::MetaModifier) parts << QStringLiteral("super");
+    if (capsLock) parts << QStringLiteral("caps_lock");
+    if (numLock) parts << QStringLiteral("num_lock");
     return parts.join(u'+');
 }
 
@@ -1369,9 +1373,24 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     const bool shiftMadeIt = (mods & Qt::ShiftModifier)
         && (!text.isEmpty() || (sendCtrlChar && !(ctrlChar >= 'A' && ctrlChar <= 'Z')));
 
+    // Caps Lock and Num Lock, which Kitty's protocol reports in every key's
+    // modifiers. The keymap's state has them; without one, the native
+    // modifiers are the XKB mask on Wayland and X's state on XCB, where
+    // Lock is 0x2 and Num Lock is Mod2.
+    bool capsLock = false;
+    bool numLock = false;
+    if (const auto locks = keymap.locks()) {
+        capsLock = locks->caps;
+        numLock = locks->num;
+    } else {
+        constexpr quint32 lockMask = 0x2, mod2Mask = 0x10;
+        capsLock = event->nativeModifiers() & lockMask;
+        numLock = event->nativeModifiers() & mod2Mask;
+    }
+
     QJsonObject key;
     key[u"key"] = QString::fromLatin1(name);
-    key[u"mods"] = modsString(mods);
+    key[u"mods"] = modsString(mods, capsLock, numLock);
     key[u"consumed_mods"] = shiftMadeIt ? QStringLiteral("shift") : QString();
     key[u"text"] = keyText;
     key[u"unshifted_codepoint"] = qint64(unshifted);
