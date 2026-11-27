@@ -360,6 +360,7 @@ Item {
                                     ];
                                     sessionMenu.openAt(header, mouse.x, mouse.y);
                                 } else {
+                                    if (filterInput.activeFocus) sidebar.focusReturned();
                                     Nav.switchSession(group.sid);
                                 }
                             }
@@ -485,7 +486,12 @@ Item {
                                         // takes it when it shows, never the old one
                                         // in between.
                                         if (row.selected && !Nav.pending) sidebar.focusReturned();
-                                        else Nav.focusWindow(group.sid, row.modelData.window_id);
+                                        else {
+                                            // A pick from the filter is a pick: the new tab's
+                                            // terminal gets the keyboard, not the filter.
+                                            if (filterInput.activeFocus) sidebar.focusReturned();
+                                            Nav.focusWindow(group.sid, row.modelData.window_id);
+                                        }
                                     }
                                 }
                             }

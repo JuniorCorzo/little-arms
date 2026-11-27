@@ -476,7 +476,16 @@ Item {
 
     // `source` is the dragged pane, never a target of its own drop.
     function dropFor(p, source) {
-        const c = cardAt(p, source === undefined ? dragBlockId : source);
+        const sourceId = source === undefined ? dragBlockId : source;
+        // A floating pane over the point is what's under the pointer, and a
+        // tiled pane can't drop onto it: no drop, not one on the tile below.
+        for (let i = 0; i < repeater.count; i++) {
+            const f = repeater.itemAt(i);
+            if (f && f.floatingPane && f.visible && f.blockId !== sourceId
+                    && p.x >= f.x && p.x <= f.x + f.width && p.y >= f.y && p.y <= f.y + f.height)
+                return null;
+        }
+        const c = cardAt(p, sourceId);
         if (!c) return null;
         const u = (p.x - c.x) / c.width, v = (p.y - c.y) / c.height;
         if (u > 0.3 && u < 0.7 && v > 0.3 && v < 0.7)

@@ -148,6 +148,7 @@ C.Popup {
                     if (event.key === Qt.Key_Down) { picker.current = Math.min(picker.rowCount - 1, picker.current + 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Up) { picker.current = Math.max(0, picker.current - 1); event.accepted = true; }
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (!event.isAutoRepeat) Nav.holdKey(event.key);
                         picker.activate(picker.current);
                         event.accepted = true;
                     }

@@ -159,6 +159,7 @@ Window {
         target: Nav
         function onSwitching(sessionId, windowId) { root.parkKeyboard(sessionId, windowId); }
         function onActionRequested(name, args) { root.run(name, args); }
+        function onKeyHeld(key) { panes.swallowHeldKey(key); }
     }
     function refocus() {
         if (pasteConfirm.open) { pasteConfirm.refocus(); return; }

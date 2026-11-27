@@ -1134,6 +1134,15 @@ impl Hub {
                 }
             }
             other => {
+                // Typing, pasting or clicking into what's shown is choosing it:
+                // a remembered session coming up on a slower host doesn't take
+                // over afterwards.
+                if matches!(
+                    other,
+                    Command::Key(..) | Command::Write(..) | Command::Paste(..) | Command::PasteTyped(..) | Command::Claim(..)
+                ) {
+                    self.user_switched = true;
+                }
                 // Input for a block goes to the host that holds it, which
                 // isn't the shown one when it comes in after a switch (a held
                 // button's release from the pane being torn down).

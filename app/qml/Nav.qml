@@ -25,5 +25,9 @@ QtObject {
     // Making a tab or session shows it, so buttons and menus run these
     // through the window too (Main's `run`), the way their shortcuts do.
     signal actionRequested(string name, var args)
+    // A key that just picked something (Enter in a picker) and is still
+    // held: its repeats mustn't reach the terminal the pick shows.
+    signal keyHeld(int key)
+    function holdKey(key) { keyHeld(key); }
     function run(name, args) { actionRequested(name, args || {}); }
 }

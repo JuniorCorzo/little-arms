@@ -74,6 +74,20 @@ fn ipv4_of(host: &str) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(v as u32))
 }
 
+/// A host the way a browser maps it before looking it up: fullwidth forms
+/// to ASCII ("ｌocalhost"), the ideographic and other full stops to ".",
+/// and lowercase. Enough for the loopback names forwarding cares about.
+fn browser_host(host: &str) -> String {
+    host.chars()
+        .map(|c| match c {
+            '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            c => c,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 impl Link {
     /// Parse `scheme://[userinfo@]host[:port][/...]`. None for anything else.
     pub(super) fn parse(url: &str) -> Option<Link> {
@@ -105,7 +119,7 @@ impl Link {
         // As a browser reads it: percent escapes decoded and lowercased
         // ("%6cocalhost" is localhost). A DNS name may end in the root's dot
         // ("localhost."); it names the same host.
-        let decoded = if host.starts_with('[') { host.to_string() } else { super::percent_decode(host).to_ascii_lowercase() };
+        let decoded = if host.starts_with('[') { host.to_string() } else { browser_host(&super::percent_decode(host)) };
         let host = if decoded.starts_with('[') { decoded.as_str() } else { decoded.strip_suffix('.').unwrap_or(&decoded) };
         if host.is_empty() || host.ends_with('.') {
             return None;
@@ -390,6 +404,11 @@ mod tests {
         let link = Link::parse("http://[::ffff:127.0.0.1]:3000/x").unwrap();
         assert!(link.is_local_web());
         assert_eq!(link.target(), "127.0.0.1:3000");
+        for url in ["http://\u{ff4c}ocalhost:3000/w", "http://localhost\u{3002}:3000/d"] {
+            let link = Link::parse(url).unwrap();
+            assert!(link.is_local_web(), "{url}");
+            assert_eq!(link.target(), "localhost:3000");
+        }
         let link = Link::parse("http://127.1:3000/x").unwrap();
         assert!(link.is_local_web());
         assert_eq!(link.target(), "127.0.0.1:3000");
