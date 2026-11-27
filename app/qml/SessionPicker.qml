@@ -25,11 +25,18 @@ C.Popup {
     property real lockX: -1
     property real lockY: -1
     property int hoveredRow: -1
+    function currentPointerPos() {
+        if (contentTracker.hovered) return contentTracker.point.scenePosition;
+        if (bgTracker.hovered) return bgTracker.point.scenePosition;
+        if (lastX >= 0) return Qt.point(lastX, lastY);
+        return null;
+    }
     function lockPointer() {
-        if (lastX >= 0) {
+        const p = currentPointerPos();
+        if (p) {
             pointerLocked = true;
-            lockX = lastX;
-            lockY = lastY;
+            lockX = p.x;
+            lockY = p.y;
         }
     }
     function handleEnter(scenePos, index) {
@@ -160,6 +167,7 @@ C.Popup {
         radius: Style.r(12)
         border.width: 1
         border.color: Style.t.popoverBorder
+        HoverHandler { id: bgTracker }
         // No layer effects under the software renderer, which can't draw them
         // (the card would vanish); it goes without its shadow instead.
         layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
@@ -168,6 +176,9 @@ C.Popup {
 
     contentItem: Column {
         spacing: 4
+        // Tracks the pointer across the entire popup (including the filter
+        // field and divider) so rebuilds can lock against a stationary cursor.
+        HoverHandler { id: contentTracker }
 
         Rectangle {
             width: parent.width

@@ -27,17 +27,24 @@ C.Popup {
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
     implicitWidth: menuWidth
 
+    function currentPointerPos() {
+        if (lastX >= 0) return Qt.point(lastX, lastY);
+        if (bgTracker.hovered) return bgTracker.point.scenePosition;
+        return null;
+    }
+
     function lockPointer() {
-        if (lastX >= 0) {
+        const p = currentPointerPos();
+        if (p) {
             keyboardMode = true;
-            lockX = lastX;
-            lockY = lastY;
+            lockX = p.x;
+            lockY = p.y;
         }
     }
 
-    function handleEnter(scenePos, index) {
+    function handleEnter(scenePos, index, sep) {
         hoveredRow = index;
-        handleHover(scenePos, index);
+        handleHover(scenePos, index, sep);
     }
 
     function handleExit(index) {
@@ -53,7 +60,7 @@ C.Popup {
         }
     }
 
-    function handleHover(scenePos, index) {
+    function handleHover(scenePos, index, sep) {
         lastX = scenePos.x;
         lastY = scenePos.y;
         if (keyboardMode) {
@@ -61,7 +68,7 @@ C.Popup {
                 return;
             keyboardMode = false;
         }
-        hovered = index;
+        hovered = sep ? -1 : index;
     }
 
     function isEnabled(i) {
@@ -130,13 +137,13 @@ C.Popup {
     }
 
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Style.ms(90) } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Style.ms(70) } }
 
     background: Rectangle {
         color: Style.t.container
         radius: Style.r(10)
         border.width: 1
         border.color: Style.t.popoverBorder
+        HoverHandler { id: bgTracker }
         // No layer effects under the software renderer, which can't draw them
         // (the card would vanish); it goes without its shadow instead.
         layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
@@ -262,11 +269,10 @@ C.Popup {
                 MouseArea {
                     anchors.fill: parent
                     hoverEnabled: true
-                    enabled: !row.sep
-                    onEntered: menu.handleEnter(mapToItem(null, mouseX, mouseY), row.index)
-                    onPositionChanged: mouse => menu.handleHover(mapToItem(null, mouse.x, mouse.y), row.index)
+                    onEntered: menu.handleEnter(mapToItem(null, mouseX, mouseY), row.index, row.sep)
+                    onPositionChanged: mouse => menu.handleHover(mapToItem(null, mouse.x, mouse.y), row.index, row.sep)
                     onExited: menu.handleExit(row.index)
-                    onClicked: menu.activate(row.index)
+                    onClicked: if (!row.sep) menu.activate(row.index)
                 }
             }
         }

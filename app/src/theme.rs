@@ -240,20 +240,20 @@ fn ghostty_font_size_px(config_dir: &std::path::Path) -> Option<i64> {
     let dir = config_dir.join("ghostty");
     let mut points = None;
     let mut includes = Vec::new();
-    let mut loaded = std::collections::HashSet::new();
     for name in ["config", "config.ghostty"] {
         let path = dir.join(name);
         if path.is_file() {
-            loaded.insert(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()));
-            loaded.insert(path.clone());
             parse_ghostty_file(&path, &mut points, &mut includes);
         }
     }
+    // Deduplicate only files visited through the include queue, using the raw
+    // OsString spelling so `/a/./b` stays distinct from `/a/b` as in Ghostty 1.4.
+    let mut loaded = std::collections::HashSet::<std::ffi::OsString>::new();
     let mut i = 0;
     let mut budget = 64usize;
     while i < includes.len() && budget > 0 {
         let path = includes[i].clone();
-        if path.is_file() && loaded.insert(path.clone()) {
+        if path.is_file() && loaded.insert(path.as_os_str().to_os_string()) {
             budget -= 1;
             parse_ghostty_file(&path, &mut points, &mut includes);
         }
@@ -945,6 +945,24 @@ mod tests {
         // Leading UTF-8 BOM doesn't hide the first directive.
         std::fs::write(dir.join("ghostty/config"), "\u{feff}font-size = 30\n").unwrap();
         assert_eq!(ghostty_font_size_px(&dir), Some(40));
+        // Absolute path with `/./` keeps its own dedup key (a 15pt, b 21pt, /..././a 15pt -> 15pt).
+        std::fs::write(dir.join("ghostty/b"), "font-size = 21\n").unwrap();
+        std::fs::write(
+            dir.join("ghostty/config"),
+            format!(
+                "config-file = {0}/a\nconfig-file = {0}/b\nconfig-file = {0}/./a\n",
+                dir.join("ghostty").display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(20));
+        // Explicitly including the top-level `config` after `b` re-applies `config` once.
+        std::fs::write(
+            dir.join("ghostty/config"),
+            "font-size = 15\nconfig-file = b\nconfig-file = config\n",
+        )
+        .unwrap();
+        assert_eq!(ghostty_font_size_px(&dir), Some(20));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

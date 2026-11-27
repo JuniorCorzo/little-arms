@@ -19,7 +19,7 @@ C.Popup {
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutsideParent
     // Ctrl+. opened it, so it closes it too: with the keyboard in here, the
     // window's own Ctrl+. doesn't reach it.
-    Shortcut { sequence: "Ctrl+."; autoRepeat: false; enabled: pop.visible; onActivated: pop.close() }
+    Shortcut { sequence: "Ctrl+."; autoRepeat: false; enabled: pop.opened; onActivated: pop.close() }
 
     // Below its button, or above it when the toolbar sits at the bottom;
     // `margins` keeps it inside the window either way.
@@ -53,8 +53,9 @@ C.Popup {
         open();
     }
 
+    // No exit transition: a fading popup keeps its Qt shortcut scope alive
+    // until the animation finishes, which can drop window shortcuts right after close.
     enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Style.ms(90) } }
-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Style.ms(70) } }
 
     background: Rectangle {
         color: Style.t.container
