@@ -183,6 +183,8 @@ enum HostMsg {
     HostList(Vec<Value>),
     /// A client_perform_requested event, for the UI to answer.
     Perform { key: String, request: Value },
+    /// Text a focused pane's program copied, for the desktop clipboard.
+    Clipboard { text: String },
     /// A link from openLink, ready to open (or not, with `error`).
     Link { key: String, url: String, original: String, forwarded: bool, error: String },
 }
@@ -540,6 +542,9 @@ impl HostTask {
                     if st.current != before && !st.current.is_empty() {
                         self.switched = true;
                     }
+                    for (block, copy) in std::mem::take(&mut st.clipboard) {
+                        self.copy_to_clipboard(block, copy);
+                    }
                 }
             }
         }
@@ -645,6 +650,39 @@ impl HostTask {
                 }
             }
         }
+    }
+
+    /// Send a program's copy to the desktop clipboard. Rex leaves a big
+    /// copy's text out of the event; read it in parts by its id.
+    fn copy_to_clipboard(&self, block: String, copy: Value) {
+        let hub = self.hub.clone();
+        if let Some(text) = copy["text"].as_str() {
+            let _ = hub.send(HostMsg::Clipboard { text: text.to_string() });
+            return;
+        }
+        let (Some(st), Some(id)) = (self.state.as_ref(), copy["id"].as_u64()) else { return };
+        let Some(session) = st.session_of(&block) else { return };
+        let control = st.control.clone();
+        tokio::spawn(async move {
+            let mut text = String::new();
+            loop {
+                let args = json!({"id": id, "offset": text.len(), "max_bytes": 983040});
+                let read = control
+                    .call("com.superlogical.terminal.clipboard_read",
+                          json!({"session_id": session, "block_id": block, "args": args}))
+                    .await;
+                let Ok(part) = read else {
+                    eprintln!("little-arms: couldn't read a copied text: {}", read.unwrap_err());
+                    return;
+                };
+                let data = part["data"].as_str().unwrap_or_default();
+                text.push_str(data);
+                if part["eof"].as_bool().unwrap_or(true) || data.is_empty() {
+                    break;
+                }
+            }
+            let _ = hub.send(HostMsg::Clipboard { text });
+        });
     }
 
     /// Open a link from one of this host's terminals. Answers with
@@ -755,6 +793,7 @@ impl State {
     ) -> State {
         State {
             control,
+            clipboard: Vec::new(),
             endpoint,
             local,
             dirty: Dirty::default(),
@@ -1242,6 +1281,10 @@ impl Hub {
                 let key = QString::from(&key);
                 let request = QString::from(&request.to_string());
                 let _ = self.qt.queue(move |ws| ws.perform_requested(key, request));
+            }
+            HostMsg::Clipboard { text } => {
+                let text = QString::from(&text);
+                let _ = self.qt.queue(move |ws| ws.clipboard_written(text));
             }
             HostMsg::Link { key, url, original, forwarded, error } => {
                 let (key, url, original, error) =

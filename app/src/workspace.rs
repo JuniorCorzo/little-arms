@@ -124,6 +124,11 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "linkReady"]
         fn link_ready(self: Pin<&mut Workspace>, host_key: QString, url: QString, original: QString, forwarded: bool, error: QString);
+        /// The focused pane's program copied text (OSC 52) for the desktop
+        /// clipboard.
+        #[qsignal]
+        #[cxx_name = "clipboardWritten"]
+        fn clipboard_written(self: Pin<&mut Workspace>, text: QString);
         /// Reconnect to a host now instead of waiting for the next retry.
         #[qinvokable]
         #[cxx_name = "retryHost"]
@@ -374,6 +379,9 @@ type SharedOpened = Arc<Mutex<Opened>>;
 /// state lives in its own task (see `hub`), so a slow host only slows itself.
 struct State {
     control: Control,
+    /// Copies (OSC 52) from the focused pane waiting to reach the desktop
+    /// clipboard: each the block and its clipboard_written payload.
+    clipboard: Vec<(String, Value)>,
     endpoint: Endpoint,
     /// The local server, which makes a first session when it has none.
     local: bool,
@@ -421,6 +429,41 @@ struct State {
 
 fn window_of(view: &Value, window_id: &str) -> Option<Value> {
     view["windows"].as_array()?.iter().find(|w| w["window_id"] == window_id).cloned()
+}
+
+/// A terminal block's working directory from its info: the shell's OSC 7
+/// directory (a path, or a file:// URL naming one), else the foreground
+/// program's.
+fn working_dir(info: &Value) -> Option<String> {
+    let pwd = info["pwd"].as_str().map(|p| match p.strip_prefix("file://") {
+        // file://host/path: the path starts at the first slash after the host.
+        Some(rest) => percent_decode(rest.find('/').map_or("", |i| &rest[i..])),
+        None => p.to_string(),
+    });
+    pwd.filter(|p| p.starts_with('/'))
+        .or_else(|| info["cwd"].as_str().filter(|c| c.starts_with('/')).map(str::to_string))
+}
+
+/// `%XX` escapes decoded, as in a file:// URL's path. Anything that isn't a
+/// valid escape, or bytes that aren't UTF-8, are kept as they were.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 /// The window and layer that hold a block.
@@ -923,6 +966,15 @@ impl State {
                 entry["cwd"] = data["foreground"]["cwd"].clone();
             }
             "pwd_changed" => entry["pwd"] = data["pwd"].clone(),
+            // A program copied (OSC 52). Only the pane you're working in may
+            // set the desktop clipboard, as in Rex: one in a background tab
+            // or another session can't overwrite what you copied.
+            "clipboard_written" => {
+                if !self.current.is_empty() && self.focused_block_in(&self.current).as_deref() == Some(block) {
+                    self.clipboard.push((block.to_string(), data.clone()));
+                }
+                return;
+            }
             "bell" => entry["bell"] = json!(true),
             // OSC 7501 program status, keyed by record id ("" for the root).
             "program_status_changed" => {
@@ -1257,9 +1309,15 @@ impl State {
             .or(block_window)
             .or_else(|| self.views.get(&s).and_then(|v| v["active_window_id"].as_str().map(str::to_string)));
         let new_block = json!({"block": {"flavor": SHELL}});
+        // A split starts where the pane it splits is: the directory its
+        // shell last reported (OSC 7), else its foreground program's.
+        let mut split_block = new_block.clone();
+        if let Some(dir) = focused.as_deref().and_then(|b| self.blocks.get(b)).and_then(working_dir) {
+            split_block["block"]["options"] = json!({"cwd": dir});
+        }
         let split = |direction: &str, side: &str| {
             json!({"session_id": s, "anchor_id": focused, "direction": direction, "side": side,
-                   "layout": new_block, "focus": true})
+                   "layout": split_block, "focus": true})
         };
         let direction = args["direction"].as_str().unwrap_or_default().to_string();
         let name = match (name, direction.as_str()) {
@@ -1559,5 +1617,22 @@ impl State {
                        "windows": windows})
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_panes_working_dir() {
+        assert_eq!(working_dir(&json!({"pwd": "file://box/home/me/My%20Dir", "cwd": "/x"})).as_deref(), Some("/home/me/My Dir"));
+        assert_eq!(working_dir(&json!({"pwd": "/srv/app"})).as_deref(), Some("/srv/app"));
+        // No usable OSC 7 directory: the foreground program's.
+        assert_eq!(working_dir(&json!({"pwd": "", "cwd": "/tmp/w"})).as_deref(), Some("/tmp/w"));
+        assert_eq!(working_dir(&json!({"pwd": "file://box", "cwd": "/tmp/w"})).as_deref(), Some("/tmp/w"));
+        assert_eq!(working_dir(&json!({"title": ""})), None);
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("%zz%41"), "%zzA");
     }
 }
