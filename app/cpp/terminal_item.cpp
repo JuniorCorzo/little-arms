@@ -1704,6 +1704,12 @@ static bool screenRef(GhosttyTerminal t, GhosttyPointCoordinate cell, GhosttyGri
     return ghostty_terminal_grid_ref(t, p, &out) == GHOSTTY_SUCCESS;
 }
 
+// Whether `c` can't be part of a URL in the text, so one ends before it.
+static bool endsUrl(QChar c)
+{
+    return c.isSpace() || QStringView(u"<>\"'`").contains(c);
+}
+
 // Whether screen row `row` soft-wraps onto the next. Nullopt if it can't be read.
 static std::optional<bool> rowWraps(GhosttyTerminal t, uint32_t row)
 {
@@ -1819,8 +1825,18 @@ QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
     // short, so it doesn't open at all. The match is checked before its
     // trailing punctuation is trimmed: a period that happens to fall at the
     // limit would hide that the URL goes on.
-    if ((openAbove && link.start == 0) || (openBelow && link.matchEnd == text.size()))
+    if (openBelow && link.matchEnd == text.size())
         return {};
+    // Read from partway into a line, the match could be the tail of a URL
+    // that starts above what was read ("...?next=https://..."). Only open it
+    // when something no URL can hold comes before it in what was read.
+    if (openAbove) {
+        qsizetype i = link.start;
+        while (i > 0 && !endsUrl(text.at(i - 1)))
+            --i;
+        if (i == 0)
+            return {};
+    }
     if (spans) {
         for (qsizetype i = link.start; i < link.end; ++i) {
             const QPoint cell = cellOf[size_t(i)];
