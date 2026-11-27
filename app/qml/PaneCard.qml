@@ -75,18 +75,40 @@ Item {
     // Asked before a paste that could run commands: line breaks into a
     // program that hasn't asked for bracketed paste (each line would run),
     // or text that ends a bracketed paste early. As Ghostty does.
-    property var confirmPaste: (text, go) => go()
+    property var confirmPaste: (text, go, blockId) => go()
+    property var refusePaste: message => {}
+    // Rex takes a message of about a megabyte; a paste near that would drop
+    // the connection, so it's refused with a notice instead.
+    readonly property int maxPasteBytes: 768 * 1024
+    function utf8Length(s) {
+        let n = 0;
+        for (let i = 0; i < s.length; i++) {
+            const c = s.charCodeAt(i);
+            if (c < 0x80) n += 1;
+            else if (c < 0x800) n += 2;
+            else if (c >= 0xd800 && c < 0xdc00) { n += 4; i++; }
+            else n += 3;
+        }
+        return n;
+    }
     function paste(text, typed) {
         if (!text) return;
+        const bytes = utf8Length(text);
+        if (bytes > maxPasteBytes) {
+            refusePaste("Too big to paste: " + Math.round(bytes / 1024) + " KB (up to " + (maxPasteBytes / 1024) + " KB)");
+            return;
+        }
         const bracketed = term.bracketedPaste();
         const risky = bracketed ? text.indexOf("\x1b[201~") >= 0 : /[\r\n]/.test(text);
-        const go = () => {
-            term.userInput();
-            if (typed) Workspace.pasteTyped(card.blockId, text);
-            else Workspace.paste(card.blockId, text);
-        };
-        if (risky) confirmPaste(text, go);
-        else go();
+        if (risky) {
+            // Approved for this pane, so it goes to this pane, wherever
+            // Rex's focus has moved while the question was up.
+            confirmPaste(text, () => { term.userInput(); Workspace.paste(card.blockId, text); }, card.blockId);
+            return;
+        }
+        term.userInput();
+        if (typed) Workspace.pasteTyped(card.blockId, text);
+        else Workspace.paste(card.blockId, text);
     }
     // Asked before a split from this pane's own buttons and menu; the pane
     // area answers whether the split leaves both halves usable.

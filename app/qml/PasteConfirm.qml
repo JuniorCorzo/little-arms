@@ -23,6 +23,7 @@ Item {
         open = true;
         card.forceActiveFocus();
     }
+    function refocus() { card.forceActiveFocus(); }
     function finish(paste) {
         const run = paste ? go : null;
         go = null;

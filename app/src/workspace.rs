@@ -321,8 +321,8 @@ struct Runtime {
 }
 
 static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
-/// The pane area's size in pixels, from QML, to estimate the grid of a pane
-/// that hasn't reported its own yet.
+/// The pane area's size in cells (columns, rows), from QML, to estimate the
+/// grid of a pane that hasn't reported its own yet.
 static PANE_AREA: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
 
 /// Stop the Rex connections and wait (up to `timeout`) for every tokio
@@ -648,9 +648,9 @@ impl State {
     }
 
 
-    /// A tiled pane's grid from its share of the layout, the pane area's
-    /// size and the cell size the other panes report, less its padding
-    /// (about 3 columns) and header (about 4 rows at usual fonts).
+    /// A tiled pane's grid from its share of the layout and the pane area's
+    /// size in cells, less its padding (about 3 columns) and header (about
+    /// 4 rows at usual fonts).
     fn estimated_size(&self, session: &str, block: &str) -> Option<(i32, i32)> {
         let (_, layer) = layer_of(self.views.get(session)?, block)?;
         if layer["kind"].as_str().is_some_and(|k| k != "tiled") {
@@ -659,15 +659,13 @@ impl State {
         let mut rects = Vec::new();
         layout_rects(&layer["layout"], &mut rects);
         let rect = rects.iter().find(|(id, _)| id == block)?.1;
-        // Its own cells if it has reported, else those of a pane beside it
-        // (on screen, so in the current font): never a hidden session's.
-        let cell = |id: &str| self.sizes.get(id).map(|&(_, _, cw, ch)| (cw, ch)).filter(|&(cw, ch)| cw > 0 && ch > 0);
-        let (cw, ch) = cell(block).or_else(|| rects.iter().find_map(|(id, _)| cell(id)))?;
+        // The pane area in cells of the panes on screen (QML measures it
+        // with their font and pixel snapping), so no pixel ratio comes in.
         let (w, h) = *PANE_AREA.lock().unwrap();
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
-        Some(((rect[2] * w / cw as f64) as i32 - 3, (rect[3] * h / ch as f64) as i32 - 4))
+        Some(((rect[2] * w) as i32 - 3, (rect[3] * h) as i32 - 4))
     }
 
     fn focused_block_in(&self, session: &str) -> Option<String> {

@@ -103,6 +103,8 @@ Item {
         const horizontal = s.direction === "horizontal";
         out.push({ splitId: s.split_id || "", horizontal: horizontal, ratio: s.ratio,
                    sx: node.rect[0], sy: node.rect[1], sw: node.rect[2], sh: node.rect[3], layerIndex: layerIndex,
+                   lx: layer.bounds ? layer.bounds[0] : 0, ly: layer.bounds ? layer.bounds[1] : 0,
+                   lw: layer.bounds ? layer.bounds[2] : 1, lh: layer.bounds ? layer.bounds[3] : 1,
                    layerId: layer.layer_id || "", beforeId: firstLeaf(s.before), afterId: firstLeaf(s.after),
                    beforeShare: smallestShare(s.before, horizontal), afterShare: smallestShare(s.after, horizontal) });
         collectSplits(s.before, layer, layerIndex, out);
@@ -119,8 +121,10 @@ Item {
     // one of its outer edges is dragged and until its new bounds arrive:
     // every pane in it scales with the layer, divider included.
     property var layerResize: ({})
-    // Asked before a risky paste; Main shows the question.
-    property var confirmPaste: (text, go) => go()
+    // Asked before a risky paste, and told of one too big to send; Main
+    // shows them.
+    property var confirmPaste: (text, go, blockId) => go()
+    property var refusePaste: message => {}
     property string resizingLayer: ""
     function resizeLayer(layerId, edges, ddx, ddy) {
         const cards = layerCards(layerId);
@@ -140,8 +144,11 @@ Item {
         if (edges & 4) r.dw += ddx;
         if (edges & 2) { r.dy += ddy; r.dh -= ddy; }
         if (edges & 8) r.dh += ddy;
-        if (baseW + r.dw < minW) { if (edges & 1) r.dx -= minW - (baseW + r.dw); r.dw = minW - baseW; }
-        if (baseH + r.dh < minH) { if (edges & 2) r.dy -= minH - (baseH + r.dh); r.dh = minH - baseH; }
+        // Only along the axes the grip moves, and never past where it
+        // started: a layer already under its minimum isn't pushed out.
+        const floorW = Math.min(minW, baseW), floorH = Math.min(minH, baseH);
+        if ((edges & 5) && baseW + r.dw < floorW) { if (edges & 1) r.dx -= floorW - (baseW + r.dw); r.dw = floorW - baseW; }
+        if ((edges & 10) && baseH + r.dh < floorH) { if (edges & 2) r.dy -= floorH - (baseH + r.dh); r.dh = floorH - baseH; }
         const next = Object.assign({}, layerResize);
         next[layerId] = r;
         layerResize = next;
@@ -227,6 +234,7 @@ Item {
             pendingFocusTimer.stop();
             Qt.callLater(followFocus);
         }
+        Qt.callLater(reportArea);
         for (const item of items) {
             let found = -1;
             for (let i = 0; i < panes.count; i++)
@@ -378,11 +386,19 @@ Item {
     }
 
     // For Rex-side checks on a pane that hasn't reported its grid yet.
-    // In device pixels, like the cell sizes the panes report.
-    function reportArea() { Workspace.setPaneArea(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio); }
+    // In cells of the panes on screen (their font and pixel snapping), so
+    // the estimate needs no pixel ratio.
+    function reportArea() {
+        for (let i = 0; i < repeater.count; i++) {
+            const c = repeater.itemAt(i);
+            if (c && c.cellW > 0 && c.cellH > 0) {
+                Workspace.setPaneArea((width + gap) / c.cellW, (height + gap) / c.cellH);
+                return;
+            }
+        }
+    }
     onWidthChanged: reportArea()
     onHeightChanged: reportArea()
-    Screen.onDevicePixelRatioChanged: reportArea()
 
     // The pane next to `blockId` in direction `dir` (left, right, up, down)
     // on screen, in its own layer: the nearest one, or "".
@@ -568,8 +584,26 @@ Item {
             required property real sy
             required property real sw
             required property real sh
+            required property real lx
+            required property real ly
+            required property real lw
+            required property real lh
             required property int layerIndex
             required property string layerId
+            // Window fractions to pixels, through the layer's live resize.
+            readonly property var lres: area.layerResize[layerId] || null
+            function mx(f) {
+                const p = area.px(f, area.width);
+                if (!lres) return p;
+                const L = area.px(lx, area.width), LW = area.px(lw, area.width);
+                return L + lres.dx + (p - L) * (LW + lres.dw) / Math.max(1, LW);
+            }
+            function my(f) {
+                const p = area.px(f, area.height);
+                if (!lres) return p;
+                const L = area.px(ly, area.height), LH = area.px(lh, area.height);
+                return L + lres.dy + (p - L) * (LH + lres.dh) / Math.max(1, LH);
+            }
             required property string beforeId
             required property string afterId
             // The smallest pane's share of each side along the drag, so a
@@ -597,10 +631,10 @@ Item {
             hoverEnabled: true
             preventStealing: true
             cursorShape: horizontal ? Qt.SplitHCursor : Qt.SplitVCursor
-            x: (horizontal ? area.px(sx + sw * shown, area.width) - area.gap / 2 - grab / 2 : area.px(sx, area.width)) + offset.dx
-            y: (horizontal ? area.px(sy, area.height) : area.px(sy + sh * shown, area.height) - area.gap / 2 - grab / 2) + offset.dy
-            width: horizontal ? grab : area.px(sw, area.width) - area.gap
-            height: horizontal ? area.px(sh, area.height) - area.gap : grab
+            x: (horizontal ? mx(sx + sw * shown) - area.gap / 2 - grab / 2 : mx(sx)) + offset.dx
+            y: (horizontal ? my(sy) : my(sy + sh * shown) - area.gap / 2 - grab / 2) + offset.dy
+            width: horizontal ? grab : mx(sx + sw) - mx(sx) - area.gap
+            height: horizontal ? my(sy + sh) - my(sy) - area.gap : grab
             function ratioAt(mouse) {
                 const p = mapToItem(area, mouse.x, mouse.y);
                 // The border's centre is half a grab past the press point's
@@ -780,7 +814,10 @@ Item {
             inputHeld: area.inputHeld
             splitAllowed: name => area.splitRoom(blockId, name)
             requestFocus: (id, explicit) => area.requestFocus(id, explicit)
-            confirmPaste: (text, go) => area.confirmPaste(text, go)
+            confirmPaste: (text, go, blockId) => area.confirmPaste(text, go, blockId)
+            refusePaste: message => area.refusePaste(message)
+            onCellWChanged: area.reportArea()
+            onCellHChanged: area.reportArea()
             canDock: area.canDock
             // Floating the only tiled pane would leave nothing to dock back into.
             canFloat: area.tiledCount > 1

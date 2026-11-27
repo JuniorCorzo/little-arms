@@ -146,6 +146,7 @@ Window {
         function onActionRequested(name, args) { root.run(name, args); }
     }
     function refocus() {
+        if (pasteConfirm.open) { pasteConfirm.refocus(); return; }
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();
         else if (commandPalette.open) commandPalette.refocus();
@@ -217,13 +218,18 @@ Window {
         if (r.block_id && !args.block_id) args.block_id = r.block_id;
         let error = null;
         if (name === "session.select") {
-            // By id anywhere; by label on the host that asked first.
-            const want = args.session_id || args.session || args.id || args.label || "";
+            // The target the arguments name wins over the request's own
+            // session (`-s`); by id anywhere, by label on the asking host first.
+            const given = r.args || {};
+            const want = given.session_id || given.session || given.id || given.label || r.session_id || "";
             const s = sessions.find(x => x.session_id === want)
                    || sessions.find(x => x.label === want && x.host === hostKey)
                    || sessions.find(x => x.label === want);
             if (s) Nav.switchSession(s.session_id);
             else error = { code: "not_found", message: "No session " + want };
+        } else if (Schema.rowForAction(name) && args.value !== undefined) {
+            // A setting with a value to set: set it.
+            run(name, args);
         } else if (Actions.list.some(a => a.name === name && a.page)) {
             // One that opens a palette page (Connect to Host…) opens it.
             commandPalette.show(Actions.list.find(a => a.name === name).page, args.session_id || "");
@@ -555,7 +561,9 @@ Window {
 
     PaneArea {
         id: panes
-        confirmPaste: (text, go) => pasteConfirm.ask(text, go)
+        // Only while the pane it was approved for is still there.
+        confirmPaste: (text, go, blockId) => pasteConfirm.ask(text, () => { if (panes.cardFor(blockId)) go(); })
+        refusePaste: message => linkNotice.failure(message)
         readonly property real sideInset: root.sidebarShown ? sidebar.width : Style.gap
         x: root.sidebarShown && root.layoutMode === "left" ? sidebar.width : Style.gap
         y: root.barShown && !root.barAtBottom ? topBar.height : Style.gap
@@ -734,8 +742,8 @@ Window {
     // which sends it through to the program.
     Shortcut { sequence: "Ctrl+Space"; enabled: !root.modalOpen && !root.leaderActive; onActivated: root.startLeader() }
     // The host sheet sits above both; it keeps the keyboard until it closes.
-    Shortcut { sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open; onActivated: root.run("client.palette.toggle") }
-    Shortcut { sequence: "Ctrl+,"; enabled: !hostSheet.open; onActivated: root.run("client.settings") }
+    Shortcut { sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open && !pasteConfirm.open; onActivated: root.run("client.palette.toggle") }
+    Shortcut { sequence: "Ctrl+,"; enabled: !hostSheet.open && !pasteConfirm.open; onActivated: root.run("client.settings") }
     Shortcut { sequence: "Ctrl+Shift+K"; enabled: !root.modalOpen; onActivated: root.run("session.switch") }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: !root.modalOpen; onActivated: root.run("session.new") }
     Shortcut { sequence: "Ctrl+Shift+T"; enabled: !root.modalOpen; onActivated: root.run("client.tab.new") }
