@@ -14,6 +14,10 @@ Item {
     property var info: ({})
     property bool focused: false
     property bool floatingPane: false
+    // The card's edges that are its floating layer's outer edges (1 left,
+    // 2 top, 4 right, 8 bottom). Only those resize the layer; an inner edge
+    // is a divider between the layer's panes.
+    property int outerEdges: 15
     property bool leaderActive: false
     // Focus follows the mouse only while nothing else owns the keyboard.
     property bool hoverFocus: true
@@ -277,6 +281,8 @@ Item {
     // 2 top, 4 right, 8 bottom.
     component Grip: MouseArea {
         property int edges
+        enabled: (edges & card.outerEdges) === edges
+        visible: enabled
         property point last
         hoverEnabled: true
         preventStealing: true

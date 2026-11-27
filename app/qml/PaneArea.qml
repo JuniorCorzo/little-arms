@@ -69,8 +69,25 @@ Item {
         }
     }
 
+    // A split's border, to drag: its rect and direction, and a block from each
+    // side (Rex finds the split from any pair across it).
+    function firstLeaf(node) {
+        while (node && !node.block_id) node = node.split ? node.split.before : null;
+        return node ? node.block_id : "";
+    }
+    function collectSplits(node, layerIndex, out) {
+        if (!node || !node.split) return;
+        const s = node.split;
+        out.push({ splitId: s.split_id || "", horizontal: s.direction === "horizontal", ratio: s.ratio,
+                   sx: node.rect[0], sy: node.rect[1], sw: node.rect[2], sh: node.rect[3], layerIndex: layerIndex,
+                   beforeId: firstLeaf(s.before), afterId: firstLeaf(s.after) });
+        collectSplits(s.before, layerIndex, out);
+        collectSplits(s.after, layerIndex, out);
+    }
+
     function sync() {
         const items = [];
+        const splits = [];
         const win = activeWindow;
         if (win) {
             // A zoomed tiled pane fills the tiled layer and floating panes stay
@@ -91,6 +108,7 @@ Item {
                         continue;
                     }
                     collect(layer.layout, layer, i, layer.kind !== "tiled", items);
+                    collectSplits(layer.layout, i, splits);
                 }
                 if (zoomed && !items.some(it => it.blockId === zoomed))
                     items.unshift({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: 0,
@@ -109,9 +127,21 @@ Item {
             dragging = false;
             dragBlockId = "";
             dragLayerId = "";
-        dragLayerId = "";
             drop = null;
             if (wasDragging) area.paneDragEnded();
+        }
+        // Dividers keep their delegate across updates (by split id), so one
+        // being dragged survives the view updates its own resizes cause.
+        const wantedSplits = {};
+        for (const sp of splits) wantedSplits[sp.splitId] = true;
+        for (let i = dividers.count - 1; i >= 0; i--)
+            if (!wantedSplits[dividers.get(i).splitId]) dividers.remove(i);
+        for (const sp of splits) {
+            let found = -1;
+            for (let i = 0; i < dividers.count; i++)
+                if (dividers.get(i).splitId === sp.splitId) { found = i; break; }
+            if (found < 0) dividers.append(sp);
+            else dividers.set(found, sp);
         }
         for (let i = panes.count - 1; i >= 0; i--)
             if (!wanted[panes.get(i).blockId]) panes.remove(i);
@@ -269,6 +299,70 @@ Item {
     }
 
     ListModel { id: panes }
+    ListModel { id: dividers }
+
+    // The borders between split panes: drag one to move it, as in Rex.
+    // While dragging, the new ratio goes to the server every few frames and
+    // once more on release; the panes follow the server's layout.
+    Repeater {
+        model: dividers
+        delegate: MouseArea {
+            id: div
+            required property string splitId
+            required property bool horizontal
+            required property real ratio
+            required property real sx
+            required property real sy
+            required property real sw
+            required property real sh
+            required property int layerIndex
+            required property string beforeId
+            required property string afterId
+            // Where the pointer has put the border, until the server's layout
+            // catches up; -1 when not dragging.
+            property real liveRatio: -1
+            readonly property real shown: liveRatio >= 0 ? liveRatio : ratio
+            readonly property real grab: area.gap + 6
+            z: layerIndex * 10 + 6
+            enabled: !area.inputBlocked
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: horizontal ? Qt.SplitHCursor : Qt.SplitVCursor
+            x: horizontal ? area.px(sx + sw * shown, area.width) - area.gap / 2 - grab / 2 : area.px(sx, area.width)
+            y: horizontal ? area.px(sy, area.height) : area.px(sy + sh * shown, area.height) - area.gap / 2 - grab / 2
+            width: horizontal ? grab : area.px(sw, area.width) - area.gap
+            height: horizontal ? area.px(sh, area.height) - area.gap : grab
+            function ratioAt(mouse) {
+                const p = mapToItem(area, mouse.x, mouse.y);
+                // The border sits half a gap past where the before pane ends.
+                const r = horizontal ? (p.x + area.gap / 2 - area.px(sx, area.width)) / Math.max(1, area.px(sw, area.width))
+                                     : (p.y + area.gap / 2 - area.px(sy, area.height)) / Math.max(1, area.px(sh, area.height));
+                return Math.min(0.92, Math.max(0.08, r));
+            }
+            function send() {
+                Workspace.call("session.resize_pane", JSON.stringify({ session_id: Workspace.sessionId,
+                    direction: horizontal ? "horizontal" : "vertical", before_block_id: beforeId,
+                    after_block_id: afterId, ratio: liveRatio }));
+            }
+            Timer { id: throttle; interval: 50; onTriggered: div.send() }
+            onPressed: mouse => { liveRatio = ratioAt(mouse); }
+            onPositionChanged: mouse => { if (pressed) { liveRatio = ratioAt(mouse); if (!throttle.running) throttle.start(); } }
+            onReleased: mouse => { liveRatio = ratioAt(mouse); throttle.stop(); send(); settle.restart(); }
+            onCanceled: { throttle.stop(); liveRatio = -1; }
+            // Hold the border where it was let go until the layout arrives.
+            onRatioChanged: if (!pressed) liveRatio = -1
+            Timer { id: settle; interval: 1500; onTriggered: div.liveRatio = -1 }
+            Rectangle {
+                anchors.centerIn: parent
+                width: div.horizontal ? 2 : parent.width - 16
+                height: div.horizontal ? parent.height - 16 : 2
+                radius: 1
+                color: Style.t.accent
+                opacity: div.pressed ? 0.9 : div.containsMouse ? 0.45 : 0
+                Behavior on opacity { NumberAnimation { duration: Style.ms(90) } }
+            }
+        }
+    }
 
     Repeater {
         id: repeater
@@ -335,6 +429,12 @@ Item {
             info: area.blocks[blockId] || ({})
             focused: blockId === area.focusedBlockId
             floatingPane: floating
+            // Which of this card's edges are its layer's outer edges.
+            outerEdges: {
+                const e = 0.0005;
+                return (rx <= lx + e ? 1 : 0) | (ry <= ly + e ? 2 : 0)
+                     | (rx + rw >= lx + lw - e ? 4 : 0) | (ry + rh >= ly + lh - e ? 8 : 0);
+            }
             z: layerIndex * 10 + (floating && focused ? 5 : 0)
             fontSize: area.fontSize
             leaderActive: area.leaderActive
