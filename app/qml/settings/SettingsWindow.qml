@@ -94,7 +94,11 @@ Item {
             shadowVerticalOffset: 4
         }
 
-        Keys.onEscapePressed: settings.hide()
+        Keys.onEscapePressed: event => {
+            if (event.isAutoRepeat) return;
+            Nav.holdKey(event.key, event.nativeScanCode);
+            settings.hide();
+        }
         Keys.onUpPressed: settings.step(-1)
         Keys.onDownPressed: settings.step(1)
         Keys.onPressed: event => {
@@ -161,7 +165,11 @@ Item {
                     font.pixelSize: 13
                     clip: true
                     onTextChanged: settings.query = text.trim()
-                    Keys.onEscapePressed: {
+                    // One fresh press, one step: a held Escape doesn't clear,
+                    // close and then reach the shell.
+                    Keys.onEscapePressed: event => {
+                        if (event.isAutoRepeat) return;
+                        Nav.holdKey(event.key, event.nativeScanCode);
                         if (text) text = "";
                         else settings.hide();
                     }

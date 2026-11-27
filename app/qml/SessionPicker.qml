@@ -129,7 +129,13 @@ C.Popup {
                 Keys.onPressed: event => {
                     // Escape closes the picker (its close policy); its repeats
                     // mustn't reach the terminal behind.
-                    if (event.key === Qt.Key_Escape && !event.isAutoRepeat) Nav.holdKey(event.key, event.nativeScanCode);
+                    if (event.key === Qt.Key_Escape) {
+                        event.accepted = true;
+                        if (event.isAutoRepeat) return;
+                        Nav.holdKey(event.key, event.nativeScanCode);
+                        picker.close();
+                        return;
+                    }
                     // Alt+Shift+N picks the Nth session shown, as its badge
                     // says. By the key's place (evdev 2..10 are the digit row),
                     // since Shift turns the digit into a symbol on most layouts.

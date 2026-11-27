@@ -103,6 +103,7 @@ Item {
     }
     function paste(text, typed) {
         if (!text) return;
+        Nav.engaged = true;
         const bytes = jsonLength(text);
         if (bytes > maxPasteBytes) {
             refusePaste("Too big to paste: " + Math.round(bytes / 1024) + " KB as sent (up to " + Math.floor(maxPasteBytes / 1024) + " KB)");
@@ -336,7 +337,7 @@ Item {
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
         // A press is a click on this pane even when it already has the
         // keyboard: a request for another pane may still be on its way.
-        onPressed: { card.requestFocus(card.blockId, true); Workspace.claimBlock(card.blockId); }
+        onPressed: { Nav.engaged = true; card.requestFocus(card.blockId, true); Workspace.claimBlock(card.blockId); }
         onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)
         onFocusInput: json => Workspace.blockEvent(card.blockId, "focus", json)
         onPasteRequested: text => card.paste(text)

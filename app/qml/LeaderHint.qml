@@ -7,8 +7,17 @@ import "Actions.js" as Actions
 Rectangle {
     id: hint
     property bool shown: false
+    // The widest it may be (the window, less margins): fewer columns when
+    // three don't fit.
+    property real maxWidth: 100000
+    readonly property real cellWidth: {
+        let m = 0;
+        for (let i = 0; i < grid.children.length; i++) m = Math.max(m, grid.children[i].implicitWidth || 0);
+        return m;
+    }
+    clip: true
 
-    width: grid.implicitWidth + 32
+    width: Math.min(grid.implicitWidth + 32, maxWidth)
     height: title.height + grid.implicitHeight + 36
     radius: Style.r(12)
     color: Style.t.container
@@ -64,7 +73,7 @@ Rectangle {
         x: 16
         anchors.top: title.bottom
         anchors.topMargin: 12
-        columns: 3
+        columns: Math.max(1, Math.min(3, Math.floor((hint.maxWidth - 32 + columnSpacing) / Math.max(1, hint.cellWidth + columnSpacing))))
         columnSpacing: 22
         rowSpacing: 8
         Repeater {

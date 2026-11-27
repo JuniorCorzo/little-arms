@@ -198,8 +198,10 @@ impl Link {
         if self.host == "localhost" || self.host.ends_with(".localhost") {
             return format!("{}:{lport}", self.host);
         }
+        // Only 127.0.0.1, where a loopback listener answers; another 127.x
+        // address isn't one it listens on.
         match ipv4_of(&self.host) {
-            Some(v4) if v4.is_loopback() => format!("{v4}:{lport}"),
+            Some(v4) if v4 == Ipv4Addr::LOCALHOST && (lhost == "localhost" || lhost == "127.0.0.1") => format!("{v4}:{lport}"),
             _ => listening.to_string(),
         }
     }
@@ -432,6 +434,7 @@ mod tests {
         assert_eq!(tls.local_authority("localhost:41000"), "127.0.0.1:41000");
         assert_eq!(Link::parse("http://app.localhost:3000/").unwrap().local_authority("127.0.0.1:41000"), "app.localhost:41000");
         assert_eq!(Link::parse("http://[::1]:3000/").unwrap().local_authority("localhost:41000"), "localhost:41000");
+        assert_eq!(Link::parse("http://127.0.0.2:3000/").unwrap().local_authority("127.0.0.1:41000"), "127.0.0.1:41000");
         let link = Link::parse("http://127.1:3000/x").unwrap();
         assert!(link.is_local_web());
         assert_eq!(link.target(), "127.0.0.1:3000");

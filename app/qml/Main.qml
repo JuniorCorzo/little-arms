@@ -709,7 +709,9 @@ Window {
     }
 
     LeaderHint {
-        anchors.horizontalCenter: panes.horizontalCenter
+        // Centred on the panes, but never past the window's edges.
+        maxWidth: root.width - 24
+        x: Math.max(12, Math.min(root.width - width - 12, panes.x + panes.width / 2 - width / 2))
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 32
         shown: root.leaderActive && Prefs.showsKeySequenceHints

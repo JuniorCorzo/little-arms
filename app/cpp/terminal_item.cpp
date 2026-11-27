@@ -463,7 +463,10 @@ public:
             event->accept();
             return true;
         }
-        if (!key->isAutoRepeat() && type != QEvent::ShortcutOverride)
+        // Only its release ends the hold: this filter sees every release in
+        // the application, and the press that set the hold reaches several
+        // receivers in turn, so a press can't be taken as a new one.
+        if (!key->isAutoRepeat() && type == QEvent::KeyRelease)
             TerminalItem::clearSwallowed();
         return QObject::eventFilter(watched, event);
     }
@@ -1448,8 +1451,8 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     }
     // A fresh press of it means it was released somewhere we didn't see
     // (in a field or overlay): stop swallowing.
-    if (!event->isAutoRepeat() && isSwallowed(event) && !m_interceptKeys)
-        clearSwallowed();
+    // (A held key's hold ends on its release, which the application filter
+    // sees wherever it goes.)
     if (m_interceptKeys) {
         // A held key's repeats aren't a second press: holding the leader's
         // Ctrl+Space mustn't count as pressing it twice.
