@@ -1711,7 +1711,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
             const QString seq = applicationCursor ? (dy < 0 ? u"\x1bOA"_s : u"\x1bOB"_s)
                                                   : (dy < 0 ? u"\x1b[A"_s : u"\x1b[B"_s);
             clearSelection();
-            emit textInput(seq.repeated(std::abs(dy)));
+            emit paneText(seq.repeated(std::abs(dy)));
         }
     } else if (dy) {
         {

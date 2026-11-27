@@ -74,6 +74,9 @@ pub mod qobject {
         #[cxx_name = "writeText"]
         fn write_text(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
         #[qinvokable]
+        #[cxx_name = "writeToBlock"]
+        fn write_to_block(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
+        #[qinvokable]
         fn paste(self: Pin<&mut Workspace>, block_id: &QString, text: &QString);
         #[qinvokable]
         #[cxx_name = "pasteTyped"]
@@ -162,6 +165,9 @@ enum Command {
     SwitchSession(String),
     Key(String, Value),
     Write(String, String),
+    /// Bytes for this block itself, whether or not it has focus (the
+    /// wheel's cursor keys over a pager).
+    WriteBlock(String, String),
     Paste(String, String),
     /// A paste from the keyboard: into the session's focused pane as Rex
     /// has it once earlier moves have landed (the block names the session).
@@ -252,6 +258,9 @@ impl qobject::Workspace {
     }
     pub fn write_text(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
         self.command(Command::Write(block_id.to_string(), text.to_string()));
+    }
+    pub fn write_to_block(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
+        self.command(Command::WriteBlock(block_id.to_string(), text.to_string()));
     }
     pub fn paste(self: Pin<&mut Self>, block_id: &QString, text: &QString) {
         self.command(Command::Paste(block_id.to_string(), text.to_string()));
@@ -773,16 +782,12 @@ impl State {
         }
     }
 
-    /// The session's view as Rex has it now, into the cache only (events
-    /// publish it). Asked on the control connection, so its answer comes
-    /// after every request sent before it, focus moves included.
+    /// The session's view as Rex has it now. Asked on the control
+    /// connection, so its answer comes after every request sent before it,
+    /// focus moves included. Published like any view: the event for the
+    /// same revision will be skipped as already seen.
     async fn fresh_view(&mut self, session: &str) {
-        if let Ok(view) = self.control.call("session.view", json!({"session_id": session})).await {
-            let old = self.views.get(session).and_then(|v| v["revision"].as_u64());
-            if old.is_none_or(|old| view["revision"].as_u64().unwrap_or(0) >= old) {
-                self.views.insert(session.to_string(), view);
-            }
-        }
+        self.refresh_view(session).await;
     }
 
     async fn refresh_view(&mut self, session: &str) {
@@ -1092,6 +1097,12 @@ impl State {
                 // key follows it instead of reaching the pane being left.
                 let s = session_of(self, &block);
                 self.control.send("client.key", json!({"session_id": s, "key": key}));
+            }
+            Command::WriteBlock(block, text) => {
+                let s = session_of(self, &block);
+                let key = json!({"key": "unidentified", "mods": "", "consumed_mods": "", "text": text,
+                                 "unshifted_codepoint": 0, "composing": false, "action": "press"});
+                self.control.send("client.key", json!({"session_id": s, "block_id": block, "key": key}));
             }
             Command::Write(block, text) => {
                 self.reclaim(&block).await;

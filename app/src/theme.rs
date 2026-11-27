@@ -471,6 +471,18 @@ fn normalize_hex(v: &str) -> Option<String> {
     }
 }
 
+/// Where Activity's state text sits: the popover (container), cards, the
+/// sidebar (chrome), and each of those under a row's hover tint (the text
+/// color at 6%).
+fn state_text_surfaces(card: &str, chrome: &str, fg: &str) -> Vec<String> {
+    let container = mix(card, fg, 0.075);
+    let mut out = vec![container.clone(), card.to_string(), chrome.to_string()];
+    for base in [container, card.to_string(), chrome.to_string()] {
+        out.push(mix(&base, fg, 0.06));
+    }
+    out
+}
+
 /// Every surface Rex draws, as a mix of the pane color toward the text color.
 /// The ratios come from measuring Rex for Mac's dark theme, so a theme with
 /// Rex's colors comes out with Rex's surfaces, and any other theme (light
@@ -480,6 +492,8 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
     let chrome = obj["darkBackground"].as_str().unwrap_or("#0a0d12").to_string();
     let fg = obj["foreground"].as_str().unwrap_or("#e7edf3").to_string();
     let accent = obj["accent"].as_str().unwrap_or("#3262c0").to_string();
+    let state_on = state_text_surfaces(&card, &chrome, &fg);
+    let state_on: Vec<&str> = state_on.iter().map(String::as_str).collect();
     let surfaces = [
         ("chrome", chrome.clone()),
         ("card", card.clone()),
@@ -503,7 +517,7 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
         ("onAccent", on_color(&accent, &chrome, &fg)),
         // The accent and red as small text (Activity's states): toward the
         // text color until they read at 4.5:1 on every surface they sit on.
-        ("accentText", readable_mix_on(&fg, &accent, 1.0, &[&mix(&card, &fg, 0.075), &card, &chrome], 4.5)),
+        ("accentText", readable_mix_on(&fg, &accent, 1.0, &state_on, 4.5)),
     ];
     for (k, v) in surfaces {
         obj.insert(k.into(), v.into());
@@ -528,7 +542,7 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
     let red = obj["palette"].as_array().and_then(|p| p.get(1)).and_then(Value::as_str).unwrap_or("#ef6b73").to_string();
     obj.insert(
         "dangerText".into(),
-        readable_mix_on(&fg, &red, 1.0, &[&mix(&card, &fg, 0.075), &card, &chrome], 4.5).into(),
+        readable_mix_on(&fg, &red, 1.0, &state_on, 4.5).into(),
     );
 }
 
@@ -650,7 +664,8 @@ mod tests {
         let t = surfaces("#0e1116", "#0a0d12", "#e7edf3", "#3262c0", &["#1b1e23", "#ef6b73"]);
         for k in ["accentText", "dangerText"] {
             let c = t[k].as_str().unwrap();
-            for on in ["#0e1116", "#0a0d12", &mix("#0e1116", "#e7edf3", 0.075)] {
+            for on in state_text_surfaces("#0e1116", "#0a0d12", "#e7edf3") {
+                let on = on.as_str();
                 assert!(contrast(c, on) >= 4.5, "{k} {c} on {on}");
             }
         }

@@ -1118,6 +1118,7 @@ impl Hub {
                 let block = match &other {
                     Command::Key(b, _)
                     | Command::Write(b, _)
+                    | Command::WriteBlock(b, _)
                     | Command::Paste(b, _)
                     | Command::PasteTyped(b, _)
                     | Command::BlockEvent(b, _, _)

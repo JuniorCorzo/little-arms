@@ -383,14 +383,9 @@ Window {
             else settingsWindow.show(setting.page);
             return;
         }
-        // A split needs room for a usable terminal on each side, judged from
-        // the pane's place in the layout (the pane area's check, which the
-        // pane's own buttons use too).
-        if (name.startsWith("pane.split") && !(args && args.block_id)
-                && !panes.splitRoom(root.keyboardBlockId || panes.focusedBlockId, name)) {
-            console.warn("little-arms: the pane is too small to split");
-            return;
-        }
+        // A split from a shortcut is checked for room by the action itself,
+        // against the pane it resolves once earlier moves land; the pane's
+        // own buttons check their pane first.
         // Moving to (or making) another tab or session by shortcut: hold
         // the keyboard until it shows, so keys don't reach the one leaving.
         // Where the target can be worked out, a move that changes nothing

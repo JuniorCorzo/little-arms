@@ -282,6 +282,7 @@ Item {
 
         onKeyInput: json => Workspace.sendKey(card.blockId, json)
         onTextInput: text => Workspace.writeText(card.blockId, text)
+        onPaneText: text => Workspace.writeToBlock(card.blockId, text)
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
         onPressed: Workspace.claimBlock(card.blockId)
         onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)

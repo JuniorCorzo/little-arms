@@ -112,9 +112,12 @@ signals:
     void gridChanged();
     // A key for `client.key`, as the JSON `key` object Rex expects.
     void keyInput(const QString &keyJson);
-    // Text to type as-is: an input method's commit, or the cursor keys the
-    // wheel sends in alternate scroll.
+    // Text to type as-is: an input method's commit.
     void textInput(const QString &text);
+    // Bytes for this pane itself, not typing (the wheel's cursor keys in
+    // the alternate screen): they go to this pane even when it isn't the
+    // focused one.
+    void paneText(const QString &text);
     // A key pressed while interceptKeys is on (the leader is waiting).
     void interceptedKey(const QString &text, int key, int modifiers);
     // A wheel event for `block.event` while a program is tracking the mouse.
