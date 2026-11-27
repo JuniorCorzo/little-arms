@@ -623,11 +623,22 @@ Window {
         }
     }
     Shortcut {
-        sequences: ["Ctrl+Shift+V", "Shift+Insert"]
+        sequence: "Ctrl+Shift+V"
         enabled: !root.modalOpen
         onActivated: {
             const block = panes.focusedBlockId;
             const text = clipboardProbe.clipboardText();
+            if (block && text) panes.paste(block, text);
+        }
+    }
+    // Shift+Insert pastes the primary selection, as in Ghostty on Linux
+    // (and X terminals before it); Ctrl+Shift+V pastes the clipboard.
+    Shortcut {
+        sequence: "Shift+Insert"
+        enabled: !root.modalOpen
+        onActivated: {
+            const block = panes.focusedBlockId;
+            const text = clipboardProbe.primaryText();
             if (block && text) panes.paste(block, text);
         }
     }

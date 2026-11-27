@@ -672,6 +672,12 @@ QString TerminalItem::clipboardText() const
     return QGuiApplication::clipboard()->text();
 }
 
+QString TerminalItem::primaryText() const
+{
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    return clipboard->supportsSelection() ? clipboard->text(QClipboard::Selection) : QString();
+}
+
 void TerminalItem::copyText(const QString &text) const
 {
     QGuiApplication::clipboard()->setText(text);

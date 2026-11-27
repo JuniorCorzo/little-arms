@@ -81,6 +81,9 @@ public:
     // a shortcut): back to the live view, and the cursor solid, as typing.
     Q_INVOKABLE void userInput();
     Q_INVOKABLE QString clipboardText() const;
+    // The primary selection (what was last selected anywhere), for
+    // Shift+Insert and middle click; empty where there's none.
+    Q_INVOKABLE QString primaryText() const;
     Q_INVOKABLE void copyText(const QString &text) const;
     // Whether the terminal has selected text. The selection belongs to the
     // terminal, so every view of a block shares it.

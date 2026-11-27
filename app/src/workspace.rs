@@ -1350,6 +1350,19 @@ impl State {
         // Set when the action's target doesn't exist, so a caller hears so
         // instead of a success that did nothing.
         let mut missing: Option<String> = None;
+        // A split leaves each half at least this many cells, so repeated
+        // splits can't shrink a pane past reading (12 columns, 4 rows).
+        if name.starts_with("pane.split")
+            && let Some(&(cols, rows, _, _)) = focused.as_deref().and_then(|b| self.sizes.get(b))
+        {
+            let across = matches!(name.as_str(), "pane.split.right" | "pane.split.left" | "pane.split.auto");
+            if (across && cols < 2 * 12 + 1) || (!across && rows < 2 * 4 + 1) {
+                return Err(rex_client::Error::Protocol(format!(
+                    "the pane is too {} to split ({cols}x{rows})",
+                    if across { "narrow" } else { "short" }
+                )));
+            }
+        }
         match name.as_str() {
             "client.tab.new" => send("session.new_window", json!({"session_id": s, "layout": new_block, "focus": true})),
             "pane.split.right" | "pane.split.auto" => send("session.new_split", split("horizontal", "after")),

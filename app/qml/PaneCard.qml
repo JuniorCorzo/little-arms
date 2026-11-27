@@ -185,7 +185,10 @@ Item {
         // pane's menu, which has them all, so none sits over the handle.
         IconButton {
             id: more
-            visible: card.compactHeader
+            // Narrower still than the glyph and this button side by side:
+            // no button, so it can't cover the glyph (right-click still
+            // opens the menu).
+            visible: card.compactHeader && card.width >= 8 + 26 + 8 + 24 + 8
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
