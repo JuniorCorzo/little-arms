@@ -1,27 +1,73 @@
 #include "kitty_images.h"
 
+#include <QBuffer>
+#include <QImageReader>
 #include <QQuickWindow>
 #include <QSGImageNode>
 #include <QSGNode>
 #include <QSGTexture>
 
 #include <algorithm>
-#include <climits>
 #include <cstring>
+#include <limits>
+#include <mutex>
 
 namespace {
+
+// The most libghostty-vt keeps of one Kitty image: 400 MiB of decoded
+// pixels and 10000 pixels a side (max_size and max_dimension in its
+// graphics_image.zig, both taken from Kitty).
+constexpr qint64 kMaxImageBytes = 400ll * 1024 * 1024;
+constexpr int kMaxImageSide = 10000;
+
+// Qt's image allocation limit is process-wide. A decode that needs more
+// than it allows raises it and puts it back after, holding this all the
+// while, so every other decode reads the limit as it was.
+std::mutex g_allocationLimitMutex;
 
 // Kitty graphics PNGs (f=100). The library needs the host to decode them;
 // without this it drops every PNG a program sends. QImage writes the RGBA
 // the library asks for into a buffer from its allocator, which then owns it.
+//
+// The image's size comes from its header first: one past the library's
+// limits is refused before any pixels are decoded. One within them is
+// decoded under an allocation limit just big enough for it, since Qt's
+// default of 256 MiB would refuse images the terminal allows.
 bool decodePng(void *, const GhosttyAllocator *allocator, const uint8_t *data, size_t len, GhosttySysImage *out)
 {
-    if (!data || !out || len == 0 || len > size_t(INT_MAX))
+    if (!data || !out || len == 0 || len > size_t(std::numeric_limits<qsizetype>::max()))
         return false;
+    QByteArray bytes = QByteArray::fromRawData(reinterpret_cast<const char *>(data), qsizetype(len));
+    QBuffer buffer(&bytes);
+    if (!buffer.open(QIODevice::ReadOnly))
+        return false;
+    QImageReader reader(&buffer, "PNG");
+    const QSize header = reader.size();
+    if (!header.isValid() || header.width() > kMaxImageSide || header.height() > kMaxImageSide
+        || qint64(header.width()) * header.height() * 4 > kMaxImageBytes)
+        return false;
+    // What Qt allocates to decode it, in the format it decodes to: 16-bit
+    // PNGs take 8 bytes a pixel before they're converted to RGBA.
+    const int depth = std::max(32, int(QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel()));
+    const qint64 needMb = qint64(header.width()) * header.height() * (depth / 8) / (1024 * 1024) + 1;
     QImage image;
-    if (!image.loadFromData(data, int(len), "PNG"))
+    {
+        std::unique_lock lock(g_allocationLimitMutex);
+        const int limit = QImageReader::allocationLimit();
+        const bool raise = limit > 0 && limit < needMb;
+        if (raise)
+            QImageReader::setAllocationLimit(int(needMb));
+        else
+            lock.unlock();
+        const bool read = reader.read(&image);
+        if (raise)
+            QImageReader::setAllocationLimit(limit);
+        if (!read)
+            return false;
+    }
+    if (image.size() != header)
         return false;
-    image = image.convertToFormat(QImage::Format_RGBA8888);
+    image.convertTo(QImage::Format_RGBA8888);
     if (image.isNull())
         return false;
     const size_t width = size_t(image.width()), height = size_t(image.height()), stride = width * 4;
