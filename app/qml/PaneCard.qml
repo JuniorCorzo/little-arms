@@ -230,6 +230,7 @@ Item {
         onWheelInput: json => Workspace.blockEvent(card.blockId, "wheel", json)
         onPressed: Workspace.claimBlock(card.blockId)
         onMouseInput: json => Workspace.blockEvent(card.blockId, "mouse", json)
+        onFocusInput: json => Workspace.blockEvent(card.blockId, "focus", json)
         onPasteRequested: text => Workspace.paste(card.blockId, text)
         onLinkActivated: url => Workspace.openLink(card.blockId, url)
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
@@ -261,7 +262,8 @@ Item {
         Component.onCompleted: resizeTimer.restart()
         // A pane removed with a button held (its tab switched away, say)
         // never sees the release; send it now, while the block takes input.
-        Component.onDestruction: releaseForwardedButtons()
+        // The same for focus.
+        Component.onDestruction: { releaseForwardedButtons(); reportFocusOut(); }
         // Quitting tears the panes down after the connections close, so
         // release now, while there's still a connection to send it on.
         Connections {

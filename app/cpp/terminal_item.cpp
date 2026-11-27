@@ -417,6 +417,9 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     // Ghostty's suggested pace: a row about every 15ms while held past an edge.
     m_autoscroll.setInterval(15);
     connect(&m_autoscroll, &QTimer::timeout, this, &TerminalItem::selectAutoscroll);
+    m_focusReport.setSingleShot(true);
+    m_focusReport.setInterval(0);
+    connect(&m_focusReport, &QTimer::timeout, this, &TerminalItem::reportFocus);
 }
 
 TerminalItem::~TerminalItem()
@@ -455,6 +458,9 @@ void TerminalItem::setBlockId(const QString &id)
         m_core->attach(this);
     }
     m_rebuildAll = true;
+    // The new block's program hasn't heard about focus from us.
+    m_focusReported = false;
+    scheduleFocusReport();
     emit blockIdChanged();
     update();
 }
@@ -2222,6 +2228,7 @@ void TerminalItem::focusInEvent(QFocusEvent *event)
     QQuickItem::focusInEvent(event);
     // Ask the compositor for the keymap now, so it's there by the first key.
     XkbKeymap::instance();
+    scheduleFocusReport();
     update();
 }
 
@@ -2231,5 +2238,48 @@ void TerminalItem::focusOutEvent(QFocusEvent *event)
     // Ctrl's release goes to whatever has focus now, so stop counting on it.
     m_ctrlHeld = false;
     updateHoverLink();
+    scheduleFocusReport();
     update();
+}
+
+void TerminalItem::itemChange(ItemChange change, const ItemChangeData &data)
+{
+    if (change == ItemSceneChange) {
+        // Another window, or none: the item keeps its active focus within a
+        // window, so whether that window is active counts too.
+        disconnect(m_windowActive);
+        if (data.window)
+            m_windowActive = connect(data.window, &QWindow::activeChanged, this, &TerminalItem::scheduleFocusReport);
+        scheduleFocusReport();
+    }
+    QQuickItem::itemChange(change, data);
+}
+
+bool TerminalItem::focusShown() const
+{
+    return m_core && hasActiveFocus() && window() && window()->isActive();
+}
+
+void TerminalItem::scheduleFocusReport()
+{
+    if (!m_focusReport.isActive())
+        m_focusReport.start();
+}
+
+void TerminalItem::reportFocusOut()
+{
+    m_focusReport.stop();
+    if (!m_focusReported)
+        return;
+    m_focusReported = false;
+    emit focusInput(QStringLiteral(R"({"action":"out"})"));
+}
+
+void TerminalItem::reportFocus()
+{
+    const bool focused = focusShown();
+    if (focused == m_focusReported)
+        return;
+    m_focusReported = focused;
+    emit focusInput(focused ? QStringLiteral(R"({"action":"in"})") : QStringLiteral(R"({"action":"out"})"));
 }

@@ -91,6 +91,9 @@ public:
     // that's going away with a button held, whose release won't come here:
     // call it while the block can still take input.
     Q_INVOKABLE void releaseForwardedButtons();
+    // Tell the program the terminal lost focus, if it last heard it had
+    // it, as focusInput. For a pane that's going away with focus.
+    Q_INVOKABLE void reportFocusOut();
 
 signals:
     // Any press in the terminal, whether or not a program tracks the mouse.
@@ -113,6 +116,10 @@ signals:
     // A mouse press, release or motion for `block.event` (type "mouse")
     // while a program is tracking the mouse. Shift bypasses it.
     void mouseInput(const QString &payloadJson);
+    // The terminal gained or lost keyboard focus, as the program would see
+    // it: the item's active focus in an active window. For `block.event`
+    // (type "focus"), which reports it to a program that asked (mode 1004).
+    void focusInput(const QString &payloadJson);
     // A right click, for the pane's context menu (item coordinates).
     void contextMenuRequested(qreal x, qreal y);
     // A middle click: paste this (the primary selection) into the terminal.
@@ -140,8 +147,16 @@ protected:
     void hoverLeaveEvent(QHoverEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
+    void itemChange(ItemChange change, const ItemChangeData &data) override;
 
 private:
+    // Focus reports. Changes settle on the next turn of the event loop, so
+    // focus passing through on its way back (a window's focus out and its
+    // deactivation, a modal handing focus straight back) sends one report
+    // or none.
+    void scheduleFocusReport();
+    void reportFocus();
+    bool focusShown() const;
     qreal preeditX() const;
     QRectF imCursorRect() const;
     void updateMetrics();
@@ -210,6 +225,10 @@ private:
     Qt::MouseButtons m_reportedButtons;
     QPoint m_lastMouseCell{-1, -1};
     QPointF m_lastMousePos; // where the program last heard the pointer was
+    // Whether the program last heard it had focus.
+    bool m_focusReported = false;
+    QTimer m_focusReport;
+    QMetaObject::Connection m_windowActive;
 
     GhosttySelectionGesture m_gesture = nullptr;
     uint64_t m_gestureSerial = 0; // core->terminalSerial the gesture belongs to

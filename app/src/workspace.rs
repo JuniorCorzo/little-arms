@@ -1068,11 +1068,13 @@ impl State {
                 );
             }
             Command::BlockEvent(block, kind, payload) => {
-                // Moving the pointer over a pane isn't using it; clicks,
-                // drags and the wheel are.
-                let passive = kind == "mouse"
-                    && payload["action"] == "motion"
-                    && payload["buttons"].as_object().is_none_or(|b| b.is_empty());
+                // Moving the pointer over a pane isn't using it, and neither
+                // is focus coming and going (a pane closing as its session is
+                // switched away); clicks, drags and the wheel are.
+                let passive = kind == "focus"
+                    || (kind == "mouse"
+                        && payload["action"] == "motion"
+                        && payload["buttons"].as_object().is_none_or(|b| b.is_empty()));
                 if !passive {
                     self.reclaim(&block).await;
                 }
