@@ -1047,10 +1047,13 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     bool inViewport = false, visible = false;
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE, &inViewport);
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &visible);
-    if (inViewport && visible) {
-        uint16_t cx = 0, cy = 0;
+    uint16_t cx = 0, cy = 0;
+    if (inViewport) {
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &cx);
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &cy);
+        m_cursorPos = QPointF(cx * m_cellWidth, cy * m_cellHeight);
+    }
+    if (inViewport && visible) {
         GhosttyCursorStyle cstyle = GHOSTTY_CURSOR_STYLE_BLOCK;
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
         QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
@@ -1069,7 +1072,6 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             cursorColor = contrast(cellFg, cellBg) >= 3.0 ? cellFg : bw;
         }
         const QRectF cell(cx * m_cellWidth, cy * m_cellHeight, m_cellWidth, m_cellHeight);
-        m_cursorPos = cell.topLeft();
 
         const bool focused = hasActiveFocus() && m_active;
         auto addRect = [&](const QRectF &r) {
@@ -1105,24 +1107,26 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 root->cursor->appendChildNode(text);
             }
         }
+    }
 
-        if (!m_preedit.isEmpty()) {
-            QFont font = m_font;
-            font.setUnderline(true);
-            QTextLayout layout(m_preedit, font);
-            layout.beginLayout();
-            layout.createLine().setPosition(QPointF(0, 0));
-            layout.endLayout();
-            auto *bg = window()->createRectangleNode();
-            bg->setRect(QRectF(cell.left(), cell.top(), layout.boundingRect().width(), m_cellHeight));
-            bg->setColor(defaultBg);
-            root->cursor->appendChildNode(bg);
-            auto *text = window()->createTextNode();
-            text->setRenderType(QSGTextNode::NativeRendering);
-            text->setColor(defaultFg);
-            text->addTextLayout(QPointF(cell.left(), cell.top() + textTop), &layout);
-            root->cursor->appendChildNode(text);
-        }
+    // The input method's preedit goes where the cursor is, even when the
+    // program has hidden the cursor (CSI ? 25 l) to draw its own.
+    if (inViewport && !m_preedit.isEmpty()) {
+        QFont font = m_font;
+        font.setUnderline(true);
+        QTextLayout layout(m_preedit, font);
+        layout.beginLayout();
+        layout.createLine().setPosition(QPointF(0, 0));
+        layout.endLayout();
+        auto *bg = window()->createRectangleNode();
+        bg->setRect(QRectF(m_cursorPos.x(), m_cursorPos.y(), layout.boundingRect().width(), m_cellHeight));
+        bg->setColor(defaultBg);
+        root->cursor->appendChildNode(bg);
+        auto *text = window()->createTextNode();
+        text->setRenderType(QSGTextNode::NativeRendering);
+        text->setColor(defaultFg);
+        text->addTextLayout(QPointF(m_cursorPos.x(), m_cursorPos.y() + textTop), &layout);
+        root->cursor->appendChildNode(text);
     }
     return root;
 }
