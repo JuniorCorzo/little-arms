@@ -235,7 +235,9 @@ fn read_tokens() -> Value {
         let theme = dir.join("theme");
         if let Some(colors) = Some(resolved_colors(&theme.join("colors.toml"))).filter(|c| follow && !c.is_empty()) {
             obj.insert("omarchy".into(), true.into());
-            let get = |k: &str| colors.get(k).cloned();
+            // An empty or malformed value (a partial theme leaves the ANSI
+            // colors blank) counts as missing, so the default stays.
+            let get = |k: &str| colors.get(k).filter(|v| k == "mode" || is_hex_color(v)).cloned();
             for (key, name) in [
                 ("background", "background"), ("darkBackground", "dark_background"),
                 ("darkerBackground", "darker_background"), ("lighterBackground", "lighter_background"),
@@ -383,14 +385,26 @@ fn on_color(fill: &str, chrome: &str, fg: &str) -> String {
 /// `min` contrast against `on`. Rex's ratios hold on dark themes; light
 /// themes need the floor.
 fn readable_mix(fg: &str, bg: &str, t: f64, on: &str, min: f64) -> String {
+    readable_mix_on(fg, bg, t, &[on], min)
+}
+
+/// `readable_mix`, readable on every one of `on` (text that appears both
+/// inside cards and on the window chrome, like the sidebar's).
+fn readable_mix_on(fg: &str, bg: &str, t: f64, on: &[&str], min: f64) -> String {
     let mut t = t;
     loop {
         let c = mix(fg, bg, t);
-        if t <= 0.0 || contrast(&c, on) >= min {
+        if t <= 0.0 || on.iter().all(|o| contrast(&c, o) >= min) {
             return c;
         }
         t = (t - 0.02).max(0.0);
     }
+}
+
+/// `#rgb`, `#rrggbb` or `#rrggbbaa`.
+fn is_hex_color(v: &str) -> bool {
+    v.strip_prefix('#')
+        .is_some_and(|h| matches!(h.len(), 3 | 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Every surface Rex draws, as a mix of the pane color toward the text color.
@@ -416,8 +430,9 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
         // Secondary and tertiary text also sit on the containers inside
         // cards (Settings groups). The floors are the contrast they have in
         // Rex's dark theme, so light themes read as well as Rex does.
-        ("textSecondary", readable_mix(&fg, &card, 0.42, &mix(&card, &fg, 0.075), 5.0)),
-        ("textTertiary", readable_mix(&fg, &card, 0.6, &mix(&card, &fg, 0.075), 2.85)),
+        // The sidebar puts them on the chrome too, so they read there as well.
+        ("textSecondary", readable_mix_on(&fg, &card, 0.42, &[&mix(&card, &fg, 0.075), &chrome], 5.0)),
+        ("textTertiary", readable_mix_on(&fg, &card, 0.6, &[&mix(&card, &fg, 0.075), &chrome], 2.85)),
         // Placeholders sit on input fields, a shade lighter than containers,
         // so they get their own floor against the field.
         ("textPlaceholder", readable_mix(&fg, &card, 0.6, &mix(&card, &fg, 0.175), 3.0)),
@@ -482,6 +497,26 @@ mod tests {
         let on = t["onPalette"].as_array().unwrap();
         assert_eq!(on[0], "#ffffff");
         assert_eq!(on[2], "#100F0F");
+    }
+
+    #[test]
+    fn sidebar_text_reads_on_light_chrome() {
+        // Catppuccin Latte's legacy shades: chrome much darker than the card.
+        // Even the foreground only reaches 3.89:1 there, so secondary text
+        // goes all the way to it (it was 3.19:1); tertiary meets its floor.
+        let t = surfaces("#eff1f5", "#b3b5b8", "#4c4f69", "#1e66f5", &["#d20f39", "#40a02b", "#df8e1d"]);
+        assert_eq!(t["textSecondary"], "#4c4f69");
+        assert!(contrast(t["textTertiary"].as_str().unwrap(), "#b3b5b8") >= 2.85);
+    }
+
+    #[test]
+    fn knows_hex_colors() {
+        for ok in ["#fff", "#1a1b26", "#1a1b26ff"] {
+            assert!(is_hex_color(ok), "{ok}");
+        }
+        for bad in ["", "#", "1a1b26", "#12345", "#gggggg", "red"] {
+            assert!(!is_hex_color(bad), "{bad}");
+        }
     }
 
     #[test]
