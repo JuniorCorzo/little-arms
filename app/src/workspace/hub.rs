@@ -537,7 +537,13 @@ impl HostTask {
                         if close || matches!(name, "client.undo_close" | "session.undo_close") {
                             let _ = self.hub.send(HostMsg::CloseHistory { key: self.key.clone(), close });
                         }
+                        // One that shows another session here (Undo Close
+                        // reopening one) shows this host too, as from the UI.
+                        let before = st.current.clone();
                         st.perform(&event.payload).await;
+                        if st.current != before && !st.current.is_empty() {
+                            self.switched = true;
+                        }
                     }
                     _ => {
                         let _ = self.hub.send(HostMsg::Perform { key: self.key.clone(), request: event.payload.clone() });

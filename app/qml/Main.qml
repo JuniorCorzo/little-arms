@@ -395,6 +395,8 @@ Window {
                 return;
             }
         }
+        // Anything else on a pane is Rex's to resolve, focus included.
+        if (name.startsWith("pane.") || name === "client.undo_close") panes.dropPendingFocus();
         // A split from a shortcut is checked for room by the action itself,
         // against the pane it resolves once earlier moves land; the pane's
         // own buttons check their pane first.

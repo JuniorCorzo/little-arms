@@ -659,7 +659,10 @@ impl State {
         let mut rects = Vec::new();
         layout_rects(&layer["layout"], &mut rects);
         let rect = rects.iter().find(|(id, _)| id == block)?.1;
-        let &(_, _, cw, ch) = self.sizes.values().find(|&&(_, _, cw, ch)| cw > 0 && ch > 0)?;
+        // Its own cells if it has reported, else those of a pane beside it
+        // (on screen, so in the current font): never a hidden session's.
+        let cell = |id: &str| self.sizes.get(id).map(|&(_, _, cw, ch)| (cw, ch)).filter(|&(cw, ch)| cw > 0 && ch > 0);
+        let (cw, ch) = cell(block).or_else(|| rects.iter().find_map(|(id, _)| cell(id)))?;
         let (w, h) = *PANE_AREA.lock().unwrap();
         if w <= 0.0 || h <= 0.0 {
             return None;

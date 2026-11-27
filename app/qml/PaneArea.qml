@@ -315,8 +315,22 @@ Item {
     }
     // `explicit`: a press, which always goes out (a move Rex resolves, like
     // Focus Next, may be on its way without a pending request here).
+    // A focus move Rex resolves (Focus Next, a split, a close) supersedes
+    // ours: its views are the ones to follow.
+    function dropPendingFocus() {
+        if (pendingFocus === "") return;
+        pendingFocus = "";
+        pendingFocusTimer.stop();
+    }
     function requestFocus(blockId, explicit) {
         if (!explicit && (blockId === pendingFocus || (pendingFocus === "" && blockId === focusedBlockId))) return;
+        // A press on the pane Rex shows focused, with nothing of ours on its
+        // way: sent (a move Rex resolves may be), but nothing to wait for,
+        // so the keyboard keeps following Rex's views.
+        if (pendingFocus === "" && blockId === focusedBlockId) {
+            Workspace.focusBlock(blockId);
+            return;
+        }
         // Even back to the pane Rex shows focused now: views of the earlier
         // request are still coming, and mustn't take the keyboard.
         pendingFocus = blockId;
