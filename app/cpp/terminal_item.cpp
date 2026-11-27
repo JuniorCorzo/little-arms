@@ -400,6 +400,15 @@ struct CellStyle {
     }
 };
 
+// What a row draws over some of its columns: a run of text shaped in one
+// layout, or a blank cell's underline and strike.
+struct Segment {
+    int start = 0;
+    int span = 0; // columns
+    QString text;
+    CellStyle style;
+};
+
 // Root layout: [0] background, [1] images under the text, [2] rows
 // container, [3] images over the text, [4] link underline container,
 // [5] cursor container.
@@ -418,7 +427,10 @@ struct RootNode : QSGTransformNode {
     QSGTransformNode *links = nullptr;
     QSGTransformNode *cursor = nullptr;
     std::vector<QSGTransformNode *> rowNodes;
-    std::vector<std::vector<QString>> cellText;
+    // Each row's segments, and the one covering each cell (or -1), for a
+    // block cursor to redraw.
+    std::vector<std::vector<Segment>> segments;
+    std::vector<std::vector<int>> cellSegment;
     // Each cell's width in columns: 2 for a wide character, 0 for the
     // spacer after it (or before it, at a wrapped line's end).
     std::vector<std::vector<int>> cellColumns;
@@ -784,7 +796,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         deleteChildren(root->links);
         deleteChildren(root->cursor);
         root->rowNodes.clear();
-        root->cellText.clear();
+        root->segments.clear();
+        root->cellSegment.clear();
         root->cellColumns.clear();
         root->cellBg.clear();
         root->cellFg.clear();
@@ -861,7 +874,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     if (root->rowNodes.size() != termRows) {
         deleteChildren(root->rows);
         root->rowNodes.assign(termRows, nullptr);
-        root->cellText.assign(termRows, {});
+        root->segments.assign(termRows, {});
+        root->cellSegment.assign(termRows, {});
         root->cellColumns.assign(termRows, {});
         root->cellBg.assign(termRows, {});
         root->cellFg.assign(termRows, {});
@@ -873,6 +887,78 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
     const qreal textTop = (m_cellHeight - (QFontMetricsF(m_font).ascent() + QFontMetricsF(m_font).descent())) / 2;
     QFontMetricsF primaryMetrics(m_font);
+    const QFontMetricsF decoMetrics(m_font);
+    const qreal lineW = std::max<qreal>(1.0, decoMetrics.lineWidth());
+    // Draws a segment of the row at `top` into `parent`: its underline, then
+    // its text, struck through when styled so. Everything is in `color` when
+    // it's valid, as under a block cursor, else in the segment's own colors.
+    // Underlines are drawn here rather than by the font, so every SGR 4
+    // style (single, double, curly, dotted, dashed) and SGR 58 color shows,
+    // on text and blank cells alike.
+    const auto drawSegment = [&](QSGNode *parent, qreal top, const Segment &seg, const QColor &color) {
+        const CellStyle &st = seg.style;
+        const QColor fg = color.isValid() ? color : st.fg;
+        const qreal x = seg.start * m_cellWidth, w = seg.span * m_cellWidth;
+        const qreal baseline = top + textTop + decoMetrics.ascent();
+        auto rect = [&](qreal rx, qreal ry, qreal rw, qreal rh, const QColor &c) {
+            if (rw <= 0)
+                return;
+            auto *node = window()->createRectangleNode();
+            node->setRect(QRectF(rx, ry, rw, rh));
+            node->setColor(c);
+            parent->appendChildNode(node);
+        };
+        if (st.underline > GHOSTTY_SGR_UNDERLINE_NONE) {
+            const QColor uc = color.isValid() ? color : st.underlineColor.isValid() ? st.underlineColor : st.fg;
+            const qreal uy = baseline + decoMetrics.underlinePos();
+            switch (st.underline) {
+            case GHOSTTY_SGR_UNDERLINE_DOUBLE:
+                rect(x, uy - lineW, w, lineW, uc);
+                rect(x, uy + lineW, w, lineW, uc);
+                break;
+            case GHOSTTY_SGR_UNDERLINE_CURLY: {
+                // A small square wave, about four steps per cell.
+                const qreal step = std::max<qreal>(2.0, m_cellWidth / 4.0);
+                int k = 0;
+                for (qreal xx = x; xx < x + w; xx += step, ++k)
+                    rect(xx, uy + ((k & 1) ? lineW : -lineW), std::min(step, x + w - xx), lineW, uc);
+                break;
+            }
+            case GHOSTTY_SGR_UNDERLINE_DOTTED:
+                for (qreal xx = x; xx < x + w; xx += 2 * lineW + 1)
+                    rect(xx, uy, std::min(lineW + 0.5, x + w - xx), lineW, uc);
+                break;
+            case GHOSTTY_SGR_UNDERLINE_DASHED: {
+                const qreal dash = std::max<qreal>(3.0, m_cellWidth * 0.6), gap = std::max<qreal>(2.0, m_cellWidth * 0.4);
+                for (qreal xx = x; xx < x + w; xx += dash + gap)
+                    rect(xx, uy, std::min(dash, x + w - xx), lineW, uc);
+                break;
+            }
+            default:
+                rect(x, uy, w, lineW, uc);
+            }
+        }
+        if (seg.text.isEmpty()) {
+            if (st.strike)
+                rect(x, baseline - decoMetrics.strikeOutPos(), w, lineW, fg);
+            return;
+        }
+        QFont font = m_font;
+        font.setBold(st.bold);
+        font.setItalic(st.italic);
+        font.setStrikeOut(st.strike);
+        QTextLayout layout(seg.text, font);
+        layout.setCacheEnabled(true);
+        layout.beginLayout();
+        QTextLine line = layout.createLine();
+        line.setPosition(QPointF(0, 0));
+        layout.endLayout();
+        auto *text = window()->createTextNode();
+        text->setRenderType(QSGTextNode::NativeRendering);
+        text->setColor(fg);
+        text->addTextLayout(QPointF(x, top + textTop), &layout);
+        parent->appendChildNode(text);
+    };
 
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &m_rowIterator);
     int y = 0;
@@ -886,8 +972,8 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
         QSGTransformNode *rowNode = root->rowNodes[size_t(y)];
         deleteChildren(rowNode);
-        auto &texts = root->cellText[size_t(y)];
-        texts.clear();
+        auto &segments = root->segments[size_t(y)];
+        segments.clear();
         const qreal top = y * m_cellHeight;
 
         ghostty_render_state_row_get(m_rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &m_rowCells);
@@ -1015,82 +1101,35 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         // Text: one layout per segment of same-style cells in the primary
         // font. Wide cells and fallback glyphs get their own segment so the
         // grid never drifts.
-        texts.resize(cells.size());
         auto &bgs = root->cellBg[size_t(y)];
         auto &fgs = root->cellFg[size_t(y)];
         auto &widths = root->cellColumns[size_t(y)];
+        auto &cellSegment = root->cellSegment[size_t(y)];
         bgs.resize(cells.size());
         fgs.resize(cells.size());
         widths.resize(cells.size());
+        cellSegment.assign(cells.size(), -1);
         for (size_t c = 0; c < cells.size(); ++c) {
             bgs[c] = cells[c].bg;
             fgs[c] = cells[c].style.fg;
             widths[c] = cells[c].width;
         }
-        // Underline and strike on blank cells a run doesn't start with (such
-        // as leading spaces) are drawn as lines, since there's no text to
-        // carry them.
-        const QFontMetricsF decoMetrics(m_font);
-        const qreal baseline = top + textTop + decoMetrics.ascent();
-        const qreal lineW = std::max<qreal>(1.0, decoMetrics.lineWidth());
-        // Underlines are drawn here rather than by the font, so every SGR 4
-        // style (single, double, curly, dotted, dashed) and SGR 58 color
-        // shows, on text and blank cells alike.
-        auto underline = [&](qreal x, qreal w, const CellStyle &st) {
-            if (st.underline <= GHOSTTY_SGR_UNDERLINE_NONE)
-                return;
-            QColor color = st.underlineColor.isValid() ? st.underlineColor : st.fg;
-            const qreal y = baseline + decoMetrics.underlinePos();
-            auto rect = [&](qreal rx, qreal ry, qreal rw, qreal rh) {
-                if (rw <= 0)
-                    return;
-                auto *node = window()->createRectangleNode();
-                node->setRect(QRectF(rx, ry, rw, rh));
-                node->setColor(color);
-                rowNode->appendChildNode(node);
-            };
-            switch (st.underline) {
-            case GHOSTTY_SGR_UNDERLINE_DOUBLE:
-                rect(x, y - lineW, w, lineW);
-                rect(x, y + lineW, w, lineW);
-                break;
-            case GHOSTTY_SGR_UNDERLINE_CURLY: {
-                // A small square wave, about four steps per cell.
-                const qreal step = std::max<qreal>(2.0, m_cellWidth / 4.0);
-                int k = 0;
-                for (qreal xx = x; xx < x + w; xx += step, ++k)
-                    rect(xx, y + ((k & 1) ? lineW : -lineW), std::min(step, x + w - xx), lineW);
-                break;
-            }
-            case GHOSTTY_SGR_UNDERLINE_DOTTED:
-                for (qreal xx = x; xx < x + w; xx += 2 * lineW + 1)
-                    rect(xx, y, std::min(lineW + 0.5, x + w - xx), lineW);
-                break;
-            case GHOSTTY_SGR_UNDERLINE_DASHED: {
-                const qreal dash = std::max<qreal>(3.0, m_cellWidth * 0.6), gap = std::max<qreal>(2.0, m_cellWidth * 0.4);
-                for (qreal xx = x; xx < x + w; xx += dash + gap)
-                    rect(xx, y, std::min(dash, x + w - xx), lineW);
-                break;
-            }
-            default:
-                rect(x, y, w, lineW);
-            }
+        const auto addSegment = [&](Segment seg) {
+            const int index = int(segments.size());
+            for (int c = seg.start; c < seg.start + seg.span && c < int(cells.size()); ++c)
+                cellSegment[size_t(c)] = index;
+            drawSegment(rowNode, top, seg, QColor());
+            segments.push_back(std::move(seg));
         };
         size_t i = 0;
         while (i < cells.size()) {
-            texts[i] = cells[i].text;
+            // Underline and strike on blank cells a run doesn't start with
+            // (such as leading spaces) are drawn as lines, since there's no
+            // text to carry them.
             if (cells[i].text.isEmpty() || cells[i].text == u" " || cells[i].width == 0) {
                 const CellStyle &st = cells[i].style;
-                if (cells[i].width > 0 && (st.underline || st.strike)) {
-                    const qreal x = qreal(i) * m_cellWidth, w = m_cellWidth * cells[i].width;
-                    underline(x, w, st);
-                    if (st.strike) {
-                        auto *rect = window()->createRectangleNode();
-                        rect->setRect(QRectF(x, baseline - decoMetrics.strikeOutPos(), w, lineW));
-                        rect->setColor(st.fg);
-                        rowNode->appendChildNode(rect);
-                    }
-                }
+                if (cells[i].width > 0 && (st.underline || st.strike))
+                    addSegment({int(i), cells[i].width, QString(), st});
                 ++i;
                 continue;
             }
@@ -1099,38 +1138,17 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                     && primaryMetrics.inFontUcs4(c.text.toUcs4().value(0));
             };
             const size_t start = i;
-            QString run = cells[i].text;
-            const CellStyle style = cells[i].style;
+            Segment seg{int(start), std::max(cells[i].width, 1), cells[i].text, cells[i].style};
             ++i;
             if (fitsGrid(cells[start])) {
                 while (i < cells.size() && cells[i].width != 0 && fitsGrid(cells[i])
-                       && cells[i].style == style) {
-                    texts[i] = cells[i].text;
-                    run += cells[i].text;
+                       && cells[i].style == seg.style) {
+                    seg.text += cells[i].text;
+                    seg.span += 1;
                     ++i;
                 }
             }
-
-            QFont font = m_font;
-            font.setBold(style.bold);
-            font.setItalic(style.italic);
-            font.setStrikeOut(style.strike);
-            int span = 0;
-            for (size_t c = start; c < i; ++c)
-                span += std::max(cells[c].width, 1);
-            underline(qreal(start) * m_cellWidth, qreal(span) * m_cellWidth, style);
-            QTextLayout layout(run, font);
-            layout.setCacheEnabled(true);
-            layout.beginLayout();
-            QTextLine line = layout.createLine();
-            line.setPosition(QPointF(0, 0));
-            layout.endLayout();
-
-            auto *text = window()->createTextNode();
-            text->setRenderType(QSGTextNode::NativeRendering);
-            text->setColor(style.fg);
-            text->addTextLayout(QPointF(int(start) * m_cellWidth, top + textTop), &layout);
-            rowNode->appendChildNode(text);
+            addSegment(std::move(seg));
         }
         ++y;
     }
@@ -1226,20 +1244,26 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             addRect({cell.left(), cell.bottom() - 2, cell.width(), 2});
         } else {
             addRect(cell);
-            // Redraw the glyph under a block cursor in the background color,
-            // all of a wide one.
-            const auto &rowText = root->cellText.size() > cy ? root->cellText[cy] : std::vector<QString>{};
-            const QString glyph = col < rowText.size() ? rowText[col] : QString();
-            if (!glyph.isEmpty() && glyph != u" ") {
-                QTextLayout layout(glyph, m_font);
-                layout.beginLayout();
-                layout.createLine().setPosition(QPointF(0, 0));
-                layout.endLayout();
-                auto *text = window()->createTextNode();
-                text->setRenderType(QSGTextNode::NativeRendering);
-                text->setColor(cellBg);
-                text->addTextLayout(QPointF(cell.left(), cell.top() + textTop), &layout);
-                root->cursor->appendChildNode(text);
+            // Redraw what the row drew under a block cursor, all of a wide
+            // character: the segment's own layout, so the glyph keeps its
+            // weight, slant and shaping, with its underline and strike. As in
+            // Ghostty, all of it takes the cursor's text color, the cell's
+            // background (already swapped for inverse video), clipped to the
+            // cursor so the rest of the run stays as drawn.
+            const Segment *seg = nullptr;
+            if (cy < root->cellSegment.size() && col < root->cellSegment[cy].size())
+                if (const int index = root->cellSegment[cy][col]; index >= 0)
+                    seg = &root->segments[cy][size_t(index)];
+            if (seg) {
+                auto *clip = new QSGClipNode;
+                auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
+                QSGGeometry::updateRectGeometry(geometry, cell);
+                clip->setGeometry(geometry);
+                clip->setFlag(QSGNode::OwnsGeometry);
+                clip->setIsRectangular(true);
+                clip->setClipRect(cell);
+                drawSegment(clip, cell.top(), *seg, cellBg);
+                root->cursor->appendChildNode(clip);
             }
         }
     }
