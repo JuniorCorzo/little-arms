@@ -86,6 +86,10 @@ public:
     Q_INVOKABLE bool copySelection() const;
     // The same for any block, by id, for a shortcut that isn't in the pane.
     Q_INVOKABLE bool copyBlockSelection(const QString &blockId) const;
+    // Release the buttons a program saw pressed, as mouseInput. For a pane
+    // that's going away with a button held, whose release won't come here:
+    // call it while the block can still take input.
+    Q_INVOKABLE void releaseForwardedButtons();
 
 signals:
     // Any press in the terminal, whether or not a program tracks the mouse.

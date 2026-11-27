@@ -238,6 +238,9 @@ Item {
             paneMenu.openAt(term, x, y);
         }
         Component.onCompleted: resizeTimer.restart()
+        // A pane removed with a button held (its tab switched away, say)
+        // never sees the release; send it now, while the block takes input.
+        Component.onDestruction: releaseForwardedButtons()
 
         Timer {
             id: resizeTimer

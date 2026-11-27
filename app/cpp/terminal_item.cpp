@@ -1627,10 +1627,7 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
     event->accept();
 }
 
-// The press lost its grab (a popup, a window change, the item disabled):
-// its release won't come here. Release what the program saw pressed, where
-// it last saw the pointer, and end a drag there.
-void TerminalItem::mouseUngrabEvent()
+void TerminalItem::releaseForwardedButtons()
 {
     for (const Qt::MouseButton b : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton}) {
         if (m_reportedButtons & b) {
@@ -1638,6 +1635,14 @@ void TerminalItem::mouseUngrabEvent()
             sendMouse("release", b, m_reportedButtons, m_lastMousePos, {});
         }
     }
+}
+
+// The press lost its grab (a popup, a window change, the item disabled):
+// its release won't come here. Release what the program saw pressed, where
+// it last saw the pointer, and end a drag there.
+void TerminalItem::mouseUngrabEvent()
+{
+    releaseForwardedButtons();
     if (m_selectDrag != SelectDrag::None)
         selectRelease(m_selectPos, false);
     QQuickItem::mouseUngrabEvent();
