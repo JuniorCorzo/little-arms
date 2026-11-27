@@ -307,7 +307,7 @@ Item {
             }
         }
         IconButton { icon: "command"; onClicked: bar.paletteRequested("") }
-        IconButton { icon: "plus"; iconSize: 17; onClicked: Workspace.runAction("client.tab.new", "{}") }
+        IconButton { icon: "plus"; iconSize: 17; onClicked: Nav.run("client.tab.new") }
     }
 
     function toggleActivity() {

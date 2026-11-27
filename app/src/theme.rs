@@ -62,10 +62,13 @@ impl cxx_qt::Initialize for qobject::Theme {
                 return;
             }
             while let Ok(event) = rx.recv() {
+                // Changes only: reading theme.name on reload opens it, and an
+                // open counting as a change would reload forever.
                 let relevant = event.map(|e| {
-                    e.paths.iter().any(|p| {
-                        p.file_name().is_some_and(|n| n == "theme.name" || n == "theme.generation" || n == "theme")
-                    })
+                    !matches!(e.kind, notify::EventKind::Access(_))
+                        && e.paths.iter().any(|p| {
+                            p.file_name().is_some_and(|n| n == "theme.name" || n == "theme.generation" || n == "theme")
+                        })
                 });
                 if relevant.unwrap_or(false) {
                     std::thread::sleep(std::time::Duration::from_millis(150));
@@ -182,7 +185,18 @@ fn resolved_colors(file: &std::path::Path) -> std::collections::HashMap<String, 
     if !file.is_file() {
         return out;
     }
-    if let Ok(res) = Command::new("omarchy-theme-color").arg("--file").arg(file).arg("--all").output()
+    // Omarchy mixes and judges the mode from #rrggbb only (anything else
+    // mixes as black), so it reads a copy in that form, with the light.mode
+    // marker beside it if the theme has one.
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let normalized = normalize_hex_values(&text);
+    let copy = (normalized != text).then(|| normalized_copy(file, &normalized)).flatten();
+    let source = copy.as_ref().map(|d| d.join("colors.toml")).unwrap_or_else(|| file.to_path_buf());
+    let resolved = Command::new("omarchy-theme-color").arg("--file").arg(&source).arg("--all").output();
+    if let Some(dir) = &copy {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    if let Ok(res) = resolved
         && res.status.success()
     {
         for line in String::from_utf8_lossy(&res.stdout).lines() {
@@ -194,7 +208,7 @@ fn resolved_colors(file: &std::path::Path) -> std::collections::HashMap<String, 
             return out;
         }
     }
-    if let Some(table) = std::fs::read_to_string(file).ok().and_then(|s| s.parse::<toml::Table>().ok()) {
+    if let Ok(table) = normalized.parse::<toml::Table>() {
         for (k, v) in table {
             if let Some(v) = v.as_str() {
                 out.insert(k, v.to_string());
@@ -202,6 +216,43 @@ fn resolved_colors(file: &std::path::Path) -> std::collections::HashMap<String, 
         }
     }
     out
+}
+
+/// Every `#rgb` or `#rrggbbaa` value in a colors.toml as `#rrggbb`.
+fn normalize_hex_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('#') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let len = after.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(after.len());
+        let word = &rest[i..i + 1 + len];
+        match normalize_hex(word).filter(|_| len == 3 || len == 8) {
+            Some(hex) => out.push_str(&hex),
+            None => out.push_str(word),
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A private directory holding `text` as colors.toml, and light.mode when
+/// the theme beside `file` has it.
+fn normalized_copy(file: &std::path::Path, text: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let n = COPIES.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("little-arms-theme-{}-{n}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    let marker = file.parent().is_some_and(|p| p.join("light.mode").exists());
+    let ok = std::fs::write(dir.join("colors.toml"), text).is_ok()
+        && (!marker || std::fs::write(dir.join("light.mode"), "").is_ok());
+    if !ok {
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
+    }
+    Some(dir)
 }
 
 /// Tokens as one JSON object for QML. The defaults are our own dark theme,
@@ -530,6 +581,27 @@ mod tests {
         for bad in ["", "#", "1a1b26", "#12345", "#gggggg", "red"] {
             assert_eq!(normalize_hex(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn short_colors_resolve_like_long_ones() {
+        let text = "background = \"#fff\" # white\naccent = '#2671D980'\nname = \"#tag\"\nx = \"#123456\"\n";
+        assert_eq!(
+            normalize_hex_values(text),
+            "background = \"#ffffff\" # white\naccent = '#2671d9'\nname = \"#tag\"\nx = \"#123456\"\n"
+        );
+        let dir = std::env::temp_dir().join(format!("la-theme-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("colors.toml"), "background = \"#fff\"\nforeground = \"#111\"\n").unwrap();
+        std::fs::write(dir.join("light.mode"), "").unwrap();
+        let copy = normalized_copy(&dir.join("colors.toml"), "background = \"#ffffff\"\n").unwrap();
+        assert!(copy.join("light.mode").exists());
+        assert_eq!(std::fs::read_to_string(copy.join("colors.toml")).unwrap(), "background = \"#ffffff\"\n");
+        let colors = resolved_colors(&dir.join("colors.toml"));
+        assert_eq!(colors.get("background").map(String::as_str), Some("#ffffff"));
+        std::fs::remove_dir_all(&copy).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

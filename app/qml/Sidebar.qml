@@ -59,7 +59,7 @@ Item {
     function hostMenu(h, item, x, y) {
         const items = [
             { title: "New Session", icon: "gallery-vertical-end", enabled: h.state === "online",
-              run: () => Workspace.runAction("session.new", JSON.stringify({ host: h.key })) },
+              run: () => Nav.run("session.new", { host: h.key }) },
         ];
         if (!h.local) {
             items.push({ title: "Reconnect", icon: "refresh-cw", enabled: h.state !== "online", run: () => Workspace.retryHost(h.key) });
@@ -153,7 +153,7 @@ Item {
             IconButton {
                 implicitWidth: 22; implicitHeight: 22; iconSize: 14
                 icon: hh.online ? "circle-plus" : "refresh-cw"
-                onClicked: hh.online ? Workspace.runAction("session.new", JSON.stringify({ host: hh.host.key }))
+                onClicked: hh.online ? Nav.run("session.new", { host: hh.host.key })
                                      : Workspace.retryHost(hh.host.key)
             }
         }
@@ -200,7 +200,7 @@ Item {
                 }
             }
             IconButton { icon: "command"; onClicked: sidebar.paletteRequested("", "") }
-            IconButton { icon: "plus"; iconSize: 17; onClicked: Workspace.runAction("client.tab.new", "{}") }
+            IconButton { icon: "plus"; iconSize: 17; onClicked: Nav.run("client.tab.new") }
         }
     }
 
@@ -253,7 +253,7 @@ Item {
             acceptedButtons: Qt.RightButton
             onClicked: mouse => {
                 sidebarMenu.items = [
-                    { title: "New Tab", icon: "plus", shortcut: "Ctrl+Shift+T", run: () => Workspace.runAction("client.tab.new", "{}") },
+                    { title: "New Tab", icon: "plus", shortcut: "Ctrl+Shift+T", run: () => Nav.run("client.tab.new") },
                     { separator: true },
                     { title: "Rename Session…", icon: "pencil", run: () => sidebar.paletteRequested("rename-session", sidebar.currentSessionId) },
                     { title: "Close Session", icon: "x", run: () => Workspace.runAction("session.close", "{}") },
@@ -331,7 +331,7 @@ Item {
                                     const sid = group.sid;
                                     const args = JSON.stringify({ session_id: sid });
                                     sessionMenu.items = [
-                                        { title: "New Tab in Session", icon: "plus", run: () => Workspace.runAction("client.tab.new", args) },
+                                        { title: "New Tab in Session", icon: "plus", run: () => Nav.run("client.tab.new", { session_id: sid }) },
                                         { separator: true },
                                         { title: "Rename Session…", icon: "pencil", run: () => sidebar.paletteRequested("rename-session", sid) },
                                         { separator: true },
@@ -357,7 +357,7 @@ Item {
                             opacity: headerHover.hovered ? 1 : 0
                             Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 14; icon: "circle-plus"
-                                onClicked: Workspace.runAction("client.tab.new", JSON.stringify({ session_id: group.sid })) }
+                                onClicked: Nav.run("client.tab.new", { session_id: group.sid }) }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 14; icon: "chevron-down"
                                 rotation: group.collapsed ? -90 : 0
                                 onClicked: sidebar.toggleCollapsed(group.sid) }

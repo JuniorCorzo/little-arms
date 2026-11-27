@@ -213,7 +213,7 @@ Item {
             hide();
             return;
         case "create":
-            Workspace.runAction("session.new", JSON.stringify({ label: row.title }));
+            Nav.run("session.new", { label: row.title });
             hide();
             return;
         case "choice":

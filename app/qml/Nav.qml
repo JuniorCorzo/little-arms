@@ -19,4 +19,8 @@ QtObject {
         switching(sessionId, "");
         Workspace.switchSession(sessionId);
     }
+    // Making a tab or session shows it, so buttons and menus run these
+    // through the window too (Main's `run`), the way their shortcuts do.
+    signal actionRequested(string name, var args)
+    function run(name, args) { actionRequested(name, args || {}); }
 }

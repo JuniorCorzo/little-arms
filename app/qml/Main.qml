@@ -119,7 +119,11 @@ Window {
             else refocus();
         });
     }
-    Connections { target: Nav; function onSwitching(sessionId, windowId) { root.parkKeyboard(sessionId, windowId); } }
+    Connections {
+        target: Nav
+        function onSwitching(sessionId, windowId) { root.parkKeyboard(sessionId, windowId); }
+        function onActionRequested(name, args) { root.run(name, args); }
+    }
     function refocus() {
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();
@@ -522,7 +526,8 @@ Window {
         leaderActive: root.leaderActive
         inputBlocked: root.modalOpen
         inputHeld: root.switchPending
-        enabled: !root.overlayOpen
+        // Nor its buttons, dividers or drags: they'd act on the tab leaving.
+        enabled: !root.overlayOpen && !root.switchPending
         onLeaderKey: (text, key, modifiers) => root.leaderKey(text, key, modifiers)
 
         // Dragging a pane over the sidebar or tab strip targets that tab.

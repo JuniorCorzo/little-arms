@@ -83,7 +83,7 @@ C.Popup {
         if (i < shown.length) {
             Nav.switchSession(shown[i].session_id);
         } else if (i === shown.length) {
-            Workspace.runAction("session.new", field.text ? JSON.stringify({ label: field.text }) : "{}");
+            Nav.run("session.new", field.text ? { label: field.text } : {});
         } else if (i === shown.length + 1) {
             Remote.addHost();
         }
