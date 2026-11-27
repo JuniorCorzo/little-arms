@@ -22,6 +22,8 @@ Item {
     // The terminal's grid, for checks that can't wait on Rex's copy.
     readonly property int cols: term.columns
     readonly property int rows: term.rows
+    readonly property real cellW: term.cellWidth
+    readonly property real cellH: term.cellHeight
     // The card's edges that are its floating layer's outer edges (1 left,
     // 2 top, 4 right, 8 bottom). Only those resize the layer; an inner edge
     // is a divider between the layer's panes.
@@ -72,7 +74,18 @@ Item {
         term.userInput();
         Workspace.paste(card.blockId, text);
     }
-    function act(name) { Workspace.runAction(name, JSON.stringify({ block_id: card.blockId })); }
+    // Asked before a split from this pane's own buttons and menu; the pane
+    // area answers whether the split leaves both halves usable.
+    property var splitAllowed: name => true
+    // Held during a tab switch: the terminal takes no keys, clicks or focus.
+    property bool inputHeld: false
+    function act(name) {
+        if (name.startsWith("pane.split") && !splitAllowed(name)) {
+            console.warn("little-arms: the pane is too small to split");
+            return;
+        }
+        Workspace.runAction(name, JSON.stringify({ block_id: card.blockId }));
+    }
 
     HoverHandler {
         id: hover
@@ -234,6 +247,7 @@ Item {
 
     TerminalItem {
         id: term
+        enabled: !card.inputHeld
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: card.headerReserved ? header.bottom : parent.top

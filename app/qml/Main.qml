@@ -88,7 +88,9 @@ Window {
         const s = Workspace.sessionId, w = view ? view.active_window_id : "";
         // Already there: nothing to wait for.
         if (windowId ? (sessionId === s && windowId === w) : (sessionId !== "" && sessionId === s)) return;
-        pendingSwitch = { session: sessionId, window: windowId, fromSession: s, fromWindow: w };
+        const f = root.activeFocusItem;
+        pendingSwitch = { session: sessionId, window: windowId, fromSession: s, fromWindow: w,
+                          restore: f && !root.terminalFocused && f !== root.contentItem ? f : null };
         keyPark.forceActiveFocus();
         parkTimeout.interval = windowId || sessionId ? 5000 : 2000;
         parkTimeout.restart();
@@ -97,16 +99,25 @@ Window {
         const p = pendingSwitch;
         if (!p) return;
         const s = Workspace.sessionId, w = view ? view.active_window_id : "";
-        const arrived = p.window ? (s === p.session && w === p.window)
-                      : p.session ? (s === p.session && w !== "")
-                      : (s !== p.fromSession || w !== p.fromWindow);
+        // Arrived: the requested tab, or for an unknown target any other tab,
+        // and in every case a real one (a session's view can be empty for a
+        // moment while it loads).
+        const arrived = w !== "" && (p.window ? (s === p.session && w === p.window)
+                      : p.session ? s === p.session
+                      : (s !== p.fromSession || w !== p.fromWindow));
         if (arrived) endSwitch();
     }
     function endSwitch() {
-        if (!pendingSwitch) return;
+        const p = pendingSwitch;
+        if (!p) return;
         pendingSwitch = null;
         parkTimeout.stop();
-        Qt.callLater(refocus);
+        // Back to the field that had the keyboard (a sheet's address, say)
+        // if it's still there; else to the panes.
+        Qt.callLater(() => {
+            if (p.restore && p.restore.visible && p.restore.enabled) p.restore.forceActiveFocus();
+            else refocus();
+        });
     }
     Connections { target: Nav; function onSwitching(sessionId, windowId) { root.parkKeyboard(sessionId, windowId); } }
     function refocus() {
@@ -348,20 +359,29 @@ Window {
             else settingsWindow.show(setting.page);
             return;
         }
-        // Moving between tabs or sessions by shortcut: hold the keyboard
-        // until the view moves (the target isn't known here).
-        if (["client.tab.next", "client.tab.previous", "client.tab.goto", "session.next", "session.previous"].indexOf(name) >= 0)
+        // Moving to (or making) another tab or session by shortcut: hold
+        // the keyboard until it shows, so keys don't reach the one leaving.
+        // Where the target can be worked out, a move that changes nothing
+        // holds nothing.
+        const tabs = view && view.windows ? view.windows : [];
+        const at = tabs.findIndex(w => view && w.window_id === view.active_window_id);
+        if ((name === "client.tab.next" || name === "client.tab.previous") && tabs.length > 1 && at >= 0) {
+            const to = tabs[(at + (name === "client.tab.next" ? 1 : tabs.length - 1)) % tabs.length];
+            parkKeyboard(Workspace.sessionId, to.window_id);
+        } else if (name === "client.tab.goto" && args && tabs[args.index - 1] && args.index - 1 !== at) {
+            parkKeyboard(Workspace.sessionId, tabs[args.index - 1].window_id);
+        } else if ((name === "session.next" || name === "session.previous") && sessions.length > 1) {
             parkKeyboard("", "");
-        // A split needs room for a usable terminal on each side. Rex's last
-        // size for the pane can lag (just unzoomed, say); the pane's own grid
-        // can't.
-        if (name.startsWith("pane.split") && !(args && args.block_id)) {
-            const card = panes.cardFor(root.keyboardBlockId || panes.focusedBlockId);
-            const across = !(name === "pane.split.down" || name === "pane.split.up");
-            if (card && !card.zoomed && (across ? card.cols < 2 * 12 + 3 : card.rows < 2 * 4 + 4)) {
-                console.warn("little-arms: the pane is too " + (across ? "narrow" : "short") + " to split");
-                return;
-            }
+        } else if (name === "client.tab.new" || name === "session.new") {
+            parkKeyboard("", "");
+        }
+        // A split needs room for a usable terminal on each side, judged from
+        // the pane's place in the layout (the pane area's check, which the
+        // pane's own buttons use too).
+        if (name.startsWith("pane.split") && !(args && args.block_id)
+                && !panes.splitRoom(root.keyboardBlockId || panes.focusedBlockId, name)) {
+            console.warn("little-arms: the pane is too small to split");
+            return;
         }
         Workspace.runAction(name, JSON.stringify(args || {}));
     }
@@ -498,6 +518,7 @@ Window {
         fontSize: root.fontSize
         leaderActive: root.leaderActive
         inputBlocked: root.modalOpen
+        inputHeld: root.switchPending
         enabled: !root.overlayOpen
         onLeaderKey: (text, key, modifiers) => root.leaderKey(text, key, modifiers)
 

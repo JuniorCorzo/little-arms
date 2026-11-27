@@ -20,6 +20,8 @@ Item {
     // An overlay owns the keyboard: leave focus where it is.
     property bool inputBlocked: false
     property real fontSize: 13
+    // A tab switch is in flight: terminals take no input until it lands.
+    property bool inputHeld: false
     signal leaderKey(string text, int key, int modifiers)
     // A tiled pane dropped outside the pane area, in area coordinates.
     signal paneDroppedOutside(string blockId, point p)
@@ -218,6 +220,25 @@ Item {
         };
         lay(rootNode, layer.layout.rect || [0, 0, 1, 1]);
         return found;
+    }
+
+    // Whether splitting this pane leaves each half a usable terminal (about
+    // 12 columns, or 4 rows plus a header), judged from where the pane sits
+    // in the layout: its final size, not a size still animating, and its
+    // own space if it's zoomed (Rex unzooms it to split).
+    function splitRoom(blockId, name) {
+        const c = cardFor(blockId);
+        if (!c) return true;
+        const f = rectWithout("", blockId);
+        const w = f ? px(f[2], area.width) - area.gap : c.width;
+        const h = f ? px(f[3], area.height) - area.gap : c.height;
+        const cw = c.cellW > 0 ? c.cellW : area.fontSize * 0.62;
+        const ch = c.cellH > 0 ? c.cellH : area.fontSize * 1.35;
+        const across = !(name === "pane.split.down" || name === "pane.split.up");
+        // Each half loses the card's padding (18) and the new gap; going down
+        // the new pane brings a header too.
+        return across ? (w - area.gap) / 2 - 18 >= 12 * cw
+                      : (h - area.gap) / 2 - 18 - 36 >= 4 * ch;
     }
 
     function cardFor(blockId) {
@@ -617,6 +638,8 @@ Item {
             fontSize: area.fontSize
             leaderActive: area.leaderActive
             hoverFocus: !area.inputBlocked && !area.dragging
+            inputHeld: area.inputHeld
+            splitAllowed: name => area.splitRoom(blockId, name)
             canDock: area.canDock
             // Floating the only tiled pane would leave nothing to dock back into.
             canFloat: area.tiledCount > 1
