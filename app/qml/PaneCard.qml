@@ -17,6 +17,9 @@ Item {
     // Zoomed to fill the area. With its header hidden it gets a small
     // floating control to unzoom or close, as in Rex.
     property bool zoomed: false
+    // A zoomed floating pane fills the area: no moving or resizing it until
+    // it's unzoomed.
+    readonly property bool filling: zoomed && floatingPane
     // Its menu is up and has the keyboard (Escape closes it, not the shell).
     readonly property bool menuOpen: paneMenu.visible
     // The terminal's grid, for checks that can't wait on Rex's copy.
@@ -135,12 +138,13 @@ Item {
             cursorShape: pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
             onPressed: mouse => {
                 if (!card.focused) Workspace.focusBlock(card.blockId);
-                card.headerPressed(mapToItem(card.parent, mouse.x, mouse.y));
+                if (!card.filling) card.headerPressed(mapToItem(card.parent, mouse.x, mouse.y));
             }
             onPositionChanged: mouse => card.headerDragged(mapToItem(card.parent, mouse.x, mouse.y))
             onReleased: mouse => card.headerReleased(mapToItem(card.parent, mouse.x, mouse.y))
             onCanceled: card.headerCanceled()
-            onDoubleClicked: if (!card.floatingPane || card.canDock) card.act(card.floatingPane ? "pane.float" : "pane.zoom")
+            onDoubleClicked: if (card.filling || !card.floatingPane || card.canDock)
+                card.act(card.floatingPane && !card.filling ? "pane.float" : "pane.zoom")
         }
 
         // The glyph and title are the pane's handle. Hovering them shows a
@@ -237,8 +241,9 @@ Item {
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "copy"; restOpacity: 0.45
                 visible: card.floatingPane ? card.canDock : card.canFloat
                 onClicked: card.act("pane.float") }
-            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "maximize-2"; restOpacity: 0.45
-                visible: !card.floatingPane
+            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; restOpacity: 0.45
+                icon: card.filling ? "minimize-2" : "maximize-2"
+                visible: !card.floatingPane || card.filling
                 onClicked: card.act("pane.zoom") }
             IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "x"; restOpacity: 0.45
                 onClicked: card.act("pane.close") }
@@ -297,9 +302,12 @@ Item {
                 card.floatingPane
                     ? { title: "Dock Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", enabled: card.canDock, run: () => card.act("pane.float") }
                     : { title: "Float Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", enabled: card.canFloat, run: () => card.act("pane.float") },
-                card.floatingPane
-                    ? { title: "Minimize", icon: "minus", shortcut: "Ctrl+Alt+M", run: () => card.act("pane.minimize_floating") }
-                    : { title: "Zoom Pane", icon: "maximize-2", shortcut: "Ctrl+Shift+Enter", run: () => card.act("pane.zoom") },
+                ...(card.floatingPane
+                    ? [{ title: "Minimize", icon: "minus", shortcut: "Ctrl+Alt+M", run: () => card.act("pane.minimize_floating") }] : []),
+                // A zoomed floating pane can be unzoomed from here too.
+                ...(!card.floatingPane || card.filling
+                    ? [{ title: "Zoom Pane", icon: card.filling ? "minimize-2" : "maximize-2", shortcut: "Ctrl+Shift+Enter",
+                         run: () => card.act("pane.zoom") }] : []),
                 { separator: true },
                 { title: "Close Pane", icon: "x", shortcut: "Ctrl+Shift+W", run: () => card.act("pane.close") },
                 { title: "Reset Terminal", icon: "rotate-ccw", run: () => card.act("pane.reset") },
@@ -353,8 +361,8 @@ Item {
     }
     Item {
         anchors.fill: parent
-        visible: card.floatingPane
-        enabled: card.floatingPane
+        visible: card.floatingPane && !card.filling
+        enabled: visible
         Grip { edges: 1; x: -4; y: 12; width: 8; height: parent.height - 24 }
         Grip { edges: 4; x: parent.width - 4; y: 12; width: 8; height: parent.height - 24 }
         Grip { edges: 2; x: 12; y: -4; width: parent.width - 24; height: 8 }

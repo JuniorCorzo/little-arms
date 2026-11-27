@@ -74,6 +74,13 @@ Item {
     // A split's border, to drag: its rect and direction, and a block from each
     // side (Rex finds the split from any pair across it).
     readonly property string zoomedBlockId: activeWindow ? (activeWindow.zoomed_block_id || activeWindow.tiled_zoomed_block_id || "") : ""
+    // The zoomed pane is a floating one: it fills the area but is still
+    // floating, with a floating pane's controls.
+    readonly property bool zoomedFloating: {
+        if (!zoomedBlockId) return false;
+        const l = (activeWindow.layers || []).find(l => (l.blocks || []).some(b => b.block_id === zoomedBlockId));
+        return !!l && l.kind !== "tiled";
+    }
 
     function firstLeaf(node) {
         while (node && !node.block_id) node = node.split ? node.split.before : null;
@@ -619,7 +626,7 @@ Item {
             paneBlockId: blockId
             info: area.blocks[blockId] || ({})
             focused: blockId === area.focusedBlockId
-            floatingPane: floating
+            floatingPane: floating || (zoomed && area.zoomedFloating)
             zoomed: blockId === area.zoomedBlockId
             // Back to the pane once its menu closes, unless something else
             // took the keyboard meanwhile (the sidebar filter, say).

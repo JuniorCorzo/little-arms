@@ -114,7 +114,9 @@ Window {
         parkTimeout.stop();
         // Back to the field that had the keyboard (a sheet's address, say)
         // if it's still there; else to the panes.
+        // Not if something took the keyboard meanwhile (Settings, say).
         Qt.callLater(() => {
+            if (!keyPark.focus) return;
             if (p.restore && p.restore.visible && p.restore.enabled) p.restore.forceActiveFocus();
             else refocus();
         });
@@ -379,7 +381,9 @@ Window {
             if (tabs[i] && i !== at) parkKeyboard(Workspace.sessionId, tabs[i].window_id);
         } else if ((name === "session.next" || name === "session.previous") && sessions.length > 1) {
             parkKeyboard("", "");
-        } else if (name === "client.tab.new" || name === "session.new") {
+        } else if (name === "session.new"
+                   || (name === "client.tab.new" && !(args && args.session_id && args.session_id !== Workspace.sessionId))) {
+            // A tab made in another session doesn't show, so nothing waits.
             parkKeyboard("", "");
         }
         // A split needs room for a usable terminal on each side, judged from

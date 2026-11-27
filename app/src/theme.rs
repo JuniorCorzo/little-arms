@@ -505,6 +505,12 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
     for (k, v) in surfaces {
         obj.insert(k.into(), v.into());
     }
+    // A theme without its own selection color can resolve one that matches
+    // the background, which hides every selection. Use a shade of the text.
+    let selection = obj.get("selection").and_then(Value::as_str).unwrap_or("").to_string();
+    if parse_rgb(&selection).is_none() || contrast(&selection, &card) < 1.25 {
+        obj.insert("selection".into(), mix(&card, &fg, 0.22).into());
+    }
     // A glyph color for each palette tile, the way onAccent is for accent.
     let on_palette: Vec<Value> = obj["palette"]
         .as_array()
@@ -602,6 +608,25 @@ mod tests {
         assert_eq!(colors.get("background").map(String::as_str), Some("#ffffff"));
         std::fs::remove_dir_all(&copy).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn selection_never_matches_the_background() {
+        let selection = |bg: &str, fg: &str, sel: &str| {
+            let mut obj = Map::new();
+            for (k, v) in [("background", bg), ("darkBackground", bg), ("foreground", fg), ("accent", "#2671d9"),
+                           ("selection", sel)] {
+                obj.insert(k.into(), v.into());
+            }
+            obj.insert("palette".into(), Vec::<Value>::new().into());
+            derive_surfaces(&mut obj);
+            obj["selection"].as_str().unwrap().to_string()
+        };
+        let sel = selection("#ffffff", "#111111", "#ffffff");
+        assert!(contrast(&sel, "#ffffff") >= 1.25, "{sel}");
+        assert!(contrast(&sel, "#111111") >= 4.5, "{sel}");
+        // A real selection color stays.
+        assert_eq!(selection("#0e1116", "#e7edf3", "#2b3a55"), "#2b3a55");
     }
 
     #[test]
