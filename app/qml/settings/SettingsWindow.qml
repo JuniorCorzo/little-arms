@@ -34,6 +34,17 @@ Item {
         pageId = p;
         card.forceActiveFocus();
     }
+    // Keep the chosen page's row in view when the list scrolls (a short
+    // window), however it was chosen: click, keys or a command.
+    onPageIdChanged: Qt.callLater(revealPage)
+    function revealPage() {
+        const i = Schema.pages.findIndex(p => p.id === pageId);
+        if (i < 0 || !pageList) return;
+        const rowH = 30 + 2, top = i * rowH, bottom = top + 30;
+        if (top < pageList.contentY) pageList.contentY = top;
+        else if (bottom > pageList.contentY + pageList.height)
+            pageList.contentY = Math.max(0, bottom - pageList.height);
+    }
     function step(delta) {
         const i = Schema.pages.findIndex(p => p.id === pageId);
         const next = Math.max(0, Math.min(Schema.pages.length - 1, i + delta));

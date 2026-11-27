@@ -57,6 +57,12 @@ function tabStatus(window, blocks, isUnread) {
 // Every tab with activity, newest first within each state.
 function entries(sessions, blocks, includeIdle, isUnread) {
     var out = [];
+    // A label two sessions share (on different hosts) gets its host too.
+    var counts = {};
+    for (var k = 0; k < sessions.length; k++) {
+        var l = sessions[k].label || "untitled";
+        counts[l] = (counts[l] || 0) + 1;
+    }
     for (var i = 0; i < sessions.length; i++) {
         var s = sessions[i];
         var windows = s.windows || [];
@@ -66,7 +72,9 @@ function entries(sessions, blocks, includeIdle, isUnread) {
                 continue;
             out.push({
                 sessionId: s.session_id,
-                sessionLabel: s.label || "untitled",
+                sessionLabel: counts[s.label || "untitled"] > 1
+                    ? (s.label || "untitled") + " · " + (s.host_local ? "This Computer" : (s.host_label || "Remote host"))
+                    : (s.label || "untitled"),
                 windowId: windows[j].window_id,
                 blockId: top.blockId,
                 state: top.record.state,
