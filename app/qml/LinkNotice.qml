@@ -7,18 +7,27 @@ import LittleArms
 Rectangle {
     id: notice
     property string message: ""
+    // What fits a compact notice.
+    property string shortMessage: ""
     property string link: ""
     property bool failed: false
     property bool shown: false
 
-    function forwarded(hostLabel, original, url) {
-        const target = original.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
-        show(false, "Forwarding " + target + " from " + hostLabel, url);
+    // host:port of a URL: past the scheme and any user, up to the path,
+    // query or fragment.
+    function authority(url) {
+        const rest = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+        const hostport = rest.split(/[\/?#]/)[0];
+        return hostport.slice(hostport.lastIndexOf("@") + 1);
     }
-    function failure(text) { show(true, text, ""); }
-    function show(isError, text, url) {
+    function forwarded(hostLabel, original, url) {
+        show(false, "Forwarding " + authority(original) + " from " + hostLabel, "Forwarded", url);
+    }
+    function failure(text) { show(true, text, "Can't open", ""); }
+    function show(isError, text, short, url) {
         failed = isError;
         message = text;
+        shortMessage = short;
         link = url;
         copiedTimer.stop();
         shown = true;
@@ -28,7 +37,7 @@ Rectangle {
     // The widest it may be; Main sizes it to the pane area it centers on.
     property real maxWidth: 400
     // Too narrow for the Copy Link label: an icon does instead.
-    readonly property bool compact: maxWidth < 240
+    readonly property bool compact: maxWidth < 300
     width: Math.max(0, Math.min(row.implicitWidth + 28, maxWidth))
     clip: true
     height: 34
@@ -39,7 +48,7 @@ Rectangle {
     opacity: shown ? 1 : 0
     // A pane too narrow for even the buttons skips the notice; the link
     // still opened.
-    visible: opacity > 0.01 && maxWidth >= 110
+    visible: opacity > 0.01 && maxWidth >= 150
     Behavior on opacity { NumberAnimation { duration: Style.ms(160) } }
 
     Timer {
@@ -60,6 +69,8 @@ Rectangle {
         x: 14
         spacing: 8
         Icon {
+            id: lead
+            visible: !notice.compact
             anchors.verticalCenter: parent.verticalCenter
             name: notice.failed ? "circle-alert" : "link"
             size: 14
@@ -69,11 +80,11 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             // Whatever the icon, buttons and gaps leave of the widest it may be.
             width: Math.max(0, Math.min(implicitWidth,
-                   notice.maxWidth - 28 - 22 - (copy.visible ? copy.width + 8 : 0) - close.width - 8))
-            text: notice.message
+                   notice.maxWidth - 28 - (lead.visible ? 22 : 0) - (copy.visible ? copy.width + 8 : 0) - close.width - 8))
+            text: notice.compact ? notice.shortMessage : notice.message
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            color: Style.t.text
+            color: notice.compact && notice.failed ? Style.t.palette[1] : Style.t.text
             font.family: Style.uiFont
             font.pixelSize: 12
             renderType: Text.NativeRendering
