@@ -70,6 +70,28 @@ fn main() {
         println!("cargo::rustc-link-arg=-Wl,-rpath,{}", vt_lib.display());
         println!("cargo::rustc-link-lib=ghostty-vt");
     }
+    // xkbcommon and wayland-client, for reading the compositor's keymap
+    // (cpp/xkb_keymap.cpp). Both come with qt6-wayland.
+    let mut system_includes = Vec::new();
+    for lib in ["xkbcommon", "wayland-client"] {
+        let flags = |arg: &str| {
+            let out = std::process::Command::new("pkg-config")
+                .args([arg, lib])
+                .output()
+                .unwrap_or_else(|e| panic!("can't run pkg-config for {lib}: {e}"));
+            assert!(out.status.success(), "pkg-config can't find {lib}: install it (libxkbcommon, wayland)");
+            String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+        };
+        for flag in flags("--libs") {
+            if let Some(dir) = flag.strip_prefix("-L") {
+                println!("cargo::rustc-link-search=native={dir}");
+            } else if let Some(name) = flag.strip_prefix("-l") {
+                println!("cargo::rustc-link-lib={name}");
+            }
+        }
+        system_includes.extend(flags("--cflags-only-I").into_iter().filter_map(|f| f.strip_prefix("-I").map(str::to_owned)));
+    }
+    println!("cargo::rerun-if-env-changed=PKG_CONFIG_PATH");
     for f in QML.iter().chain(SINGLETONS).chain(JS) {
         println!("cargo::rerun-if-changed={f}");
     }
@@ -88,11 +110,12 @@ fn main() {
         .qrc_resources(JS.iter().copied())
         .qrc_resources(glyphs.iter().map(String::as_str))
         .files(["src/integrations.rs", "src/platform.rs", "src/terminal_ffi.rs", "src/theme.rs", "src/workspace.rs"])
-        .cpp_files(["cpp/kitty_images.cpp", "cpp/link_detect.cpp", "cpp/notifier.cpp", "cpp/platform.cpp", "cpp/terminal_core.cpp", "cpp/terminal_item.cpp"])
+        .cpp_files(["cpp/kitty_images.cpp", "cpp/link_detect.cpp", "cpp/notifier.cpp", "cpp/platform.cpp", "cpp/terminal_core.cpp", "cpp/terminal_item.cpp", "cpp/xkb_keymap.cpp"])
         .cpp_file(CppFile::from("cpp/notifier.h").moc_arguments(MocArguments::default().uri("LittleArms")))
         .cpp_file(CppFile::from("cpp/terminal_item.h").moc_arguments(MocArguments::default().uri("LittleArms")))
         .include_dir("cpp");
     // GHOSTTY_STATIC only changes symbol visibility on Windows; Linux
     // headers work the same for the static library.
+    let builder = system_includes.iter().fold(builder, |b, dir| b.include_dir(dir));
     builder.include_dir(vt_dir.join("include")).build();
 }

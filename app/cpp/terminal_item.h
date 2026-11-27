@@ -221,7 +221,8 @@ private:
 
     bool m_hovering = false;
     bool m_ctrlHeld = false;
-    // Each scancode's character with no modifiers, as the layout typed it.
+    // Each scancode's character with no modifiers, as the layout typed it,
+    // for when there's no keymap to ask (XCB, offscreen).
     QHash<quint32, char32_t> m_levelZero;
     QPointF m_hoverPos;
     QString m_linkUrl;

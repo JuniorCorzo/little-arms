@@ -1,6 +1,7 @@
 #include "terminal_item.h"
 #include "kitty_images.h"
 #include "link_detect.h"
+#include "xkb_keymap.h"
 
 #include <QClipboard>
 #include <QFontMetricsF>
@@ -1242,20 +1243,43 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     // XKB mask, where LevelThree is Mod5, as it is in X's state.
     constexpr quint32 mod5Mask = 0x80;
     const bool altGr = (event->modifiers() & Qt::GroupSwitchModifier) || (event->nativeModifiers() & mod5Mask);
-    // What each key types with no modifiers, the layout's level-zero
-    // character, for AltGr chords to report instead of their symbol.
-    if (typesChar && evdev && !mods && !altGr && !keypad)
-        m_levelZero.insert(evdev, QChar::toLower(char32_t(rawText.toUcs4().value(0))));
 
-    // The layout's character for the key with no modifiers, as Ghostty
-    // reads it from the keymap: on QWERTZ, Shift+Z and Alt+Z are z, though
-    // the physical key is US Y. Alt leaves the character alone, and Shift
-    // on a letter only changes its case (Caps Lock can flip it either way).
-    // Shift on anything else (? from ß) hides the unshifted character, so
-    // that falls back to the US one. So does AltGr, unless the key has
-    // typed on its own already.
+    // Whether this event's scancode is the key that made it. A virtual
+    // keyboard (wtype, remote input) can map any keycode to anything. With
+    // the keymap, the key's name and characters say; without one, text with
+    // no scancode, or on a key that never types, is the tell. Either way it
+    // goes for this event alone. A key missing from the tables above is no
+    // such sign: it may be one they don't know.
+    XkbKeymap &keymap = XkbKeymap::instance();
+    const char32_t typed = typesChar ? char32_t(rawText.toUcs4().value(0)) : 0;
+    bool scancodeTrusted = true;
+    switch (keypad ? XkbKeymap::Trust::Trusted : keymap.scancodeTrust(evdev, typed)) {
+    case XkbKeymap::Trust::Trusted: break;
+    case XkbKeymap::Trust::Untrusted: scancodeTrusted = false; break;
+    case XkbKeymap::Trust::NoKeymap: scancodeTrusted = !(typesChar && (evdev == 0 || neverTypesCharacter(evdev))); break;
+    }
+
+    // The layout's character for the key with no modifiers, Kitty's primary
+    // key code. Ghostty reads it from level zero of the active layout in the
+    // keymap, and so does this when there is one: z for Shift+Z, Alt+Z and
+    // AltGr+Z on QWERTZ, ß for Shift+ß on German, é for AltGr+2 on French.
+    // Keys with no character there (Escape, a dead key) go by the guesses
+    // below, as do keypad keys, whose level zero Num Lock turns around.
+    const char32_t keymapUnshifted = (scancodeTrusted && !keypad) ? keymap.levelZero(evdev) : 0;
+    const bool fromKeymap = keymapUnshifted >= 0x20 && keymapUnshifted != 0x7f;
+
+    // Without a keymap, guess. Each key's character with no modifiers, for
+    // AltGr chords to report instead of their symbol.
+    if (!fromKeymap && typesChar && evdev && !mods && !altGr && !keypad)
+        m_levelZero.insert(evdev, QChar::toLower(typed));
+    // Alt leaves the character alone, and Shift on a letter only changes its
+    // case (Caps Lock can flip it either way). Shift on anything else (? from
+    // ß) hides the unshifted character, so that falls back to the US one. So
+    // does AltGr, unless the key has typed on its own already.
     uint32_t unshifted = usUnshifted(evdev);
-    if (altGr) {
+    if (fromKeymap) {
+        unshifted = keymapUnshifted;
+    } else if (altGr) {
         unshifted = m_levelZero.value(evdev, unshifted);
     } else if (!text.isEmpty()) {
         const char32_t first = char32_t(text.toUcs4().value(0));
@@ -1266,35 +1290,26 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         unshifted = char32_t('a' + (event->key() - Qt::Key_A));
     }
 
-    // Trust the scancode only when it agrees with what the key typed: a
-    // virtual keyboard (wtype, remote input) can map any keycode to anything.
     const char *name = physicalKeyName(evdev);
     // The layout's ASCII character for a Ctrl chord, which Rex makes the
     // control byte from.
     char32_t ctrlChar = 0;
     const bool physicalPrintable = typesCharacter(evdev);
-    // Once a printable character arrives with no scancode, or on a key that
-    // never types one, the keymap is virtual (wtype, remote input) and
-    // scancodes mean nothing for the chords that follow. A key missing from
-    // the tables above is no such sign: it may be one they don't know.
-    static bool scancodesUntrusted = false;
-    if (typesChar && !keypad && (evdev == 0 || neverTypesCharacter(evdev)))
-        scancodesUntrusted = true;
     if (keypad) {
         name = keypad;
-    } else if (typesChar && !physicalPrintable) {
-        name = keyForChar(rawText.toUcs4().value(0));
+    } else if (typesChar && (!physicalPrintable || !scancodeTrusted)) {
+        name = keyForChar(typed);
     } else if (!typesChar) {
         if (const char *logical = logicalKeyName(event->key()); logical && (physicalPrintable || std::strcmp(name, "unidentified") == 0))
             name = logical;
         else if (event->key() >= Qt::Key_A && event->key() <= Qt::Key_Z) {
             // Ctrl+letter types no text; check the scancode against the letter.
             const char32_t letter = char32_t('a' + (event->key() - Qt::Key_A));
-            if (scancodesUntrusted || !physicalPrintable)
+            if (!scancodeTrusted || !physicalPrintable)
                 name = keyForChar(letter);
             // The layout's letter, not the physical key's: on QWERTZ the key
             // in US Y's place is Z, and Ctrl+Z there must send ^Z.
-            if (!altGr)
+            if (!altGr && !fromKeymap)
                 unshifted = letter;
             ctrlChar = (mods & Qt::ShiftModifier) ? letter - 'a' + 'A' : letter;
         }
@@ -1307,9 +1322,9 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     if (!keypad && !ctrlChar && (mods & Qt::ControlModifier) && qtKey > 0x20 && qtKey < 0x7f
         && !(qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z)) {
         ctrlChar = char32_t(qtKey);
-        if (scancodesUntrusted || !physicalPrintable)
+        if (!scancodeTrusted || !physicalPrintable)
             name = keyForChar(ctrlChar);
-        if (!(mods & (Qt::ShiftModifier | Qt::AltModifier)) && !altGr)
+        if (!(mods & (Qt::ShiftModifier | Qt::AltModifier)) && !altGr && !fromKeymap)
             unshifted = ctrlChar;
     }
     if (typesChar && unshifted == 0 && !altGr)
