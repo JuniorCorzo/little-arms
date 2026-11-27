@@ -139,7 +139,11 @@ impl Link {
             return v4.is_loopback() || v4.is_unspecified();
         }
         if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-            return v6.parse::<Ipv6Addr>().is_ok_and(|a| a.is_loopback() || a.is_unspecified());
+            // An IPv4-mapped address ([::ffff:127.0.0.1]) is the IPv4 one.
+            return v6.parse::<Ipv6Addr>().is_ok_and(|a| match a.to_ipv4_mapped() {
+                Some(v4) => v4.is_loopback() || v4.is_unspecified(),
+                None => a.is_loopback() || a.is_unspecified(),
+            });
         }
         false
     }
@@ -150,7 +154,11 @@ impl Link {
     fn target(&self) -> String {
         // An IPv4 address in any form a browser reads (127.1, 0x7f.0.0.1)
         // as the dotted one, which the remote resolves the same way.
-        let dotted = ipv4_of(&self.host).map(|a| a.to_string());
+        let dotted = ipv4_of(&self.host)
+            .or_else(|| {
+                self.host.strip_prefix('[')?.strip_suffix(']')?.parse::<Ipv6Addr>().ok()?.to_ipv4_mapped()
+            })
+            .map(|a| a.to_string());
         let host = match dotted.as_deref().unwrap_or(self.host.as_str()) {
             "0.0.0.0" => "localhost",
             h if h.strip_prefix('[').and_then(|h| h.strip_suffix(']')).and_then(|a| a.parse::<Ipv6Addr>().ok())
@@ -379,6 +387,9 @@ mod tests {
         assert!(link.is_local_web());
         assert_eq!(link.target(), "localhost:3000");
         assert_eq!(link.rewrite("http://%6cocalHost:3000/a?b=1", "localhost:9"), "http://localhost:9/a?b=1");
+        let link = Link::parse("http://[::ffff:127.0.0.1]:3000/x").unwrap();
+        assert!(link.is_local_web());
+        assert_eq!(link.target(), "127.0.0.1:3000");
         let link = Link::parse("http://127.1:3000/x").unwrap();
         assert!(link.is_local_web());
         assert_eq!(link.target(), "127.0.0.1:3000");

@@ -406,6 +406,14 @@ Item {
         Workspace.focusBlock(blockId);
     }
 
+    // Drop `key`'s repeats in every terminal until it's released.
+    function swallowHeldKey(key) {
+        for (let i = 0; i < repeater.count; i++) {
+            const c = repeater.itemAt(i);
+            if (c) { c.swallowHeldKey(key); return; }
+        }
+    }
+
     // For Rex-side checks on a pane that hasn't reported its grid yet.
     // In cells of the panes on screen (their font and pixel snapping), so
     // the estimate needs no pixel ratio.
@@ -1064,8 +1072,8 @@ Item {
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
                         onClicked: mouse => {
                             if (mouse.button === Qt.MiddleButton) {
-                                Workspace.call("block.close", JSON.stringify({ session_id: Workspace.sessionId,
-                                    block_id: chip.modelData.blockId, undoable: true }));
+                                // As Close Pane, so Undo Close knows its host.
+                                Nav.run("pane.close", { block_id: chip.modelData.blockId });
                                 return;
                             }
                             Workspace.call("session.set_layer_state", JSON.stringify({ session_id: Workspace.sessionId,

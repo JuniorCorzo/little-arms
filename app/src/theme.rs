@@ -335,7 +335,12 @@ fn read_tokens() -> Value {
             // foreground otherwise, so every bright color comes out the same
             // gray.
             let defined = defined_color_keys(&theme.join("colors.toml"));
-            let has = |k: &str| defined.contains(k);
+            // Omarchy's own names for magenta count too.
+            let has = |k: &str| {
+                defined.contains(k)
+                    || (k == "magenta" && defined.contains("purple"))
+                    || (k == "bright_magenta" && defined.contains("bright_purple"))
+            };
             let palette: Vec<Value> = order
                 .iter()
                 .enumerate()

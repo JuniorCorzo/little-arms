@@ -441,12 +441,47 @@ struct RootNode : QSGTransformNode {
 
 } // namespace
 
+namespace {
+// A key the leader (or the paste question) consumed keeps repeating while
+// held, and its repeats would land wherever the keyboard went next: a
+// rename field it opened, a window shortcut. The whole application drops
+// them until the key is released or pressed again.
+class HeldKeyFilter : public QObject
+{
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        const QEvent::Type type = event->type();
+        if (type != QEvent::KeyPress && type != QEvent::KeyRelease && type != QEvent::ShortcutOverride)
+            return QObject::eventFilter(watched, event);
+        auto *key = static_cast<QKeyEvent *>(event);
+        const int held = TerminalItem::s_swallowedKey;
+        if (held == 0 || key->key() != held)
+            return QObject::eventFilter(watched, event);
+        if (key->isAutoRepeat() && type != QEvent::KeyRelease) {
+            // Taken, so no shortcut or item sees it.
+            event->accept();
+            return true;
+        }
+        if (!key->isAutoRepeat() && type != QEvent::ShortcutOverride)
+            TerminalItem::s_swallowedKey = 0;
+        return QObject::eventFilter(watched, event);
+    }
+};
+}
+
 TerminalItem::TerminalItem(QQuickItem *parent)
     : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
     setFlag(ItemAcceptsInputMethod);
     setFlag(ItemIsFocusScope, false);
+    static bool heldKeyFilter = false;
+    if (!heldKeyFilter && qApp) {
+        qApp->installEventFilter(new HeldKeyFilter(qApp));
+        heldKeyFilter = true;
+    }
     setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
     // Any-event mouse tracking (mode 1003) wants motion with no button held.
     setAcceptHoverEvents(true);

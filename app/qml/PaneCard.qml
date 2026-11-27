@@ -96,6 +96,7 @@ Item {
     }
     // Input sent for the terminal from outside it (the leader's Ctrl+Space
     // passthrough): back to the live view, selection cleared, as typing.
+    function swallowHeldKey(key) { term.swallowHeldKey(key); }
     function typedElsewhere() {
         term.clearSelection();
         term.userInput();

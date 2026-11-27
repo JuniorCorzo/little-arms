@@ -134,7 +134,7 @@ Window {
         // Back to the field that had the keyboard (a sheet's address, say)
         // if it's still there, and the new tab's pane leaves it there;
         // else to the panes.
-        if (p.restore && p.restore.visible && p.restore.enabled) {
+        if (p.restore && p.restore.visible && p.restore.enabled && !inClosedOverlay(p.restore)) {
             p.restore.forceActiveFocus();
             restoreHold.restart();
         } else {
@@ -142,6 +142,18 @@ Window {
         }
     }
     Timer { id: restoreHold; interval: 150 }
+    // Inside an overlay that has closed (or is fading out): the palette a
+    // session switch dismissed, say.
+    function inClosedOverlay(item) {
+        for (let p = item; p; p = p.parent) {
+            if (p === commandPalette) return !commandPalette.open;
+            if (p === settingsWindow) return !settingsWindow.open;
+            if (p === hostSheet) return !hostSheet.open;
+            if (p === sessionPicker) return !sessionPicker.visible;
+            if (p === pasteConfirm) return !pasteConfirm.open;
+        }
+        return false;
+    }
     Binding { target: Nav; property: "pending"; value: root.switchPending }
     Connections {
         target: Nav
@@ -581,7 +593,11 @@ Window {
     PaneArea {
         id: panes
         // Only while the pane it was approved for is still there.
-        confirmPaste: (text, go, blockId, reason) => pasteConfirm.ask(text, key => { if (panes.cardFor(blockId)) go(key); }, reason)
+        confirmPaste: (text, go, blockId, reason) => pasteConfirm.ask(text, key => {
+            // The held key's repeats go nowhere, pasted or not.
+            if (key) panes.swallowHeldKey(key);
+            if (panes.cardFor(blockId)) go(key);
+        }, reason)
         refusePaste: message => linkNotice.failure(message, "Too big to paste")
         readonly property real sideInset: root.sidebarShown ? sidebar.width : Style.gap
         x: root.sidebarShown && root.layoutMode === "left" ? sidebar.width : Style.gap
