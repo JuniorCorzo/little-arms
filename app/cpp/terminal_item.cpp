@@ -132,7 +132,9 @@ const char *keypadKeyName(int key)
     case Qt::Key_7: return "numpad_7";
     case Qt::Key_8: return "numpad_8";
     case Qt::Key_9: return "numpad_9";
-    case Qt::Key_Period: case Qt::Key_Comma: return "numpad_decimal";
+    case Qt::Key_Period: return "numpad_decimal";
+    // KP_Separator, the keypad's comma on layouts like German.
+    case Qt::Key_Comma: return "numpad_separator";
     case Qt::Key_Plus: return "numpad_add";
     case Qt::Key_Minus: return "numpad_subtract";
     case Qt::Key_Asterisk: return "numpad_multiply";
@@ -1118,17 +1120,28 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         layout.beginLayout();
         layout.createLine().setPosition(QPointF(0, 0));
         layout.endLayout();
+        const qreal x = preeditX();
         auto *bg = window()->createRectangleNode();
-        bg->setRect(QRectF(m_cursorPos.x(), m_cursorPos.y(), layout.boundingRect().width(), m_cellHeight));
+        bg->setRect(QRectF(x, m_cursorPos.y(), layout.boundingRect().width(), m_cellHeight));
         bg->setColor(defaultBg);
         root->cursor->appendChildNode(bg);
         auto *text = window()->createTextNode();
         text->setRenderType(QSGTextNode::NativeRendering);
         text->setColor(defaultFg);
-        text->addTextLayout(QPointF(m_cursorPos.x(), m_cursorPos.y() + textTop), &layout);
+        text->addTextLayout(QPointF(x, m_cursorPos.y() + textTop), &layout);
         root->cursor->appendChildNode(text);
     }
     return root;
+}
+
+// Where the preedit starts: at the cursor, moved left as far as it takes
+// to fit in the pane, so composing at the right edge stays readable.
+qreal TerminalItem::preeditX() const
+{
+    if (m_preedit.isEmpty())
+        return m_cursorPos.x();
+    const qreal w = QFontMetricsF(m_font).horizontalAdvance(m_preedit);
+    return std::max<qreal>(0, std::min<qreal>(m_cursorPos.x(), width() - w));
 }
 
 static bool debugInput()
@@ -1308,7 +1321,8 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
     case Qt::ImEnabled:
         return true;
     case Qt::ImCursorRectangle:
-        return QRectF(m_cursorPos, QSizeF(m_cellWidth, m_cellHeight));
+        // Follows the preedit when it's moved left to fit.
+        return QRectF(QPointF(preeditX(), m_cursorPos.y()), QSizeF(m_cellWidth, m_cellHeight));
     case Qt::ImFont:
         return m_font;
     case Qt::ImHints:

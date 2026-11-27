@@ -140,6 +140,7 @@ protected:
     void focusOutEvent(QFocusEvent *event) override;
 
 private:
+    qreal preeditX() const;
     void updateMetrics();
     void updateGrid();
     void releaseCore();
