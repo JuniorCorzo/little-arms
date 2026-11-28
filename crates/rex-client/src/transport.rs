@@ -39,40 +39,38 @@ impl Endpoint {
         if a.is_empty() {
             return Err(Error::Protocol("empty address".into()));
         }
-        if let Some(path) = a.strip_prefix("unix://") {
-            return Ok(vec![Endpoint::Unix(PathBuf::from(path))]);
-        }
         if a.starts_with('/') {
             return Ok(vec![Endpoint::Unix(PathBuf::from(a))]);
         }
-        if let Some(rest) = a.strip_prefix("ssh://") {
-            return Ok(vec![parse_ssh(rest)?]);
-        }
-        for scheme in ["https://", "http://", "wss://", "ws://"] {
-            if let Some(rest) = a.strip_prefix(scheme) {
-                if rest.contains(['?', '#']) {
-                    return Err(Error::Protocol(format!("endpoint {a} must not include a query or fragment")));
+        if let Some((scheme, rest)) = a.split_once("://") {
+            return match scheme.to_ascii_lowercase().as_str() {
+                "unix" => Ok(vec![Endpoint::Unix(PathBuf::from(rest))]),
+                "ssh" => Ok(vec![parse_ssh(rest)?]),
+                s @ ("https" | "http" | "wss" | "ws") => {
+                    if rest.contains(['?', '#']) {
+                        return Err(Error::Protocol(format!("endpoint {a} must not include a query or fragment")));
+                    }
+                    let (authority, raw_path) = match rest.find('/') {
+                        Some(i) => (&rest[..i], &rest[i..]),
+                        None => (rest, ""),
+                    };
+                    if authority.is_empty() {
+                        return Err(Error::Protocol(format!("no host in {a}")));
+                    }
+                    let (account, bare) = split_web_authority(authority)?;
+                    // Validate bracketed IPv6 zone escaping if present.
+                    let _ = parse_web_connect_target(bare, matches!(s, "https" | "wss"))?;
+                    let prefix = normalize_web_path(raw_path)?;
+                    let tls = matches!(s, "https" | "wss");
+                    let auth = match account {
+                        Some(acct) => format!("{acct}@{bare}"),
+                        None => bare.to_string(),
+                    };
+                    let base = format!("{}://{auth}{prefix}", if tls { "https" } else { "http" });
+                    Ok(vec![Endpoint::Web { base }])
                 }
-                let (authority, raw_path) = match rest.find('/') {
-                    Some(i) => (&rest[..i], &rest[i..]),
-                    None => (rest, ""),
-                };
-                if authority.is_empty() {
-                    return Err(Error::Protocol(format!("no host in {a}")));
-                }
-                let (account, bare) = split_web_authority(authority)?;
-                let prefix = normalize_web_path(raw_path)?;
-                let tls = scheme.starts_with("https") || scheme.starts_with("wss");
-                let auth = match account {
-                    Some(acct) => format!("{acct}@{bare}"),
-                    None => bare.to_string(),
-                };
-                let base = format!("{}://{auth}{prefix}", if tls { "https" } else { "http" });
-                return Ok(vec![Endpoint::Web { base }]);
-            }
-        }
-        if a.contains("://") {
-            return Err(Error::Protocol(format!("unsupported address {a}")));
+                _ => Err(Error::Protocol(format!("unsupported address {a}"))),
+            };
         }
         if a.contains(['/', '?', '#']) {
             return Err(Error::Protocol(format!("bare host {a} must not include a path, query, or fragment")));
@@ -212,20 +210,15 @@ impl Endpoint {
                 // An ACCOUNT@ prefix selects a login-server account via the
                 // `rex.as.<account>` WebSocket subprotocol, matching `rex -S`.
                 let (account, bare) = split_web_authority(authority)?;
-                let host = match bare.strip_prefix('[') {
-                    Some(v6) => v6.split(']').next().unwrap_or(v6).to_string(),
-                    None if has_port(bare) => bare.rsplit_once(':').map_or(bare, |(h, _)| h).to_string(),
-                    None => bare.to_string(),
-                };
-                let addr = if has_port(bare) { bare.to_string() } else { format!("{bare}:{}", if tls { 443 } else { 80 }) };
-                let tcp = tokio::time::timeout(std::time::Duration::from_secs(8), TcpStream::connect(&addr))
+                let target = parse_web_connect_target(bare, tls)?;
+                let tcp = tokio::time::timeout(std::time::Duration::from_secs(8), connect_web_target(&target))
                     .await
-                    .map_err(|_| Error::Protocol(format!("timed out reaching {addr}")))??;
-                let url = format!("{}://{bare}{prefix}{path}", if tls { "wss" } else { "ws" });
+                    .map_err(|_| Error::Protocol(format!("timed out reaching {}", target.http_hostport)))??;
+                let url = format!("{}://{}{prefix}{path}", if tls { "wss" } else { "ws" }, target.http_hostport);
                 if tls {
                     let connector = native_tls::TlsConnector::new().map_err(|e| Error::Protocol(format!("tls: {e}")))?;
                     let connector = tokio_native_tls::TlsConnector::from(connector);
-                    let stream = connector.connect(&host, tcp).await.map_err(|e| Error::Protocol(format!("tls: {e}")))?;
+                    let stream = connector.connect(&target.tls_host, tcp).await.map_err(|e| Error::Protocol(format!("tls: {e}")))?;
                     (Box::new(stream), url, account)
                 } else {
                     (Box::new(tcp), url, account)
@@ -390,6 +383,108 @@ fn split_web_authority(authority: &str) -> Result<(Option<String>, &str)> {
         return Err(Error::Protocol(format!("endpoint {authority} account must be a non-empty passwd-style name")));
     }
     Ok((Some(acct), bare))
+}
+
+enum WebDialAddr {
+    HostPort(String, u16),
+    Ipv6 { ip: std::net::Ipv6Addr, port: u16, zone: Option<String> },
+}
+
+struct WebConnectTarget {
+    /// Address to dial via TCP (resolving named IPv6 zones through `if_nametoindex`).
+    dial: WebDialAddr,
+    /// Hostname/IP for TLS SNI (no brackets, no zone ID).
+    tls_host: String,
+    /// `host[:port]` for the WebSocket URL / HTTP `Host` header (RFC 6874: no zone ID).
+    http_hostport: String,
+}
+
+#[cfg(unix)]
+fn resolve_ipv6_zone(zone: &str) -> Result<u32> {
+    if let Ok(idx) = zone.parse::<u32>() {
+        return Ok(idx);
+    }
+    unsafe extern "C" {
+        fn if_nametoindex(ifname: *const std::ffi::c_char) -> u32;
+    }
+    let cname = std::ffi::CString::new(zone)
+        .map_err(|_| Error::Protocol(format!("invalid network interface {zone:?}")))?;
+    // SAFETY: `cname` is a valid NUL-terminated string for the duration of the call.
+    let idx = unsafe { if_nametoindex(cname.as_ptr()) };
+    if idx == 0 {
+        return Err(Error::Protocol(format!("unknown network interface {zone:?}")));
+    }
+    Ok(idx)
+}
+
+async fn connect_web_target(target: &WebConnectTarget) -> Result<TcpStream> {
+    match &target.dial {
+        WebDialAddr::HostPort(host, port) => Ok(TcpStream::connect((host.as_str(), *port)).await?),
+        WebDialAddr::Ipv6 { ip, port, zone } => {
+            let scope_id = match zone {
+                Some(z) => resolve_ipv6_zone(z)?,
+                None => 0,
+            };
+            let addr = std::net::SocketAddr::V6(std::net::SocketAddrV6::new(*ip, *port, 0, scope_id));
+            Ok(TcpStream::connect(addr).await?)
+        }
+    }
+}
+
+fn parse_web_connect_target(bare: &str, tls: bool) -> Result<WebConnectTarget> {
+    let default_port = if tls { 443 } else { 80 };
+    if let Some(after) = bare.strip_prefix('[') {
+        let Some((inside, rest)) = after.split_once(']') else {
+            return Err(Error::Protocol(format!("unclosed '[' in {bare}")));
+        };
+        let (port, explicit_port) = if rest.is_empty() {
+            (default_port, None)
+        } else if let Some(p) = rest.strip_prefix(':') {
+            let parsed = parse_ssh_port(p)?;
+            (parsed, Some(p))
+        } else {
+            return Err(Error::Protocol(format!("unexpected characters after ']' in {bare}")));
+        };
+        let (ip_part, zone) = match inside.split_once('%') {
+            Some((ip, raw_zone)) => {
+                // RFC 6874 encodes `%` in IPv6 zone IDs as `%25` (e.g. `[::1%25lo]`).
+                let zone = match raw_zone.strip_prefix("25") {
+                    Some(encoded) if !encoded.is_empty() => percent_decode(encoded)?,
+                    Some(_) => return Err(Error::Protocol(format!("empty IPv6 zone in {bare}"))),
+                    None if !raw_zone.is_empty() => raw_zone.to_string(),
+                    None => return Err(Error::Protocol(format!("empty IPv6 zone in {bare}"))),
+                };
+                (ip, Some(zone))
+            }
+            None => (inside, None),
+        };
+        let ip: std::net::Ipv6Addr =
+            ip_part.parse().map_err(|_| Error::Protocol(format!("invalid IPv6 address {ip_part:?}")))?;
+        let http_hostport = match explicit_port {
+            Some(p) => format!("[{ip_part}]:{p}"),
+            None => format!("[{ip_part}]"),
+        };
+        return Ok(WebConnectTarget {
+            dial: WebDialAddr::Ipv6 { ip, port, zone },
+            tls_host: ip_part.to_string(),
+            http_hostport,
+        });
+    }
+    let (host, port) = if has_port(bare) {
+        let (h, p) = bare.rsplit_once(':').unwrap();
+        let parsed = parse_ssh_port(p)?;
+        (h, parsed)
+    } else {
+        (bare, default_port)
+    };
+    if host.is_empty() {
+        return Err(Error::Protocol(format!("no host in {bare}")));
+    }
+    Ok(WebConnectTarget {
+        dial: WebDialAddr::HostPort(host.to_string(), port),
+        tls_host: host.to_string(),
+        http_hostport: bare.to_string(),
+    })
 }
 
 fn has_port(hostport: &str) -> bool {
@@ -879,6 +974,72 @@ mod tests {
             assert_eq!(seen[1], ("/edge/sub/api/control".into(), "rex.control.v1,rex.as.r96".into(), format!("127.0.0.1:{port}"), false));
             assert_eq!(seen[2], ("/team%20one/api/control".into(), "rex.control.v1".into(), format!("127.0.0.1:{port}"), false));
             assert_eq!(seen[3], ("/caf%C3%A9/api/control".into(), "rex.control.v1".into(), format!("127.0.0.1:{port}"), false));
+        });
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn connects_ipv6_zone_and_uppercase_schemes() {
+        assert_eq!(
+            Endpoint::parse("HTTP://127.0.0.1:7297/edge").unwrap(),
+            vec![Endpoint::Web { base: "http://127.0.0.1:7297/edge".into() }]
+        );
+        assert_eq!(
+            Endpoint::parse("HTTPS://rex.tail1.ts.net/edge/").unwrap(),
+            vec![Endpoint::Web { base: "https://rex.tail1.ts.net/edge".into() }]
+        );
+        assert_eq!(
+            Endpoint::parse("SSH://me@box:2222/run/rex.sock").unwrap(),
+            vec![Endpoint::Ssh { target: "me@box".into(), port: Some(2222), socket: Some("/run/rex.sock".into()) }]
+        );
+        assert_eq!(
+            Endpoint::parse("UNIX:///tmp/x.sock").unwrap(),
+            vec![Endpoint::Unix("/tmp/x.sock".into())]
+        );
+        assert!(Endpoint::address_looks_open("HTTP://[2001:db8::1]:7297/edge"));
+        assert!(!Endpoint::address_looks_open("http://[::1%25lo]:7297/edge"));
+        assert!(Endpoint::parse("http://[::1%25]:7297").is_err());
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut seen = Vec::new();
+                for _ in 0..2 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut seen_path = String::new();
+                    let mut seen_host = String::new();
+                    let _ws = tokio_tungstenite::accept_hdr_async(
+                        stream,
+                        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                         mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                            seen_path = req.uri().path().to_string();
+                            seen_host = req
+                                .headers()
+                                .get("host")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            resp.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                            Ok(resp)
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    seen.push((seen_path, seen_host));
+                }
+                seen
+            });
+
+            let ep1 = Endpoint::parse(&format!("http://[::1%25lo]:{port}/edge")).unwrap().remove(0);
+            let _c1 = ep1.websocket("/api/control", "rex.control.v1").await.unwrap();
+            let ep2 = Endpoint::parse(&format!("HTTP://[::1]:{port}/edge")).unwrap().remove(0);
+            let _c2 = ep2.websocket("/api/control", "rex.control.v1").await.unwrap();
+
+            let seen = server.await.unwrap();
+            assert_eq!(seen[0], ("/edge/api/control".into(), format!("[::1]:{port}")));
+            assert_eq!(seen[1], ("/edge/api/control".into(), format!("[::1]:{port}")));
         });
     }
 }
