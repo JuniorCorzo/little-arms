@@ -54,6 +54,7 @@ impl Endpoint {
                 if host.is_empty() {
                     return Err(Error::Protocol(format!("no host in {a}")));
                 }
+                split_web_authority(host)?;
                 let tls = scheme.starts_with("https") || scheme.starts_with("wss");
                 let base = format!("{}://{host}", if tls { "https" } else { "http" });
                 return Ok(vec![Endpoint::Web { base }]);
@@ -62,6 +63,7 @@ impl Endpoint {
         if a.contains("://") {
             return Err(Error::Protocol(format!("unsupported address {a}")));
         }
+        split_web_authority(a)?;
         if has_port(a) {
             return Ok(vec![Endpoint::Web { base: format!("https://{a}") }, Endpoint::Web { base: format!("http://{a}") }]);
         }
@@ -173,16 +175,17 @@ impl Endpoint {
     /// Open a WebSocket to `path` (such as `/api/control`) asking for
     /// `subprotocol`.
     pub(crate) async fn websocket(&self, path: &str, subprotocol: &'static str) -> Result<WebSocketStream<BoxIo>> {
-        let (io, url): (BoxIo, String) = match self {
-            Endpoint::Unix(socket) => (Box::new(UnixStream::connect(socket).await?), format!("ws://localhost{path}")),
-            Endpoint::Ssh { .. } => (Box::new(self.ssh_stdio().await?), format!("ws://localhost{path}")),
+        let (io, url, account): (BoxIo, String, Option<String>) = match self {
+            Endpoint::Unix(socket) => (Box::new(UnixStream::connect(socket).await?), format!("ws://localhost{path}"), None),
+            Endpoint::Ssh { .. } => (Box::new(self.ssh_stdio().await?), format!("ws://localhost{path}"), None),
             Endpoint::Web { base } => {
                 let (tls, hostport) = match base.strip_prefix("https://") {
                     Some(h) => (true, h),
                     None => (false, base.trim_start_matches("http://")),
                 };
-                // An ACCOUNT@ prefix picks a login-server account; it isn't part of the TCP address.
-                let bare = hostport.rsplit('@').next().unwrap_or(hostport);
+                // An ACCOUNT@ prefix selects a login-server account via the
+                // `rex.as.<account>` WebSocket subprotocol, matching `rex -S`.
+                let (account, bare) = split_web_authority(hostport)?;
                 let host = match bare.strip_prefix('[') {
                     Some(v6) => v6.split(']').next().unwrap_or(v6).to_string(),
                     None if has_port(bare) => bare.rsplit_once(':').map_or(bare, |(h, _)| h).to_string(),
@@ -192,18 +195,19 @@ impl Endpoint {
                 let tcp = tokio::time::timeout(std::time::Duration::from_secs(8), TcpStream::connect(&addr))
                     .await
                     .map_err(|_| Error::Protocol(format!("timed out reaching {addr}")))??;
-                let url = format!("{}://{hostport}{path}", if tls { "wss" } else { "ws" });
+                let url = format!("{}://{bare}{path}", if tls { "wss" } else { "ws" });
+                let account = account.map(str::to_string);
                 if tls {
                     let connector = native_tls::TlsConnector::new().map_err(|e| Error::Protocol(format!("tls: {e}")))?;
                     let connector = tokio_native_tls::TlsConnector::from(connector);
                     let stream = connector.connect(&host, tcp).await.map_err(|e| Error::Protocol(format!("tls: {e}")))?;
-                    (Box::new(stream), url)
+                    (Box::new(stream), url, account)
                 } else {
-                    (Box::new(tcp), url)
+                    (Box::new(tcp), url, account)
                 }
             }
         };
-        let request = request(&url, subprotocol)?;
+        let request = request(&url, subprotocol, account.as_deref())?;
         let (ws, _) = tokio_tungstenite::client_async(request, io).await?;
         Ok(ws)
     }
@@ -270,17 +274,45 @@ pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub(crate) type BoxIo = Box<dyn Io>;
 
-fn request(url: &str, subprotocol: &'static str) -> Result<Request<()>> {
+fn request(url: &str, subprotocol: &'static str, account: Option<&str>) -> Result<Request<()>> {
     let mut request = url.into_client_request()?;
-    request.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_static(subprotocol));
+    let proto = match account {
+        Some(acct) => HeaderValue::try_from(format!("{subprotocol},rex.as.{acct}"))
+            .map_err(|_| Error::Protocol(format!("bad account {acct}")))?,
+        None => HeaderValue::from_static(subprotocol),
+    };
+    request.headers_mut().insert("Sec-WebSocket-Protocol", proto);
     Ok(request)
 }
 
+/// Split an optional `ACCOUNT@` prefix from a web endpoint authority and
+/// validate the account selector the way `rex -S` does.
+fn split_web_authority(authority: &str) -> Result<(Option<&str>, &str)> {
+    let Some((acct, bare)) = authority.rsplit_once('@') else {
+        return Ok((None, authority));
+    };
+    if bare.is_empty() {
+        return Err(Error::Protocol(format!("no host in {authority}")));
+    }
+    if acct.contains(':') {
+        return Err(Error::Protocol(format!("endpoint {authority} must not include a password")));
+    }
+    if acct.is_empty()
+        || acct.starts_with('-')
+        || matches!(acct, "." | "..")
+        || !acct.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(Error::Protocol(format!("endpoint {authority} account must be a non-empty passwd-style name")));
+    }
+    Ok((Some(acct), bare))
+}
+
 fn has_port(hostport: &str) -> bool {
-    if let Some(rest) = hostport.strip_prefix('[') {
+    let bare = hostport.rsplit('@').next().unwrap_or(hostport);
+    if let Some(rest) = bare.strip_prefix('[') {
         return rest.split(']').nth(1).is_some_and(|p| p.starts_with(':'));
     }
-    hostport.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    bare.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Extract `(host, was_bracketed)` from an `Endpoint::Web` `base` (`http(s)://...`).
@@ -320,6 +352,9 @@ fn shorten_host_name(host: &str, bracketed: bool) -> String {
 }
 
 fn parse_ssh_port(p: &str) -> Result<u16> {
+    if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Protocol(format!("bad port {p}")));
+    }
     match p.parse::<u16>() {
         Ok(port) if port > 0 => Ok(port),
         _ => Err(Error::Protocol(format!("bad port {p}"))),
@@ -509,6 +544,8 @@ mod tests {
             "ssh://r91@[::1]:65536",
             "ssh://someone@[::1]:0",
             "ssh://box:0",
+            "ssh://r95@[::1]:+22/tmp/rex.sock",
+            "ssh://box:+22",
             "ssh://r92@[::]1:2233/tmp/rex.sock",
             "ssh://r92@[::1",
             "ssh://r92@foo[bar]",
@@ -648,5 +685,62 @@ mod tests {
         assert_eq!(Endpoint::guess_name("unix:///tmp/custom.sock"), "custom");
         assert_eq!(Endpoint::guess_name("unix:///"), "socket");
         assert_eq!(Endpoint::guess_name(""), "");
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn sends_account_selector_subprotocol_and_validates_accounts() {
+        for bad in [
+            "http://@127.0.0.1:7297",
+            "http://a:b@127.0.0.1:7297",
+            "http://bad,acct@127.0.0.1:7297",
+            "http://-a@127.0.0.1:7297",
+            "http://a$b@127.0.0.1:7297",
+            "build-user@",
+        ] {
+            assert!(Endpoint::parse(bad).is_err(), "{bad:?} should be rejected");
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut seen_proto = String::new();
+                let mut seen_host = String::new();
+                let mut seen_auth = false;
+                let _ws = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                     mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                        seen_proto = req
+                            .headers()
+                            .get("sec-websocket-protocol")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        seen_host = req
+                            .headers()
+                            .get("host")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        seen_auth = req.headers().contains_key("authorization");
+                        resp.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                        Ok(resp)
+                    },
+                )
+                .await
+                .unwrap();
+                (seen_proto, seen_host, seen_auth)
+            });
+
+            let ep = Endpoint::parse(&format!("http://build-user@127.0.0.1:{port}")).unwrap().remove(0);
+            let _client = ep.websocket("/api/control", "rex.control.v1").await.unwrap();
+            let (proto, host, auth) = server.await.unwrap();
+            assert_eq!(proto, "rex.control.v1,rex.as.build-user");
+            assert_eq!(host, format!("127.0.0.1:{port}"));
+            assert!(!auth, "account selector must not be sent as Basic Authorization");
+        });
     }
 }
