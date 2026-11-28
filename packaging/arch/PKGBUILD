@@ -1,25 +1,23 @@
 # Maintainer: Ryan Hughes
-pkgname=little-arms-git
-_pkgname=little-arms
+pkgname=little-arms
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Native Linux desktop client for Rex'
 arch=('x86_64' 'aarch64')
 url='https://github.com/ryanrhughes/little-arms'
-license=('unknown')
+license=('MIT')
+options=('!debug')
 depends=('qt6-base>=6.9' 'qt6-declarative>=6.9' 'qt6-wayland' 'qt6-svg' 'fontconfig' 'libnotify'
-         'libxkbcommon' 'wayland')
+         'libxkbcommon' 'wayland' 'hicolor-icon-theme')
 optdepends=('rex: run a local Rex server'
             'openssh: connect to remote hosts over SSH')
-makedepends=('git' 'cargo' 'qt6-shadertools')
-provides=("$_pkgname")
-conflicts=("$_pkgname")
+makedepends=('cargo' 'qt6-shadertools')
 # libghostty-vt is built from Ghostty's own release and linked in statically,
 # so the package doesn't need Ghostty installed. Keep the version and hashes
-# in step with scripts/build-libghostty-vt.sh, which applies the fixes in the
-# checkout's scripts/patches on top.
+# in step with scripts/build-libghostty-vt.sh, which applies the fixes in
+# scripts/patches on top.
 _vt=1.0.2
-source=("git+$url.git"
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "https://release.files.ghostty.org/libghostty-vt/$_vt/libghostty-vt-$_vt.tar.gz"
         "https://release.files.ghostty.org/libghostty-vt/$_vt/libghostty-vt-$_vt-deps.tar.gz")
 noextract=("libghostty-vt-$_vt.tar.gz" "libghostty-vt-$_vt-deps.tar.gz")
@@ -34,31 +32,29 @@ source_aarch64=("https://ziglang.org/download/$_zig/zig-aarch64-linux-$_zig.tar.
 sha256sums_x86_64=('3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a')
 sha256sums_aarch64=('a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795')
 
-pkgver() {
-  cd "$_pkgname"
-  printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
-}
-
 prepare() {
-  cd "$_pkgname"
+  cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "$_pkgname"
-  PATH="$srcdir/zig-$CARCH-linux-$_zig:$PATH" LIBGHOSTTY_VT_SOURCES="$srcdir" scripts/build-libghostty-vt.sh
+  cd "$pkgname-$pkgver"
+  PATH="$srcdir/zig-$CARCH-linux-$_zig:$PATH" \
+    ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-cache" \
+    LIBGHOSTTY_VT_SOURCES="$srcdir" \
+    scripts/build-libghostty-vt.sh
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
   cargo build --frozen --release -p little-arms
 }
 
 package() {
-  cd "$_pkgname"
+  cd "$pkgname-$pkgver"
   install -Dm755 target/release/little-arms "$pkgdir/usr/bin/little-arms"
   install -Dm644 packaging/little-arms.desktop "$pkgdir/usr/share/applications/little-arms.desktop"
   install -Dm644 packaging/icons/little-arms.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/little-arms.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   # Licenses for libghostty-vt and the code it links, which are in the binary.
-  install -d "$pkgdir/usr/share/licenses/$pkgname"
   cp -r third_party/libghostty-vt/share/licenses/libghostty-vt "$pkgdir/usr/share/licenses/$pkgname/"
   # The interface icons come from Lucide, some of them from Feather before it.
   install -Dm644 LICENSES/lucide-ISC.txt "$pkgdir/usr/share/licenses/$pkgname/lucide-ISC.txt"

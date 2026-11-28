@@ -64,6 +64,7 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(int rows READ rows NOTIFY gridChanged)
     Q_PROPERTY(qreal cellWidth READ cellWidth NOTIFY gridChanged)
     Q_PROPERTY(qreal cellHeight READ cellHeight NOTIFY gridChanged)
+    Q_PROPERTY(bool alternateScreen READ alternateScreen NOTIFY alternateScreenChanged)
 
 public:
     explicit TerminalItem(QQuickItem *parent = nullptr);
@@ -129,8 +130,10 @@ public:
     int rows() const { return m_rows; }
     qreal cellWidth() const { return m_cellWidth; }
     qreal cellHeight() const { return m_cellHeight; }
+    bool alternateScreen() const { return m_alternateScreen; }
 
     Q_INVOKABLE void scrollToBottom();
+    Q_INVOKABLE void scrollPages(int pages);
     // Input that didn't come through a key event (a paste from the menu or
     // a shortcut): back to the live view, and the cursor solid, as typing.
     Q_INVOKABLE void userInput();
@@ -180,6 +183,7 @@ signals:
     void activeChanged();
     void interceptKeysChanged();
     void gridChanged();
+    void alternateScreenChanged();
     // A key for `client.key`, as the JSON `key` object Rex expects.
     void keyInput(const QString &keyJson);
     // Text to type as-is: an input method's commit.
@@ -347,6 +351,7 @@ private:
     // Whether the program asked for a blinking cursor, as last drawn, and
     // whether the blink is in its shown half.
     bool m_cursorBlinking = false;
+    bool m_alternateScreen = false;
     bool m_blinkShown = true;
     QTimer m_cursorBlink;
     QMetaObject::Connection m_windowActive;

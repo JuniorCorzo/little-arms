@@ -70,6 +70,8 @@ Item {
     readonly property color surface: fadeSurface ? Style.t.chrome : Style.t.card
 
     function takeFocus() { term.forceActiveFocus(); }
+    function scrollPages(pages) { term.scrollPages(pages); }
+    function scrollToBottom() { term.scrollToBottom(); }
     function flashCopy() {
         if (Prefs.terminalCopyAnimation && !Style.reduceMotion)
             copyFlashAnim.restart();
@@ -325,20 +327,10 @@ Item {
         try { return JSON.parse(Prefs.customShortcuts || "{}"); }
         catch (e) { return {}; }
     }
-    function chordKey(s) {
-        if (!s) return "";
-        const norm = String(s).trim().toLowerCase()
-            .replace(/←/g, "left").replace(/→/g, "right").replace(/↑/g, "up").replace(/↓/g, "down")
-            .replace(/\+enter$/, "+return");
-        if (norm === "ctrl+?") return "ctrl+shift+/";
-        if (norm === "ctrl++") return "ctrl+=";
-        if (norm === "ctrl+shift+backtab") return "ctrl+shift+tab";
-        return norm;
-    }
     readonly property var claimedChords: {
         const m = {};
         for (const k in shortcutOverrides) {
-            const ck = chordKey(shortcutOverrides[k]);
+            const ck = Actions.chordKey(shortcutOverrides[k]);
             if (ck) m[ck] = k;
         }
         return m;
@@ -348,7 +340,7 @@ Item {
             return shortcutOverrides[actionName];
         const a = Actions.list.find(x => x.name === actionName);
         const def = a && a.keys ? a.keys : "";
-        if (def && claimedChords[chordKey(def)]) return "";
+        if (def && claimedChords[Actions.chordKey(def)]) return "";
         return def;
     }
 
@@ -489,9 +481,9 @@ Item {
         onGridChanged: resizeTimer.restart()
         onContextMenuRequested: (x, y) => {
             paneMenu.items = [
-                { title: "Copy", icon: "copy", shortcut: "Ctrl+Shift+C", enabled: term.hasSelection(),
+                { title: "Copy", icon: "copy", shortcut: card.shortcutFor("pane.copy"), enabled: term.hasSelection(),
                   run: () => term.copySelection() },
-                { title: "Paste", icon: "clipboard-paste", shortcut: "Ctrl+Shift+V",
+                { title: "Paste", icon: "clipboard-paste", shortcut: card.shortcutFor("pane.paste"),
                   run: () => card.paste(term.clipboardText()) },
                 { separator: true },
                 { title: "Split Right", icon: "columns-2", shortcut: card.shortcutFor("pane.split.right"), run: () => card.act("pane.split.right") },

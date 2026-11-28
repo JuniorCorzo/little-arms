@@ -3,29 +3,166 @@
   <img alt="Little Arms" src="docs/brand/little-arms-lockup-light.svg" width="320">
 </picture>
 
-A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/), built for Wayland and right at home on Omarchy.
+A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/), built with Qt 6 Quick, Rust, and `libghostty-vt` for Wayland and Omarchy.
 
-It's a T. rex joke. It can't reach everything, and it doesn't need to; the Rex server does the heavy lifting, and Little Arms just has to show your sessions and get your keystrokes there fast.
+## Features
 
-## Status
+- Native Wayland client for local and remote (`ssh://`, `http://`, `https://`, Tailscale) Rex servers
+- Terminal rendering backed by statically linked `libghostty-vt` (Kitty graphics, ligatures, cursor styles, OSC 52 clipboard, clickable links with automatic SSH port forwarding)
+- Tiled splits, multi-pane floating windows, pane zoom, drag-and-drop tabs/panes, and session/tab activity tracking
+- Automatic Omarchy theme sync plus built-in Rex themes and Ghostty/iTerm theme import
+- Command Palette, interactive Settings window, and customizable keyboard shortcuts
 
-Early. The scaffold builds and opens a window; the real client is being built on branches. Start with [docs/research.md](docs/research.md) for how Rex works, [docs/design.md](docs/design.md) for how it should look, and [docs/brand.md](docs/brand.md) for the logo and icon files.
+## Installing
 
-## Building
+### Arch Linux / Omarchy
 
-You need Rust, Qt 6.9+ (`qt6-base`, `qt6-declarative`, `qt6-wayland`, `qt6-svg`, `qt6-shadertools`) and Zig 0.17+.
+Install `little-arms` (and `rex` for a local server):
 
-The terminal emulation comes from libghostty-vt, Ghostty's terminal library. It's built from Ghostty's own release and linked in statically, so you don't need Ghostty installed. Build it once, then run the app:
+```sh
+sudo pacman -S little-arms rex
+systemctl --user enable --now rex.socket
+```
+
+### Building from source
+
+Dependencies:
+
+- Rust 1.90+ (`cargo`)
+- Qt 6.9+ (`qt6-base`, `qt6-declarative`, `qt6-wayland`, `qt6-svg`, `qt6-shadertools`)
+- `fontconfig`, `libnotify`, `libxkbcommon`, `wayland`
+- Zig 0.17+ (only required to build `libghostty-vt`)
+
+Build `libghostty-vt` once (downloaded from Ghostty's release archive and checked against pinned SHA-256 hashes), then build and run the app:
 
 ```sh
 scripts/build-libghostty-vt.sh
-cargo run -p little-arms
+cargo build --release -p little-arms
+./target/release/little-arms
 ```
 
-The script downloads libghostty-vt 1.0.2, checks it against pinned hashes and builds it into `third_party/`. To use a build of your own, point `LIBGHOSTTY_VT_DIR` at a prefix with `include/ghostty/vt.h` and `lib/libghostty-vt.a`.
+To link against a prebuilt `libghostty-vt`, set `LIBGHOSTTY_VT_DIR` to a prefix containing `include/ghostty/vt.h` and `lib/libghostty-vt.a`.
 
-A Rex server has to be running for there to be anything to show. On Arch, the `rex` package's user unit does it: `systemctl --user enable --now rex.socket`.
+## Running
 
-## Packaging
+Little Arms connects to your local Rex server by default. You can also pass a server endpoint or launch a command directly:
 
-`packaging/arch/PKGBUILD` builds `little-arms-git` from this repo, with the `.desktop` entry and icon from `packaging/`.
+```sh
+little-arms                                  # Connect to the default local Rex server
+little-arms -S /path/to/rex.sock             # Connect to a specific Rex socket or endpoint
+little-arms -e nvim                          # Open a command in a new pane
+```
+
+## Keyboard Shortcuts
+
+Defaults follow Rex for Mac using `Ctrl+Shift` and `Ctrl+Alt` so `Super` stays free for your window manager and terminal control keys (`Ctrl+C`, `Ctrl+D`, `Ctrl+R`, `Alt+Left/Right`, etc.) pass through to shells and editors.
+
+You can rebind or clear any shortcut in **Settings > Shortcuts** (`Ctrl+,`).
+
+### App & Window
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+P` | Command Palette |
+| `Ctrl+,` | Settings |
+| `F11` | Toggle Full Screen |
+| `Ctrl+Space` | Leader key (press twice to send `Ctrl+Space` to the terminal) |
+
+### Sessions
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+N` | New Session |
+| `Ctrl+Shift+K` | Change Session |
+| `Alt+Shift+1` - `Alt+Shift+9` | Switch to Session 1 - 9 |
+| `Alt+Shift+]` | Next Session |
+| `Alt+Shift+[` | Previous Session |
+| `Ctrl+Shift+R` | Refresh Sessions |
+
+### Tabs
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+T` | New Tab |
+| `Ctrl+Alt+W` | Close Tab |
+| `Ctrl+Tab`, `Ctrl+Shift+]`, `Ctrl+PgDown` | Show Next Tab |
+| `Ctrl+Shift+Tab`, `Ctrl+Shift+[`, `Ctrl+PgUp` | Show Previous Tab |
+| `Alt+1` - `Alt+8` | Go to Tab 1 - 8 |
+| `Alt+9` | Go to Last Tab |
+| `Ctrl+Shift+PgUp` | Move Tab Backward |
+| `Ctrl+Shift+PgDown` | Move Tab Forward |
+
+### Panes & Splits
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+D`, `Ctrl+Shift+Right`, `Ctrl+Shift+O`, `Alt+Shift+Enter` | Split Right |
+| `Ctrl+Shift+E`, `Ctrl+Shift+Down`, `Alt+Enter` | Split Down |
+| `Ctrl+Shift+Left` | Split Left |
+| `Ctrl+Shift+Up` | Split Up |
+| `Ctrl+Alt+D` | Split Pane Best Fit |
+| `Ctrl+Shift+Enter` | Zoom / Unzoom Pane |
+| `Ctrl+Alt+=` | Balance Splits |
+| `Ctrl+Shift+W` | Close Pane |
+| `Ctrl+Shift+Z` | Undo Close |
+| `Ctrl+Alt+Left/Right/Up/Down` | Focus Pane Left / Right / Up / Down |
+| `Alt+]` / `Alt+[` | Focus Next / Previous Pane |
+| `Ctrl+Alt+Shift+Left/Right/Up/Down` | Move / Swap Pane Left / Right / Up / Down |
+| `Ctrl+Alt+[` / `Ctrl+Alt+]` | Navigate Back / Forward (pane focus history) |
+
+### Floating Windows
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Alt+Enter` | Float / Dock Pane |
+| `Ctrl+Alt+N` | New Floating Pane |
+| `Ctrl+Alt+M` | Minimize / Restore Floating Window |
+| `Ctrl+Alt+Shift+Enter` | Minimize / Restore All Floating Windows |
+
+### View & Sidebar
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+/` (`Ctrl+?`) | Toggle Sidebar |
+| `Ctrl+Shift+S` | Switch Tab Layout (sidebar / top bar) |
+| `Ctrl+.` | Toggle Activity View |
+| `Ctrl+Alt+F` | Focus Tab Filter |
+| `Ctrl+Alt+T` | Reveal Toolbar (when hidden or hover-only) |
+| `Ctrl+=` (`Ctrl++`) | Increase Font Size |
+| `Ctrl+-` | Decrease Font Size |
+| `Ctrl+0` | Reset Font Size |
+
+### Terminal & Clipboard
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+C` | Copy Selection |
+| `Ctrl+Shift+V` | Paste Clipboard |
+| `Shift+Insert` | Paste Primary Selection |
+| `Shift+PgUp` / `Shift+PgDown` | Scroll Page Up / Down (primary screen) |
+
+### Leader Sequences (`Ctrl+Space`, then key)
+
+| Key | Action |
+| --- | --- |
+| `v` | Split Right |
+| `h` | Split Down |
+| `x` | Close Pane |
+| `z` | Zoom / Unzoom Pane |
+| `f` | Float / Dock Pane |
+| `=` | Balance Splits |
+| `c` | New Tab |
+| `k` | Close Tab |
+| `r` | Rename Tab |
+| `1` - `9` | Go to Tab 1 - 9 |
+| `s` | Change Session |
+| `C` | New Session |
+| `R` | Rename Session |
+| `K` | Close Session |
+| `P` / `N` | Previous / Next Session |
+| `?` | Command Palette |
+| `Ctrl+Space` | Send literal `Ctrl+Space` to terminal |
+
+## License
+
+MIT. See [LICENSE](LICENSE). Bundled third-party notices for `libghostty-vt` and Lucide icons are in `LICENSES/`.

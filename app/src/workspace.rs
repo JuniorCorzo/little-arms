@@ -1805,7 +1805,7 @@ impl State {
         }
         // Actions on a pane need one; a tab with nothing focused in it gets a
         // refusal, not a request that does nothing.
-        const ON_PANE: [&str; 5] = ["pane.close", "client.close", "pane.zoom", "pane.float", "pane.reset"];
+        const ON_PANE: [&str; 6] = ["pane.close", "pane.close_others", "client.close", "pane.zoom", "pane.float", "pane.reset"];
         if focused.is_none() && (ON_PANE.contains(&name) || name.starts_with("pane.split")) {
             return Err(rex_client::Error::Protocol(format!("{name}: there's no pane to act on")));
         }
@@ -1864,10 +1864,15 @@ impl State {
                 (r, e) => r.or(e),
             }
         });
+        let auto_across = size.is_none_or(|(cols, rows)| cols >= rows.saturating_mul(2));
         if name.starts_with("pane.split")
             && let Some((cols, rows)) = size
         {
-            let across = matches!(name.as_str(), "pane.split.right" | "pane.split.left" | "pane.split.auto");
+            let across = match name.as_str() {
+                "pane.split.right" | "pane.split.left" => true,
+                "pane.split.auto" => auto_across,
+                _ => false,
+            };
             if (across && cols < 2 * 12 + 3) || (!across && rows < 2 * 4 + 4) {
                 return Err(rex_client::Error::Protocol(format!(
                     "the pane is too {} to split ({cols}x{rows})",
@@ -1877,10 +1882,28 @@ impl State {
         }
         match name.as_str() {
             "client.tab.new" => send("session.new_window", json!({"session_id": s, "layout": new_block, "focus": true})),
-            "pane.split.right" | "pane.split.auto" => send("session.new_split", split("horizontal", "after")),
+            "pane.split.right" => send("session.new_split", split("horizontal", "after")),
+            "pane.split.auto" => {
+                let dir = if auto_across { "horizontal" } else { "vertical" };
+                send("session.new_split", split(dir, "after"));
+            }
             "pane.split.left" => send("session.new_split", split("horizontal", "before")),
             "pane.split.down" => send("session.new_split", split("vertical", "after")),
             "pane.split.up" => send("session.new_split", split("vertical", "before")),
+            "pane.close_others" => {
+                if let Some(keep) = focused.as_deref()
+                    && let Some((_, layer)) = self.views.get(&s).and_then(|v| layer_of(v, keep))
+                    && let Some(blocks) = layer["blocks"].as_array()
+                {
+                    for b in blocks {
+                        if let Some(id) = b["block_id"].as_str()
+                            && id != keep
+                        {
+                            send("block.close", json!({"session_id": s, "block_id": id, "undoable": true}));
+                        }
+                    }
+                }
+            }
             "pane.close" | "client.close" => {
                 if let Some(block) = focused {
                     // Closing the tab's last tiled pane would leave its
@@ -2078,6 +2101,42 @@ impl State {
                     send("session.close_window", json!({"session_id": s, "window_id": w, "undoable": true}));
                 }
             }
+            "client.tab.close_others" => {
+                if let Some(ref keep) = active_window {
+                    let windows = self.views.get(&s).and_then(|v| v["windows"].as_array().cloned()).unwrap_or_default();
+                    for w in windows {
+                        if let Some(id) = w["window_id"].as_str()
+                            && id != keep.as_str()
+                        {
+                            send("session.close_window", json!({"session_id": s, "window_id": id, "undoable": true}));
+                        }
+                    }
+                }
+            }
+            "client.tab.move.backward" | "client.tab.move.forward" => {
+                if let Some(ref w) = active_window {
+                    let windows = self.views.get(&s).and_then(|v| v["windows"].as_array().cloned()).unwrap_or_default();
+                    let ids: Vec<&str> = windows.iter().filter_map(|x| x["window_id"].as_str()).collect();
+                    if let Some(pos) = ids.iter().position(|id| *id == w.as_str()) {
+                        let before = if name == "client.tab.move.backward" {
+                            pos.checked_sub(1).map(|p| Value::from(ids[p]))
+                        } else if pos + 2 < ids.len() {
+                            Some(Value::from(ids[pos + 2]))
+                        } else if pos + 1 < ids.len() {
+                            Some(Value::Null)
+                        } else {
+                            None
+                        };
+                        if let Some(before) = before {
+                            let mut payload = json!({"session_id": s, "window_id": w});
+                            if !before.is_null() {
+                                payload["before_window_id"] = before;
+                            }
+                            send("session.move_window", payload);
+                        }
+                    }
+                }
+            }
             "client.tab.rename" => {
                 let Some(label) = args["label"].as_str() else {
                     return Err(rex_client::Error::Protocol("client.tab.rename needs a label".into()));
@@ -2087,6 +2146,10 @@ impl State {
                 }
             }
             "client.undo_close" | "session.undo_close" => send("client.undo_close", json!({})),
+            "session.refresh" => {
+                self.refresh_order().await;
+                self.refresh_view(&s).await;
+            }
             "session.new" => {
                 let label = args["label"].as_str().map(str::to_string);
                 self.new_session(label.as_deref()).await?

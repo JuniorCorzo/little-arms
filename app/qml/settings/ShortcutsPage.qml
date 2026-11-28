@@ -18,20 +18,10 @@ Flickable {
     }
     readonly property bool hasOverrides: Object.keys(overrides).length > 0
 
-    function chordKey(s) {
-        if (!s) return "";
-        const norm = String(s).trim().toLowerCase()
-            .replace(/←/g, "left").replace(/→/g, "right").replace(/↑/g, "up").replace(/↓/g, "down")
-            .replace(/\+enter$/, "+return");
-        if (norm === "ctrl+?") return "ctrl+shift+/";
-        if (norm === "ctrl++") return "ctrl+=";
-        if (norm === "ctrl+shift+backtab") return "ctrl+shift+tab";
-        return norm;
-    }
     readonly property var claimedChords: {
         const m = {};
         for (const k in overrides) {
-            const ck = chordKey(overrides[k]);
+            const ck = Actions.chordKey(overrides[k]);
             if (ck) m[ck] = k;
         }
         return m;
@@ -40,16 +30,16 @@ Flickable {
     function effectiveKeys(actionName, defaultKeys) {
         if (actionName && Object.prototype.hasOwnProperty.call(overrides, actionName))
             return overrides[actionName];
-        if (defaultKeys && claimedChords[chordKey(defaultKeys)])
+        if (defaultKeys && claimedChords[Actions.chordKey(defaultKeys)])
             return "";
         return defaultKeys || "";
     }
     function setOverride(actionName, chord) {
         const next = Object.assign({}, overrides);
-        const ck = chordKey(chord);
+        const ck = Actions.chordKey(chord);
         if (ck) {
             for (const other in next) {
-                if (other !== actionName && chordKey(next[other]) === ck)
+                if (other !== actionName && Actions.chordKey(next[other]) === ck)
                     delete next[other];
             }
         }
@@ -72,9 +62,12 @@ Flickable {
             return "";
         const isFnKey = key >= Qt.Key_F1 && key <= Qt.Key_F12;
         const hasPrimaryMod = !!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
-        // Reject bare keys and Shift-only chords (like Shift+A or bare F5) so
-        // recording can never hijack text entry or TUI function keys.
-        if (!hasPrimaryMod) return "";
+        const shiftNav = !!(event.modifiers & Qt.ShiftModifier)
+            && (key === Qt.Key_PageUp || key === Qt.Key_PageDown || key === Qt.Key_Insert);
+        // Reject bare keys and Shift-only letters/F-keys so recording never
+        // hijacks text entry or TUI function keys, while still allowing
+        // Shift+PgUp/PgDown/Insert for scrollback and selection paste.
+        if (!hasPrimaryMod && !shiftNav) return "";
         const parts = [];
         if (event.modifiers & Qt.ControlModifier) parts.push("Ctrl");
         if (event.modifiers & Qt.AltModifier) parts.push("Alt");
@@ -84,6 +77,8 @@ Flickable {
         map[Qt.Key_Return] = "Return"; map[Qt.Key_Enter] = "Enter";
         map[Qt.Key_Tab] = "Tab"; map[Qt.Key_Backtab] = "Tab";
         map[Qt.Key_Space] = "Space"; map[Qt.Key_Backspace] = "Backspace";
+        map[Qt.Key_PageUp] = "PgUp"; map[Qt.Key_PageDown] = "PgDown";
+        map[Qt.Key_Home] = "Home"; map[Qt.Key_End] = "End"; map[Qt.Key_Insert] = "Insert";
         map[Qt.Key_Left] = "Left"; map[Qt.Key_Right] = "Right";
         map[Qt.Key_Up] = "Up"; map[Qt.Key_Down] = "Down";
         map[Qt.Key_Comma] = ","; map[Qt.Key_Less] = ",";
@@ -133,6 +128,9 @@ Flickable {
         };
         for (const a of Actions.list)
             add(a.category, a.name, a.title.replace(/…$/, ""), a.keys || "", true);
+        add("Tab", "", "Go to Tab 1–9", "Alt+1–9", false);
+        add("Session", "", "Go to Session 1–9", "Alt+Shift+1–9", false);
+        add("Pane", "", "Paste Primary Selection", "Shift+Insert", false);
         for (const h of Actions.leaderHints)
             add("Leader (Ctrl+Space)", "", h.label, "Ctrl+Space " + h.key.replace(/ \/ /g, "/"), false);
         return out;

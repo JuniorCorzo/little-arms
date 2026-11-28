@@ -42,6 +42,11 @@ Item {
         filtering = false;
         if (had) focusReturned();
     }
+    function focusFilter() {
+        Prefs.sidebarShowsActivity = false;
+        filtering = true;
+        Qt.callLater(() => filterInput.forceActiveFocus());
+    }
 
     property string filter: ""
     property bool filtering: false

@@ -43,13 +43,14 @@ Window {
     readonly property bool toolbarHidden: Prefs.toolbarBehavior === "hidden"
     readonly property bool toolbarHoverMode: Prefs.toolbarBehavior === "hover"
     property bool toolbarHovered: false
+    property bool toolbarRevealed: false
     readonly property bool toolbarHoverPinned: sidebar.pointerHovered || topBar.pointerHovered
                                                || sessionPicker.visible || Nav.openMenus > 0
-    readonly property bool toolbarVisibleNow: !toolbarHidden && (!toolbarHoverMode || toolbarHovered || toolbarHoverPinned)
+    readonly property bool toolbarVisibleNow: toolbarRevealed || (!toolbarHidden && (!toolbarHoverMode || toolbarHovered || toolbarHoverPinned))
     readonly property bool sidebarShown: vertical && Prefs.sidebarVisible && toolbarVisibleNow
     readonly property bool barShown: (!vertical || !Prefs.sidebarVisible) && toolbarVisibleNow
-    readonly property bool sidebarTakesSpace: sidebarShown && !toolbarHoverMode
-    readonly property bool barTakesSpace: barShown && !toolbarHoverMode
+    readonly property bool sidebarTakesSpace: sidebarShown && !toolbarHoverMode && !toolbarHidden
+    readonly property bool barTakesSpace: barShown && !toolbarHoverMode && !toolbarHidden
     readonly property bool barAtBottom: layoutMode === "below"
     Timer { id: toolbarHoverHide; interval: 350; onTriggered: root.toolbarHovered = false }
 
@@ -137,65 +138,45 @@ Window {
         try { return JSON.parse(Prefs.customShortcuts || "{}"); }
         catch (e) { return {}; }
     }
-    function chordKey(s) {
-        if (!s) return "";
-        const norm = String(s).trim().toLowerCase().replace(/\+enter$/, "+return");
-        if (norm === "ctrl+?") return "ctrl+shift+/";
-        if (norm === "ctrl++") return "ctrl+=";
-        if (norm === "ctrl+shift+backtab") return "ctrl+shift+tab";
-        return norm;
-    }
-    function expandShortcut(s) {
-        const clean = String(s || "").trim().replace(/\+Enter$/, "+Return");
-        if (!clean) return [];
-        const out = [clean];
-        // On Linux/XKB, Shift+punctuation arrives as the shifted keysym
-        // (e.g. Ctrl+Shift+/ arrives as Ctrl+?, Shift+Tab as Backtab).
-        const shiftedMap = {
-            "/": "?", "=": "+", "-": "_", ",": "<", ".": ">", ";": ":", "'": "\"",
-            "[": "{", "]": "}", "\\": "|", "`": "~",
-            "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")"
-        };
-        const m = clean.match(/^(.*)\+Shift\+([^+]+)$/);
-        if (m) {
-            if (m[2] === "Tab") out.push(m[1] + "+Shift+Backtab");
-            else if (shiftedMap[m[2]]) out.push(m[1] + "+" + shiftedMap[m[2]]);
-        } else if (clean.toLowerCase() === "ctrl+=") {
-            out.push("Ctrl++");
-        }
-        return out;
-    }
     readonly property var claimedChords: {
         const m = {};
         for (const k in shortcutOverrides) {
-            for (const seq of expandShortcut(shortcutOverrides[k])) {
-                const ck = chordKey(seq);
+            for (const seq of Actions.expandShortcut(shortcutOverrides[k])) {
+                const ck = Actions.chordKey(seq);
                 if (ck) m[ck] = k;
             }
         }
         return m;
     }
     function chordClaimed(seq) {
-        return !!claimedChords[chordKey(seq)];
+        return !!claimedChords[Actions.chordKey(seq)];
     }
     readonly property var builtinShortcutActions: ({
-        "client.palette.toggle": true, "client.settings": true, "session.switch": true, "session.new": true,
-        "client.tab.new": true, "pane.close": true, "pane.split.right": true, "pane.split.down": true,
-        "pane.zoom": true, "client.undo_close": true, "client.sidebar.activity.toggle": true,
-        "pane.float": true, "pane.minimize_floating": true, "pane.minimize_all_floating": true,
+        "client.palette.toggle": true, "client.settings": true, "client.window.fullscreen.toggle": true,
+        "session.switch": true, "session.new": true, "session.next": true, "session.previous": true,
+        "session.refresh": true,
+        "client.tab.new": true, "client.tab.close": true, "client.tab.next": true, "client.tab.previous": true,
+        "client.tab.move.backward": true, "client.tab.move.forward": true,
+        "pane.close": true, "pane.split.right": true, "pane.split.down": true, "pane.split.left": true,
+        "pane.split.up": true, "pane.split.auto": true, "pane.zoom": true, "pane.balance": true,
+        "client.undo_close": true, "pane.copy": true, "pane.paste": true,
+        "pane.float": true, "pane.new_floating": true, "pane.minimize_floating": true, "pane.minimize_all_floating": true,
         "pane.move.left": true, "pane.move.right": true, "pane.move.up": true, "pane.move.down": true,
-        "client.tab_style.toggle": true, "client.sidebar.toggle": true, "client.tab.next": true,
-        "client.tab.previous": true, "pane.focus.left": true, "pane.focus.right": true,
-        "pane.focus.up": true, "pane.focus.down": true, "client.font.increase": true,
-        "client.font.decrease": true, "client.font.reset": true
+        "pane.focus.left": true, "pane.focus.right": true, "pane.focus.up": true, "pane.focus.down": true,
+        "pane.focus_next": true, "pane.focus_previous": true,
+        "client.navigate.back": true, "client.navigate.forward": true,
+        "client.scroll.page_up": true, "client.scroll.page_down": true,
+        "client.sidebar.activity.toggle": true, "client.sidebar.filter.focus": true,
+        "client.tab_style.toggle": true, "client.sidebar.toggle": true, "client.toolbar.reveal": true,
+        "client.font.increase": true, "client.font.decrease": true, "client.font.reset": true
     })
     function sequencesFor(actionName, defaults) {
         if (Object.prototype.hasOwnProperty.call(shortcutOverrides, actionName)) {
             const v = shortcutOverrides[actionName];
-            return v ? expandShortcut(v) : [];
+            return v ? Actions.expandShortcut(v) : [];
         }
         const list = Array.isArray(defaults) ? defaults : [defaults];
-        return list.filter(s => !claimedChords[chordKey(s)]);
+        return list.filter(s => !claimedChords[Actions.chordKey(s)]);
     }
 
     function syncTheme() {
@@ -269,6 +250,7 @@ Window {
     // The keyboard is in a terminal (not the sidebar filter or a field),
     // so terminal paste and program clipboard writes apply.
     readonly property bool terminalFocused: activeFocusItem instanceof TerminalItem
+    readonly property bool activeTerminalAltScreen: terminalFocused && !!activeFocusItem.alternateScreen
     // That terminal's block: the pane the keyboard is in now, which can be
     // ahead of Rex's focus (a click it hasn't confirmed yet).
     readonly property string keyboardBlockId: terminalFocused ? activeFocusItem.blockId : ""
@@ -420,6 +402,7 @@ Window {
             root.titleRevision++;
         }
         function onClientLabelChanged() { Workspace.call("client.set_label", JSON.stringify({ label: Prefs.clientLabel })); }
+        function onToolbarBehaviorChanged() { root.toolbarRevealed = false; }
     }
     Connections {
         target: Workspace
@@ -669,10 +652,43 @@ Window {
         }
         switch (name) {
         case "client.palette.toggle": sessionPicker.close(); settingsWindow.hide(); commandPalette.toggle(); return;
+        case "client.window.fullscreen.toggle":
+            root.visibility = root.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen;
+            return;
         case "session.switch": openSessionPicker(); return;
+        case "session.collapse":
+        case "session.expand":
+        case "session.collapse_others": {
+            const sid = (args && args.session_id) || Workspace.sessionId;
+            if (!sid) return;
+            let list = [];
+            try { list = JSON.parse(Prefs.collapsedSessions || "[]"); } catch (e) {}
+            if (name === "session.collapse") {
+                if (list.indexOf(sid) < 0) list.push(sid);
+            } else if (name === "session.expand") {
+                list = list.filter(x => x !== sid);
+            } else {
+                list = root.sessions.map(x => x.session_id).filter(x => x !== sid);
+            }
+            Prefs.collapsedSessions = JSON.stringify(list);
+            return;
+        }
         case "client.sidebar.toggle":
             if (vertical) Prefs.sidebarVisible = !Prefs.sidebarVisible;
             else { Prefs.toolbarLayout = "left"; Prefs.sidebarVisible = true; }
+            return;
+        case "client.sidebar.filter.focus":
+            if (!vertical) Prefs.toolbarLayout = "left";
+            Prefs.sidebarVisible = true;
+            if (toolbarHidden || toolbarHoverMode) root.toolbarRevealed = true;
+            sidebar.focusFilter();
+            return;
+        case "client.toolbar.reveal":
+            if (toolbarHidden || toolbarHoverMode) root.toolbarRevealed = !root.toolbarRevealed;
+            else if (vertical) Prefs.sidebarVisible = !Prefs.sidebarVisible;
+            return;
+        case "client.appearance.switch_mode":
+            Prefs.colorScheme = Style.t.mode === "dark" ? "light" : "dark";
             return;
         case "client.tab_style.toggle":
             Prefs.toolbarLayout = vertical ? "above" : "left";
@@ -683,6 +699,40 @@ Window {
         case "client.font.decrease": setFontDelta(Prefs.fontDelta - 1); return;
         case "client.font.reset": Prefs.fontDelta = 0; return;
         case "client.theme.reload": Theme.reload(); return;
+        case "client.navigate.back": navBack(); return;
+        case "client.navigate.forward": navForward(); return;
+        case "pane.copy": {
+            const block = (args && args.block_id) || root.keyboardBlockId || panes.focusedBlockId;
+            if (block && clipboardProbe.copyBlockSelection(block))
+                panes.flashCopy(block);
+            return;
+        }
+        case "pane.paste": {
+            const block = (args && args.block_id) || root.keyboardBlockId || panes.focusedBlockId;
+            const text = clipboardProbe.clipboardText();
+            if (block && text) panes.paste(block, text, true);
+            return;
+        }
+        case "pane.copy_id": {
+            const block = (args && args.block_id) || root.keyboardBlockId || panes.focusedBlockId;
+            if (block) clipboardProbe.copyText(block);
+            return;
+        }
+        case "client.scroll.page_up": {
+            const block = (args && args.block_id) || root.keyboardBlockId || panes.focusedBlockId;
+            if (block) panes.scrollBlockPages(block, -1);
+            return;
+        }
+        case "client.scroll.page_down": {
+            const block = (args && args.block_id) || root.keyboardBlockId || panes.focusedBlockId;
+            if (block) panes.scrollBlockPages(block, 1);
+            return;
+        }
+        case "client.scroll.to_bottom": {
+            const block = (args && args.block_id) || root.keyboardBlockId || panes.focusedBlockId;
+            if (block) panes.scrollBlockToBottom(block);
+            return;
+        }
         case "client.sidebar.activity.toggle":
             if (sidebarShown) Prefs.sidebarShowsActivity = !Prefs.sidebarShowsActivity;
             else topBar.toggleActivity();
@@ -846,10 +896,11 @@ Window {
     }
     Timer { id: leaderTimeout; interval: 4000; onTriggered: root.leaderActive = false }
 
+    readonly property bool toolbarOverlay: toolbarHoverMode || toolbarHidden
     Sidebar {
         id: sidebar
         visible: root.sidebarShown
-        z: root.toolbarHoverMode ? 6 : 1
+        z: root.toolbarOverlay ? 6 : 1
         // Never more than half the window, so the panes always keep room.
         width: Math.max(160, Math.min(Prefs.sidebarWidth, root.width / 2))
         height: parent.height
@@ -874,7 +925,7 @@ Window {
         onNavBackRequested: root.navBack()
         onNavForwardRequested: root.navForward()
         Rectangle {
-            visible: root.toolbarHoverMode
+            visible: root.toolbarOverlay
             anchors.fill: parent
             z: -1
             color: Style.t.chrome
@@ -886,7 +937,7 @@ Window {
     TopBar {
         id: topBar
         visible: root.barShown
-        z: root.toolbarHoverMode ? 6 : 1
+        z: root.toolbarOverlay ? 6 : 1
         width: parent.width
         height: implicitHeight
         y: root.barAtBottom ? root.height - height : 0
@@ -907,7 +958,7 @@ Window {
         onNavBackRequested: root.navBack()
         onNavForwardRequested: root.navForward()
         Rectangle {
-            visible: root.toolbarHoverMode
+            visible: root.toolbarOverlay
             anchors.fill: parent
             z: -1
             color: Style.t.chrome
@@ -1360,16 +1411,30 @@ Window {
     // work while non-modal popups like ActivityPopover are open.
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.palette.toggle", ["Ctrl+Shift+P"]); enabled: sequences.length > 0 && !hostSheet.open && !pasteConfirm.open && !root.launchErrorOpen && root.pendingExternalLink === "" && !root.leaderActive && !(settingsWindow.open && Nav.recordingShortcut) && Nav.openMenus === 0; onActivated: root.run("client.palette.toggle") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.settings", ["Ctrl+,"]); enabled: sequences.length > 0 && !hostSheet.open && !pasteConfirm.open && !root.launchErrorOpen && root.pendingExternalLink === "" && !root.leaderActive && !(settingsWindow.open && Nav.recordingShortcut) && Nav.openMenus === 0; onActivated: root.run("client.settings") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.window.fullscreen.toggle", ["F11"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.window.fullscreen.toggle") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("session.switch", ["Ctrl+Shift+K"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.switch") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("session.new", ["Ctrl+Shift+N"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.new") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("session.next", ["Alt+Shift+]", "Alt+}"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.next") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("session.previous", ["Alt+Shift+[", "Alt+{"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.previous") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("session.refresh", ["Ctrl+Shift+R"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.refresh") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.tab.new", ["Ctrl+Shift+T"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.new") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.tab.close", ["Ctrl+Alt+W"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.close") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.tab.move.backward", ["Ctrl+Shift+PgUp"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.move.backward") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.tab.move.forward", ["Ctrl+Shift+PgDown"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.move.forward") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.close", ["Ctrl+Shift+W"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.close") }
-    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.split.right", ["Ctrl+Shift+D", "Ctrl+Shift+O", "Alt+Shift+Return"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.split.right") }
-    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.split.down", ["Ctrl+Shift+E", "Alt+Return"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.split.down") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.split.right", ["Ctrl+Shift+D", "Ctrl+Shift+Right", "Ctrl+Shift+O", "Alt+Shift+Return"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.split.right") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.split.down", ["Ctrl+Shift+E", "Ctrl+Shift+Down", "Alt+Return"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.split.down") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.split.left", ["Ctrl+Shift+Left"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.split.left") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.split.up", ["Ctrl+Shift+Up"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.split.up") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.split.auto", ["Ctrl+Alt+D"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.split.auto") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.zoom", ["Ctrl+Shift+Return"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.zoom") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.balance", ["Ctrl+Alt+="]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.balance") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.undo_close", ["Ctrl+Shift+Z"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.undo_close") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.sidebar.activity.toggle", ["Ctrl+."]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.sidebar.activity.toggle") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.sidebar.filter.focus", ["Ctrl+Alt+F"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.sidebar.filter.focus") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.toolbar.reveal", ["Ctrl+Alt+T"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.toolbar.reveal") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.float", ["Ctrl+Alt+Return"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.float") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.new_floating", ["Ctrl+Alt+N"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.new_floating") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.minimize_floating", ["Ctrl+Alt+M"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.minimize_floating") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.minimize_all_floating", ["Ctrl+Alt+Shift+Return"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.minimize_all_floating") }
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("pane.move.left", ["Ctrl+Alt+Shift+Left"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.move.left") }
@@ -1378,38 +1443,25 @@ Window {
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("pane.move.down", ["Ctrl+Alt+Shift+Down"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.move.down") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.tab_style.toggle", ["Ctrl+Shift+S"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab_style.toggle") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.sidebar.toggle", ["Ctrl+?", "Ctrl+Shift+/"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.sidebar.toggle") }
-    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.tab.next", ["Ctrl+Tab"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.next") }
-    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.tab.previous", ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.previous") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.tab.next", ["Ctrl+Tab", "Ctrl+PgDown", "Ctrl+Shift+]", "Ctrl+}"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.next") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.tab.previous", ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab", "Ctrl+PgUp", "Ctrl+Shift+[", "Ctrl+{"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.previous") }
     // Alt+Left and Alt+Right stay with the terminal (word moves in shells
     // and editors), as in Rex; tabs move with Ctrl+Tab and Ctrl+Shift+Tab.
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("pane.focus.left", ["Ctrl+Alt+Left"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.focus.left") }
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("pane.focus.right", ["Ctrl+Alt+Right"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.focus.right") }
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("pane.focus.up", ["Ctrl+Alt+Up"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.focus.up") }
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("pane.focus.down", ["Ctrl+Alt+Down"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.focus.down") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("pane.focus_next", ["Alt+]"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.focus_next") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("pane.focus_previous", ["Alt+["]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.focus_previous") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.navigate.back", ["Ctrl+Alt+["]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.navigate.back") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.navigate.forward", ["Ctrl+Alt+]"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.navigate.forward") }
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.font.increase", ["Ctrl+=", "Ctrl++"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.font.increase") }
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.font.decrease", ["Ctrl+-"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.font.decrease") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.font.reset", ["Ctrl+0"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.font.reset") }
-    Shortcut {
-        context: Qt.ApplicationShortcut
-        sequence: "Ctrl+Shift+C"
-        autoRepeat: false
-        enabled: !root.shortcutsOff && !root.chordClaimed("Ctrl+Shift+C")
-        onActivated: {
-            const block = root.keyboardBlockId || panes.focusedBlockId;
-            if (block && clipboardProbe.copyBlockSelection(block))
-                panes.flashCopy(block);
-        }
-    }
-    Shortcut {
-        sequence: "Ctrl+Shift+V"
-        autoRepeat: false
-        enabled: !root.shortcutsOff && root.terminalFocused && !root.chordClaimed("Ctrl+Shift+V")
-        onActivated: {
-            const block = root.keyboardBlockId;
-            const text = clipboardProbe.clipboardText();
-            if (block && text) panes.paste(block, text, true);
-        }
-    }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("pane.copy", ["Ctrl+Shift+C"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("pane.copy") }
+    Shortcut { autoRepeat: false; sequences: root.sequencesFor("pane.paste", ["Ctrl+Shift+V"]); enabled: sequences.length > 0 && !root.shortcutsOff && root.terminalFocused; onActivated: root.run("pane.paste") }
+    Shortcut { sequences: root.sequencesFor("client.scroll.page_up", ["Shift+PgUp"]); enabled: sequences.length > 0 && !root.shortcutsOff && root.terminalFocused && !root.activeTerminalAltScreen; onActivated: root.run("client.scroll.page_up") }
+    Shortcut { sequences: root.sequencesFor("client.scroll.page_down", ["Shift+PgDown"]); enabled: sequences.length > 0 && !root.shortcutsOff && root.terminalFocused && !root.activeTerminalAltScreen; onActivated: root.run("client.scroll.page_down") }
     // Shift+Insert pastes the primary selection, as in Ghostty on Linux
     // (and X terminals before it); Ctrl+Shift+V pastes the clipboard.
     Shortcut {
@@ -1445,7 +1497,7 @@ Window {
             Shortcut {
                 context: Qt.ApplicationShortcut
                 autoRepeat: false
-                sequences: root.expandShortcut(root.shortcutOverrides[modelData] || "")
+                sequences: Actions.expandShortcut(root.shortcutOverrides[modelData] || "")
                 enabled: !root.shortcutsOff && sequences.length > 0
                 onActivated: {
                     const entry = Actions.list.find(a => a.name === modelData);

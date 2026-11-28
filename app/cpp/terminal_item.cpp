@@ -599,6 +599,10 @@ void TerminalItem::setBlockId(const QString &id)
     m_rebuildAll = true;
     // The new block's program hasn't heard about focus from us.
     m_focusReported = false;
+    if (m_alternateScreen) {
+        m_alternateScreen = false;
+        emit alternateScreenChanged();
+    }
     scheduleFocusReport();
     emit blockIdChanged();
     update();
@@ -945,6 +949,24 @@ void TerminalItem::scrollToBottom()
     update();
 }
 
+void TerminalItem::scrollPages(int pages)
+{
+    if (!m_core || pages == 0) return;
+    const int step = std::max(1, m_rows > 1 ? m_rows - 1 : 20);
+    {
+        std::lock_guard lock(m_core->mutex);
+        if (m_core->terminal) {
+            GhosttyTerminalScrollViewport delta{};
+            delta.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
+            delta.value.delta = pages * step;
+            ghostty_terminal_scroll_viewport(m_core->terminal, delta);
+        }
+    }
+    emit scrolled();
+    updateHoverLink();
+    update();
+}
+
 QString TerminalItem::clipboardText() const
 {
     return QGuiApplication::clipboard()->text();
@@ -1093,6 +1115,14 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             GhosttyTerminalModeConfig query{GHOSTTY_MODE_REVERSE_COLORS, false};
             reverse = ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_MODE, &query) == GHOSTTY_SUCCESS
                 && query.value;
+            GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
+            const bool altScreen =
+                ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS
+                && screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
+            if (altScreen != m_alternateScreen) {
+                m_alternateScreen = altScreen;
+                QMetaObject::invokeMethod(this, [this] { emit alternateScreenChanged(); }, Qt::QueuedConnection);
+            }
         }
     }
     if (!haveTerminal) {
