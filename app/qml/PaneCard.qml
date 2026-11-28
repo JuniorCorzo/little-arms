@@ -70,6 +70,10 @@ Item {
     readonly property color surface: fadeSurface ? Style.t.chrome : Style.t.card
 
     function takeFocus() { term.forceActiveFocus(); }
+    function flashCopy() {
+        if (Prefs.terminalCopyAnimation && !Style.reduceMotion)
+            copyFlashAnim.restart();
+    }
     // Every paste (shortcut, menu, middle click) comes here, so each returns
     // to the live view and steadies the cursor, as typing does.
     // Asked before a paste that could run commands: line breaks into a
@@ -339,6 +343,8 @@ Item {
         copyOnSelect: Prefs.terminalCopyOnSelect
         selectionForegroundMode: Prefs.terminalSelectionForeground
         selectionForeground: Style.t.selectionForeground || Style.t.text
+        selectionRoundedCorners: Prefs.terminalSelectionRoundedCorners
+        terminalAnchor: Prefs.terminalAnchor
         // Follow body.color (not card.surface) so the terminal interior and
         // card frame animate in lockstep when focus changes between panes.
         background: body.color
@@ -368,6 +374,7 @@ Item {
         onFocusInput: json => Workspace.blockEvent(card.blockId, "focus", json)
         onPasteRequested: text => card.paste(text)
         onLinkActivated: url => Workspace.openLink(card.blockId, url)
+        onCopied: card.flashCopy()
         onInterceptedKey: (text, key, modifiers) => card.leaderKey(text, key, modifiers)
         // Gaining the keyboard isn't asking for this pane: a popup closing
         // hands it back to whatever had it, which may not be Rex's focus by
@@ -480,6 +487,22 @@ Item {
                          onClicked: card.act("pane.zoom") }
             IconButton { implicitWidth: 24; implicitHeight: 24; icon: "x"; iconSize: 13
                          onClicked: card.act("pane.close") }
+        }
+    }
+
+    Rectangle {
+        id: copyFlash
+        anchors.fill: body
+        radius: Style.radius
+        color: Style.t.accent
+        opacity: 0
+        visible: opacity > 0.001
+        z: 4
+        SequentialAnimation on opacity {
+            id: copyFlashAnim
+            running: false
+            NumberAnimation { from: 0; to: 0.16; duration: 70; easing.type: Easing.OutQuad }
+            NumberAnimation { from: 0.16; to: 0; duration: 210; easing.type: Easing.InQuad }
         }
     }
 

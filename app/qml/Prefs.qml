@@ -25,8 +25,6 @@ Settings {
     property string paneDensity: "comfortable"        // comfortable, compact
     property int terminalPaddingX: 10
     property int terminalPaddingY: 8
-    property string terminalPaddingColor: "off"       // off, automatic, always
-    property bool includePaneHeaderInProgramColors: false
     property bool highlightFocusedPane: false
     property string activePaneBorderColor: "accent"   // accent, foreground, red, green, yellow, blue, magenta, cyan
     property real activePaneBorderOpacity: 0.9

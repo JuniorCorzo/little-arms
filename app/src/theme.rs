@@ -278,9 +278,7 @@ impl qobject::Theme {
     }
 
     pub fn import_theme_file(mut self: Pin<&mut Self>, path_or_url: &QString) -> QString {
-        let raw = path_or_url.to_string();
-        let path_str = raw.strip_prefix("file://").unwrap_or(&raw).trim();
-        let path = PathBuf::from(path_str);
+        let path = decode_theme_path(&path_or_url.to_string());
         match import_theme_from_path(&path) {
             Ok(theme) => {
                 self.as_mut().set_themes_json(QString::from(&themes_catalog_json()));
@@ -560,6 +558,36 @@ fn parse_itermcolors_file(text: &str, name: &str) -> Result<PaletteTheme, String
         ansi,
         builtin: false,
     })
+}
+
+fn decode_theme_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("file://") {
+        let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+        let decoded = percent_decode_path(path_part);
+        return PathBuf::from(decoded);
+    }
+    PathBuf::from(trimmed)
+}
+
+fn percent_decode_path(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 fn import_theme_from_path(path: &std::path::Path) -> Result<PaletteTheme, String> {
@@ -1347,17 +1375,70 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
     );
 }
 
+/// Standard xterm 256-color entries 16..=255.
+fn xterm_extended_color(idx: usize) -> String {
+    if (16..=231).contains(&idx) {
+        const STEPS: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
+        let n = idx - 16;
+        let r = STEPS[n / 36];
+        let g = STEPS[(n / 6) % 6];
+        let b = STEPS[n % 6];
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        let v = (8 + (idx.saturating_sub(232)) * 10).min(255) as u8;
+        format!("#{v:02x}{v:02x}{v:02x}")
+    }
+}
+
+/// Harmonized theme 256-color entries 16..=255 derived from the active theme's
+/// background, foreground, and ANSI primaries.
+fn theme_extended_color(idx: usize, bg: &str, fg: &str, ansi: &[String]) -> String {
+    let base = xterm_extended_color(idx);
+    if (232..=255).contains(&idx) {
+        let t = (idx - 232) as f64 / 23.0;
+        // Stay slightly inside pure bg/fg so grayscale steps remain visible.
+        return mix(bg, fg, 0.08 + t * 0.84);
+    }
+    let Some((br, bg_c, bb)) = parse_rgb(bg) else { return base };
+    let Some((fr, fg_c, fb)) = parse_rgb(fg) else { return base };
+    let n = idx - 16;
+    let r_i = (n / 36) as f64 / 5.0;
+    let g_i = ((n / 6) % 6) as f64 / 5.0;
+    let b_i = (n % 6) as f64 / 5.0;
+    // Anchor the cube's dark corner near the theme background and tint toward
+    // the theme's ANSI red/green/blue primaries when present.
+    let red = ansi.get(1).and_then(|s| parse_rgb(s)).unwrap_or((220.0, 70.0, 70.0));
+    let grn = ansi.get(2).and_then(|s| parse_rgb(s)).unwrap_or((70.0, 200.0, 90.0));
+    let blu = ansi.get(4).and_then(|s| parse_rgb(s)).unwrap_or((70.0, 120.0, 230.0));
+    let xterm_rgb = parse_rgb(&base).unwrap_or((0.0, 0.0, 0.0));
+    let r = (xterm_rgb.0 * 0.72 + (br * (1.0 - r_i) + red.0.max(fr) * r_i) * 0.28).clamp(0.0, 255.0);
+    let g = (xterm_rgb.1 * 0.72 + (bg_c * (1.0 - g_i) + grn.1.max(fg_c) * g_i) * 0.28).clamp(0.0, 255.0);
+    let b = (xterm_rgb.2 * 0.72 + (bb * (1.0 - b_i) + blu.2.max(fb) * b_i) * 0.28).clamp(0.0, 255.0);
+    format!("#{:02x}{:02x}{:02x}", r.round() as u8, g.round() as u8, b.round() as u8)
+}
+
 /// The `com.superlogical.terminal.set_theme` arguments for these tokens.
 fn terminal_theme_args(obj: &Map<String, Value>) -> Value {
-    let palette: Vec<Value> = obj["palette"]
+    let ansi: Vec<String> = obj["palette"]
         .as_array()
-        .map(|p| {
-            p.iter()
-                .enumerate()
-                .filter_map(|(i, c)| c.as_str().map(|c| Value::from(format!("{i}={c}"))))
-                .collect()
-        })
+        .map(|p| p.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
+    let mut palette: Vec<Value> = ansi
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Value::from(format!("{i}={c}")))
+        .collect();
+    let bg = obj.get("terminalBackground").and_then(Value::as_str).unwrap_or("#0e1116");
+    let fg = obj.get("terminalForeground").and_then(Value::as_str).unwrap_or("#e7edf3");
+    let extended = obj.get("useExtendedPalette").and_then(Value::as_bool).unwrap_or(true);
+    for idx in 16..=255 {
+        let hex = if extended {
+            theme_extended_color(idx, bg, fg, &ansi)
+        } else {
+            xterm_extended_color(idx)
+        };
+        palette.push(Value::from(format!("{idx}={hex}")));
+    }
     json!({
         "foreground": obj.get("terminalForeground").unwrap_or(&obj["foreground"]),
         "background": obj.get("terminalBackground").unwrap_or(&obj["background"]),
@@ -1699,5 +1780,14 @@ mod tests {
         assert_eq!(it.appearance, "light");
         assert_eq!(it.background, "#faf5eb");
         assert_eq!(it.ansi[1], "#cc3333");
+        assert_eq!(decode_theme_path("file:///tmp/my%20theme%20(1).itermcolors"), PathBuf::from("/tmp/my theme (1).itermcolors"));
+        assert_eq!(decode_theme_path("file://localhost/tmp/caf%C3%A9.conf"), PathBuf::from("/tmp/café.conf"));
+        assert_eq!(xterm_extended_color(16), "#000000");
+        assert_eq!(xterm_extended_color(231), "#ffffff");
+        assert_eq!(xterm_extended_color(232), "#080808");
+        assert_ne!(
+            theme_extended_color(232, "#faf5eb", "#1f2328", &it.ansi),
+            xterm_extended_color(232)
+        );
     }
 }

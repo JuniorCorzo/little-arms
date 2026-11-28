@@ -11,6 +11,8 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QQuickWindow>
+#include <QSGFlatColorMaterial>
+#include <QSGGeometryNode>
 #include <QSGNode>
 #include <QSGRectangleNode>
 #include <QSGTextNode>
@@ -386,6 +388,36 @@ void deleteChildren(QSGNode *node)
     }
 }
 
+void addRoundedRectNode(QSGNode *parent, const QRectF &r, qreal radius, const QColor &color)
+{
+    const qreal rad = std::min({radius, r.width() * 0.5, r.height() * 0.5});
+    constexpr int kArcSteps = 4;
+    constexpr int kTotal = 4 * (kArcSteps + 1);
+    auto *geom = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), kTotal + 2);
+    geom->setDrawingMode(QSGGeometry::DrawTriangleFan);
+    auto *pts = geom->vertexDataAsPoint2D();
+    pts[0].set(float(r.center().x()), float(r.center().y()));
+    const qreal cx[4] = {r.right() - rad, r.left() + rad, r.left() + rad, r.right() - rad};
+    const qreal cy[4] = {r.bottom() - rad, r.bottom() - rad, r.top() + rad, r.top() + rad};
+    const qreal a0[4] = {0.0, M_PI * 0.5, M_PI, M_PI * 1.5};
+    int idx = 1;
+    for (int corner = 0; corner < 4; ++corner) {
+        for (int s = 0; s <= kArcSteps; ++s) {
+            const qreal a = a0[corner] + (M_PI * 0.5) * (qreal(s) / qreal(kArcSteps));
+            pts[idx++].set(float(cx[corner] + std::cos(a) * rad), float(cy[corner] + std::sin(a) * rad));
+        }
+    }
+    pts[idx] = pts[1];
+    auto *mat = new QSGFlatColorMaterial;
+    mat->setColor(color);
+    auto *node = new QSGGeometryNode;
+    node->setGeometry(geom);
+    node->setFlag(QSGNode::OwnsGeometry);
+    node->setMaterial(mat);
+    node->setFlag(QSGNode::OwnsMaterial);
+    parent->appendChildNode(node);
+}
+
 struct CellStyle {
     QColor fg;
     bool bold = false;
@@ -755,6 +787,26 @@ void TerminalItem::setSelectionForeground(const QColor &c)
     update();
 }
 
+void TerminalItem::setSelectionRoundedCorners(bool rounded)
+{
+    if (rounded == m_selectionRoundedCorners)
+        return;
+    m_selectionRoundedCorners = rounded;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setTerminalAnchor(const QString &anchor)
+{
+    if (anchor == m_terminalAnchor)
+        return;
+    m_terminalAnchor = anchor;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
 void TerminalItem::setAnsiPalette(const QVariantList &list)
 {
     if (list == m_paletteList) return;
@@ -939,12 +991,13 @@ bool TerminalItem::hasSelection() const
         && ghostty_terminal_get(m_core->terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS;
 }
 
-bool TerminalItem::copySelection() const
+bool TerminalItem::copySelection()
 {
     const QString text = selectedText(m_core.get());
     if (text.isEmpty())
         return false;
     QGuiApplication::clipboard()->setText(text);
+    emit copied();
     return true;
 }
 
@@ -1122,6 +1175,17 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty);
     uint16_t termRows = 0;
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_ROWS, &termRows);
+    m_anchorOffset = (m_terminalAnchor == QLatin1String("bottom"))
+        ? std::max<qreal>(0.0, height() - termRows * m_cellHeight)
+        : 0.0;
+    QMatrix4x4 anchorMatrix;
+    if (m_anchorOffset > 0.0)
+        anchorMatrix.translate(0.0f, float(m_anchorOffset));
+    root->imagesBelow->setMatrix(anchorMatrix);
+    root->rows->setMatrix(anchorMatrix);
+    root->imagesAbove->setMatrix(anchorMatrix);
+    root->links->setMatrix(anchorMatrix);
+    root->cursor->setMatrix(anchorMatrix);
     const bool full = m_rebuildAll || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL
         || root->rowNodes.size() != termRows;
     if (root->rowNodes.size() != termRows) {
@@ -1241,13 +1305,13 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                                                               &rowSel) == GHOSTTY_SUCCESS;
 
         // Collect the row's cells first, then emit merged runs.
-        struct Cell { QString text; QColor bg; bool hasBg; CellStyle style; int width; };
+        struct Cell { QString text; QColor bg; bool hasBg; bool selected; CellStyle style; int width; };
         std::vector<Cell> cells;
         uint32_t cps[16];
         while (ghostty_render_state_row_cells_next(m_rowCells)) {
             CellStyle plain;
             plain.fg = defaultFg;
-            Cell cell{QString(), defaultBg, false, plain, 1};
+            Cell cell{QString(), defaultBg, false, false, plain, 1};
             GhosttyCell raw = 0;
             ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
             GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
@@ -1355,6 +1419,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 }
             }
             if (const int col = int(cells.size()); rowSelected && col >= rowSel.start_x && col <= rowSel.end_x) {
+                cell.selected = true;
                 // Explicit or the default (which a program can set with
                 // OSC 11), whichever the cell is drawn on.
                 if ((cell.hasBg ? cell.bg : defaultBg).rgb() == selectionBg.rgb()) {
@@ -1395,14 +1460,19 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             }
             const int start = col;
             size_t j = i;
-            while (j < cells.size() && cells[j].hasBg && cells[j].bg == c.bg) {
+            while (j < cells.size() && cells[j].hasBg && cells[j].bg == c.bg && cells[j].selected == c.selected) {
                 ++col;
                 ++j;
             }
-            auto *rect = window()->createRectangleNode();
-            rect->setRect(QRectF(start * m_cellWidth, top, (col - start) * m_cellWidth, m_cellHeight));
-            rect->setColor(c.bg);
-            rowNode->appendChildNode(rect);
+            const QRectF bgRect(start * m_cellWidth, top, (col - start) * m_cellWidth, m_cellHeight);
+            if (c.selected && m_selectionRoundedCorners && bgRect.width() >= 4.0 && bgRect.height() >= 4.0) {
+                addRoundedRectNode(rowNode, bgRect, std::min<qreal>(4.0, m_cellHeight * 0.25), c.bg);
+            } else {
+                auto *rect = window()->createRectangleNode();
+                rect->setRect(bgRect);
+                rect->setColor(c.bg);
+                rowNode->appendChildNode(rect);
+            }
             i = j;
         }
 
@@ -1657,7 +1727,7 @@ qreal TerminalItem::preeditX() const
 // when it's moved left to fit.
 QRectF TerminalItem::imCursorRect() const
 {
-    return QRectF(QPointF(preeditX(), m_cursorPos.y()), QSizeF(m_cellWidth, m_cellHeight));
+    return QRectF(QPointF(preeditX(), m_cursorPos.y() + m_anchorOffset), QSizeF(m_cellWidth, m_cellHeight));
 }
 
 static bool debugInput()
@@ -2182,6 +2252,7 @@ void TerminalItem::selectPress(QPointF pos, bool extend)
 {
     if (!m_core)
         return;
+    pos.setY(pos.y() - m_anchorOffset);
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     {
         std::lock_guard lock(m_core->mutex);
@@ -2225,6 +2296,7 @@ void TerminalItem::selectDrag(QPointF pos)
 {
     if (!m_core || m_selectDrag == SelectDrag::None)
         return;
+    pos.setY(pos.y() - m_anchorOffset);
     m_selectPos = pos;
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     bool autoscroll = false;
@@ -2340,6 +2412,7 @@ void TerminalItem::selectAutoscroll()
 // selection, as on any Linux desktop, for a middle click to paste.
 void TerminalItem::selectRelease(QPointF pos, bool inside)
 {
+    pos.setY(pos.y() - m_anchorOffset);
     m_autoscroll.stop();
     const SelectDrag was = m_selectDrag;
     m_selectDrag = SelectDrag::None;
@@ -2366,8 +2439,10 @@ void TerminalItem::selectRelease(QPointF pos, bool inside)
     QClipboard *clipboard = QGuiApplication::clipboard();
     if (!text.isEmpty() && clipboard->supportsSelection())
         clipboard->setText(text, QClipboard::Selection);
-    if (m_copyOnSelect && !text.isEmpty())
+    if (m_copyOnSelect && !text.isEmpty()) {
         clipboard->setText(text, QClipboard::Clipboard);
+        emit copied();
+    }
 }
 
 void TerminalItem::mousePressEvent(QMouseEvent *event)
@@ -2593,7 +2668,10 @@ QString TerminalItem::linkAt(QPointF pos, std::vector<LinkSpan> *spans) const
         spans->clear();
     if (!m_core || !boundingRect().contains(pos))
         return {};
-    const int col = int(pos.x() / m_cellWidth), row = int(pos.y() / m_cellHeight);
+    const qreal adjY = pos.y() - m_anchorOffset;
+    if (adjY < 0)
+        return {};
+    const int col = int(pos.x() / m_cellWidth), row = int(adjY / m_cellHeight);
     std::lock_guard lock(m_core->mutex);
     GhosttyTerminal t = m_core->terminal;
     if (!t)

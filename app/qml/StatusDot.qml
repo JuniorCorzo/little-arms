@@ -24,7 +24,9 @@ Item {
         radius: width / 2
         visible: dot.status !== "done" && !(dot.status === "working" && dot.progress !== null)
         color: dot.tint
-        opacity: dot.status === "working" ? dot.pulse : 1
+        opacity: dot.status === "working" ? dot.pulse
+               : ((dot.status === "blocked" || dot.status === "error") && Prefs.animateBlockedTabs ? dot.attentionPulse : 1)
+        scale: (dot.status === "blocked" || dot.status === "error") && Prefs.animateBlockedTabs ? dot.attentionScale : 1
     }
     property real pulse: 1
     SequentialAnimation on pulse {
@@ -32,6 +34,22 @@ Item {
         loops: Animation.Infinite
         NumberAnimation { from: 1; to: 0.35; duration: 700; easing.type: Easing.InOutSine }
         NumberAnimation { from: 0.35; to: 1; duration: 700; easing.type: Easing.InOutSine }
+    }
+    property real attentionPulse: 1
+    property real attentionScale: 1
+    ParallelAnimation {
+        running: dot.visible && (dot.status === "blocked" || dot.status === "error") && Prefs.animateBlockedTabs && !Style.reduceMotion
+        loops: Animation.Infinite
+        SequentialAnimation {
+            NumberAnimation { target: dot; property: "attentionPulse"; from: 1; to: 0.45; duration: 550; easing.type: Easing.InOutSine }
+            NumberAnimation { target: dot; property: "attentionPulse"; from: 0.45; to: 1; duration: 550; easing.type: Easing.InOutSine }
+            PauseAnimation { duration: 400 }
+        }
+        SequentialAnimation {
+            NumberAnimation { target: dot; property: "attentionScale"; from: 1; to: 1.28; duration: 550; easing.type: Easing.InOutSine }
+            NumberAnimation { target: dot; property: "attentionScale"; from: 1.28; to: 1; duration: 550; easing.type: Easing.InOutSine }
+            PauseAnimation { duration: 400 }
+        }
     }
 
     // Progress pie.

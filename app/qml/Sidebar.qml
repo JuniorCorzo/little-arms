@@ -56,6 +56,13 @@ Item {
     // Blocked or failed tabs not yet seen, from Main; the eye's dot.
     property var attention: []
     property var isUnread: null
+    property var statusTabVisible: state => true
+    property bool canNavBack: false
+    property bool canNavForward: false
+    signal navBackRequested()
+    signal navForwardRequested()
+    readonly property bool pointerHovered: sbHover.hovered || filtering
+    HoverHandler { id: sbHover }
 
     // A pane being dragged over the sidebar, in sidebar coordinates, and the
     // tab under it.
@@ -188,12 +195,32 @@ Item {
         anchors.top: parent.top
         height: 44
 
-        IconButton {
-            id: toggle
-            icon: sidebar.onRight ? "panel-right" : "panel-left"
+        Row {
             anchors.verticalCenter: parent.verticalCenter
             x: sidebar.onRight ? parent.width - width - 10 : 10
-            onClicked: Prefs.sidebarVisible = false
+            spacing: 2
+            layoutDirection: sidebar.onRight ? Qt.RightToLeft : Qt.LeftToRight
+            IconButton {
+                id: toggle
+                icon: sidebar.onRight ? "panel-right" : "panel-left"
+                onClicked: Prefs.sidebarVisible = false
+            }
+            IconButton {
+                visible: Prefs.showsNavigationButtons
+                icon: "chevron-left"
+                iconSize: 15
+                enabled: sidebar.canNavBack
+                opacity: enabled ? 1 : 0.35
+                onClicked: sidebar.navBackRequested()
+            }
+            IconButton {
+                visible: Prefs.showsNavigationButtons
+                icon: "chevron-right"
+                iconSize: 15
+                enabled: sidebar.canNavForward
+                opacity: enabled ? 1 : 0.35
+                onClicked: sidebar.navForwardRequested()
+            }
         }
         Row {
             anchors.verticalCenter: parent.verticalCenter
@@ -457,6 +484,7 @@ Item {
                             }
                             StatusDot {
                                 visible: Prefs.showsProgramStatusInTabs && !!row.status && row.status.record.state !== "idle"
+                                         && sidebar.statusTabVisible(row.status.record.state)
                                 x: rowIcon.x + rowIcon.width - 5
                                 y: rowIcon.y + rowIcon.height - 6
                                 z: 2

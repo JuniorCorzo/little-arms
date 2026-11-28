@@ -177,7 +177,19 @@ pub mod qobject {
         /// Stop the local Rex server via `rex server stop`.
         #[qinvokable]
         #[cxx_name = "stopLocalServer"]
-        fn stop_local_server(&self, id: &QString);
+        fn stop_local_server(&self, id: &QString, endpoint: &QString);
+        /// Settings > General > Remote Control.
+        #[qinvokable]
+        #[cxx_name = "setRemoteControl"]
+        fn set_remote_control(&self, enabled: bool);
+        /// Settings > Interface > Customize Panes > Autobalance splits.
+        #[qinvokable]
+        #[cxx_name = "setAutobalanceSplits"]
+        fn set_autobalance_splits(&self, enabled: bool);
+        /// Settings > Terminal > Shell > Startup command (local hosts only).
+        #[qinvokable]
+        #[cxx_name = "setStartupCommand"]
+        fn set_startup_command(&self, command: &QString);
     }
 
     impl cxx_qt::Threading for Workspace {}
@@ -471,11 +483,16 @@ impl qobject::Workspace {
     pub fn ssh_agent_status(&self, mode: &QString, custom_path: &QString) -> QString {
         QString::from(&rex_client::probe_ssh_agent(&mode.to_string(), &custom_path.to_string()))
     }
-    pub fn stop_local_server(&self, id: &QString) {
+    pub fn stop_local_server(&self, id: &QString, endpoint: &QString) {
         let qt = self.qt_thread();
         let req_id = id.to_string();
+        let endpoint = endpoint.to_string().trim().to_string();
         std::thread::spawn(move || {
-            let res = std::process::Command::new("rex").args(["server", "stop"]).output();
+            let mut cmd = std::process::Command::new("rex");
+            if !endpoint.is_empty() {
+                cmd.args(["-S", &endpoint]);
+            }
+            let res = cmd.args(["server", "stop"]).output();
             let (ok, body) = match res {
                 Ok(out) if out.status.success() => (true, json!({}).to_string()),
                 Ok(out) => {
@@ -494,6 +511,153 @@ impl qobject::Workspace {
             });
         });
     }
+    pub fn set_remote_control(&self, enabled: bool) {
+        hub::set_remote_control(enabled);
+    }
+    pub fn set_autobalance_splits(&self, enabled: bool) {
+        AUTOBALANCE_SPLITS.store(enabled, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn set_startup_command(&self, command: &QString) {
+        let parsed = split_shell_command(&command.to_string());
+        *STARTUP_COMMAND.lock().unwrap() = (!parsed.is_empty()).then_some(parsed);
+    }
+}
+
+static AUTOBALANCE_SPLITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STARTUP_COMMAND: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+fn split_shell_command(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                } else {
+                    cur.push(c);
+                }
+            }
+            Some('"') => {
+                if c == '"' {
+                    quote = None;
+                } else if c == '\\' {
+                    if let Some(&next) = chars.peek()
+                        && matches!(next, '"' | '\\' | '$' | '`')
+                    {
+                        cur.push(chars.next().unwrap());
+                    } else {
+                        cur.push(c);
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            _ => {
+                if c.is_whitespace() {
+                    if in_word {
+                        args.push(std::mem::take(&mut cur));
+                        in_word = false;
+                    }
+                } else if c == '\'' || c == '"' {
+                    quote = Some(c);
+                    in_word = true;
+                } else if c == '\\' {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                        in_word = true;
+                    }
+                } else {
+                    cur.push(c);
+                    in_word = true;
+                }
+            }
+        }
+    }
+    if in_word {
+        args.push(cur);
+    }
+    args
+}
+
+pub(super) fn shell_block(local: bool, cwd: Option<String>) -> Value {
+    let mut opts = serde_json::Map::new();
+    if let Some(dir) = cwd {
+        opts.insert("cwd".into(), json!(dir));
+    }
+    if local
+        && let Some(argv) = STARTUP_COMMAND.lock().unwrap().clone()
+        && !argv.is_empty()
+    {
+        opts.insert("shell".into(), json!("none"));
+        opts.insert("command".into(), json!(argv));
+    }
+    if opts.is_empty() {
+        json!({"block": {"flavor": SHELL}})
+    } else {
+        json!({"block": {"flavor": SHELL, "options": opts}})
+    }
+}
+
+fn first_leaf_id(node: &Value) -> Option<String> {
+    if let Some(id) = node["block_id"].as_str() {
+        return Some(id.to_string());
+    }
+    first_leaf_id(&node["split"]["before"]).or_else(|| first_leaf_id(&node["split"]["after"]))
+}
+
+/// Count how many leaves a subtree contributes along `direction` ("horizontal"
+/// or "vertical"). Splits in the same direction add; perpendicular splits count
+/// as one slot along this axis.
+fn axis_weight(node: &Value, direction: &str) -> usize {
+    if node["block_id"].is_string() {
+        return 1;
+    }
+    let split = &node["split"];
+    if !split.is_object() {
+        return 0;
+    }
+    if split["direction"].as_str() == Some(direction) {
+        axis_weight(&split["before"], direction) + axis_weight(&split["after"], direction)
+    } else {
+        1
+    }
+}
+
+/// Compute `session.resize_pane` payloads that equalize every split in `layout`.
+fn balanced_split_resizes(layout: &Value) -> Vec<(&'static str, String, String, f64)> {
+    fn walk(node: &Value, out: &mut Vec<(&'static str, String, String, f64)>) {
+        let split = &node["split"];
+        if !split.is_object() {
+            return;
+        }
+        let dir = match split["direction"].as_str() {
+            Some("vertical") => "vertical",
+            _ => "horizontal",
+        };
+        let before = &split["before"];
+        let after = &split["after"];
+        let w_before = axis_weight(before, dir);
+        let w_after = axis_weight(after, dir);
+        if w_before > 0
+            && w_after > 0
+            && let (Some(b_id), Some(a_id)) = (first_leaf_id(before), first_leaf_id(after))
+        {
+            let target = w_before as f64 / (w_before + w_after) as f64;
+            let current = split["ratio"].as_f64().unwrap_or(0.5);
+            if (current - target).abs() > 0.01 {
+                out.push((dir, b_id, a_id, target));
+            }
+        }
+        walk(before, out);
+        walk(after, out);
+    }
+    let mut out = Vec::new();
+    walk(layout, &mut out);
+    out
 }
 
 /// The running tokio runtime, for `shutdown`.
@@ -1275,7 +1439,8 @@ impl State {
     }
 
     async fn new_session(&mut self, label: Option<&str>) -> rex_client::Result<()> {
-        let mut request = json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]});
+        let initial = shell_block(self.local, None);
+        let mut request = json!({"initial_windows": [{"layout": initial}]});
         if let Some(label) = label.filter(|l| !l.is_empty()) {
             request["label"] = label.into();
         }
@@ -1508,13 +1673,13 @@ impl State {
     fn runs_action(name: &str, args: &Value) -> bool {
         const ACTIONS: &[&str] = &[
             "client.close", "client.tab.close", "client.tab.goto", "client.tab.new", "client.tab.next",
-            "client.tab.previous", "client.tab.rename", "client.undo_close", "pane.close", "pane.float",
-            "pane.focus.down", "pane.focus.left", "pane.focus.right", "pane.focus.up", "pane.focus_next",
-            "pane.focus_previous", "pane.minimize_all_floating", "pane.minimize_floating", "pane.move.down",
-            "pane.move.left", "pane.move.right", "pane.move.up", "pane.new_floating", "pane.reset",
-            "pane.split.auto", "pane.split.down", "pane.split.left", "pane.split.right", "pane.split.up",
-            "pane.zoom", "session.close", "session.move_down", "session.move_up", "session.rename",
-            "session.undo_close",
+            "client.tab.previous", "client.tab.rename", "client.undo_close", "pane.balance", "pane.close",
+            "pane.float", "pane.focus.down", "pane.focus.left", "pane.focus.right", "pane.focus.up",
+            "pane.focus_next", "pane.focus_previous", "pane.minimize_all_floating", "pane.minimize_floating",
+            "pane.move.down", "pane.move.left", "pane.move.right", "pane.move.up", "pane.new_floating",
+            "pane.reset", "pane.split.auto", "pane.split.down", "pane.split.left", "pane.split.right",
+            "pane.split.up", "pane.zoom", "session.close", "session.move_down", "session.move_up",
+            "session.rename", "session.undo_close",
         ];
         let direction = args["direction"].as_str().unwrap_or_default();
         let name = match name {
@@ -1639,13 +1804,11 @@ impl State {
             .map(str::to_string)
             .or(block_window)
             .or_else(|| self.views.get(&s).and_then(|v| v["active_window_id"].as_str().map(str::to_string)));
-        let new_block = json!({"block": {"flavor": SHELL}});
+        let new_block = shell_block(self.local, None);
         // A split starts where the pane it splits is: the directory its
         // shell last reported (OSC 7), else its foreground program's.
-        let mut split_block = new_block.clone();
-        if let Some(dir) = focused.as_deref().and_then(|b| self.blocks.get(b)).and_then(working_dir) {
-            split_block["block"]["options"] = json!({"cwd": dir});
-        }
+        let split_cwd = focused.as_deref().and_then(|b| self.blocks.get(b)).and_then(working_dir);
+        let split_block = shell_block(self.local, split_cwd);
         let split = |direction: &str, side: &str| {
             json!({"session_id": s, "anchor_id": focused, "direction": direction, "side": side,
                    "layout": split_block, "focus": true})
@@ -1829,6 +1992,20 @@ impl State {
                     send("com.superlogical.terminal.reset", json!({"session_id": s, "block_id": block, "args": {}}));
                 }
             }
+            "pane.balance" => {
+                if let Some(view) = self.views.get(&s)
+                    && let Some(win) = active_window.as_deref().and_then(|w| window_of(view, w))
+                    && let Some(tiled) = win["layers"].as_array().and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled"))
+                {
+                    for (dir, before_id, after_id, ratio) in balanced_split_resizes(&tiled["layout"]) {
+                        send(
+                            "session.resize_pane",
+                            json!({"session_id": s, "direction": dir, "before_block_id": before_id,
+                                   "after_block_id": after_id, "ratio": ratio}),
+                        );
+                    }
+                }
+            }
             // From the named pane's or tab's tab when there is one, else the
             // server moves from the active tab.
             "client.tab.next" | "client.tab.previous" => match (args["block_id"].is_string()
@@ -1873,7 +2050,7 @@ impl State {
                 }
             }
             "client.tab.close" => {
-                if let Some(w) = active_window {
+                if let Some(ref w) = active_window {
                     send("session.close_window", json!({"session_id": s, "window_id": w, "undoable": true}));
                 }
             }
@@ -1881,7 +2058,7 @@ impl State {
                 let Some(label) = args["label"].as_str() else {
                     return Err(rex_client::Error::Protocol("client.tab.rename needs a label".into()));
                 };
-                if let Some(w) = active_window {
+                if let Some(ref w) = active_window {
                     send("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}));
                 }
             }
@@ -1956,6 +2133,23 @@ impl State {
         if let Some(what) = missing {
             return Err(rex_client::Error::Protocol(what));
         }
+        if AUTOBALANCE_SPLITS.load(std::sync::atomic::Ordering::SeqCst)
+            && (name.starts_with("pane.split") || matches!(name.as_str(), "pane.close" | "client.close"))
+        {
+            self.fresh_view(&s).await;
+            if let Some(view) = self.views.get(&s)
+                && let Some(win) = active_window.as_deref().and_then(|w| window_of(view, w))
+                && let Some(tiled) = win["layers"].as_array().and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled"))
+            {
+                for (dir, before_id, after_id, ratio) in balanced_split_resizes(&tiled["layout"]) {
+                    self.control.send(
+                        "session.resize_pane",
+                        json!({"session_id": s, "direction": dir, "before_block_id": before_id,
+                               "after_block_id": after_id, "ratio": ratio}),
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2029,5 +2223,38 @@ mod tests {
         assert!(ts.ends_with("-rex"));
         assert_eq!(truncate_utf8_bytes("café", 4), "caf");
         assert_eq!(truncate_utf8_bytes("café", 5), "café");
+    }
+
+    #[test]
+    fn splits_startup_command_with_quotes() {
+        assert_eq!(split_shell_command(""), Vec::<String>::new());
+        assert_eq!(split_shell_command("fish -l"), vec!["fish", "-l"]);
+        assert_eq!(split_shell_command("/bin/zsh -c 'echo hello world'"), vec!["/bin/zsh", "-c", "echo hello world"]);
+        assert_eq!(split_shell_command(r#"env "FOO=bar baz" bash\ -i"#), vec!["env", "FOO=bar baz", "bash -i"]);
+    }
+
+    #[test]
+    fn balances_nested_splits_by_leaf_weight() {
+        let layout = json!({
+            "split": {
+                "direction": "horizontal",
+                "ratio": 0.5,
+                "before": {"block_id": "b1"},
+                "after": {
+                    "split": {
+                        "direction": "horizontal",
+                        "ratio": 0.5,
+                        "before": {"block_id": "b2"},
+                        "after": {"block_id": "b3"}
+                    }
+                }
+            }
+        });
+        let resizes = balanced_split_resizes(&layout);
+        assert_eq!(resizes.len(), 1);
+        assert_eq!(resizes[0].0, "horizontal");
+        assert_eq!(resizes[0].1, "b1");
+        assert_eq!(resizes[0].2, "b2");
+        assert!((resizes[0].3 - (1.0 / 3.0)).abs() < 1e-6);
     }
 }

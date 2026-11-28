@@ -42,6 +42,8 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(bool copyOnSelect READ copyOnSelect WRITE setCopyOnSelect NOTIFY colorsChanged)
     Q_PROPERTY(QString selectionForegroundMode READ selectionForegroundMode WRITE setSelectionForegroundMode NOTIFY colorsChanged)
     Q_PROPERTY(QColor selectionForeground READ selectionForeground WRITE setSelectionForeground NOTIFY colorsChanged)
+    Q_PROPERTY(bool selectionRoundedCorners READ selectionRoundedCorners WRITE setSelectionRoundedCorners NOTIFY colorsChanged)
+    Q_PROPERTY(QString terminalAnchor READ terminalAnchor WRITE setTerminalAnchor NOTIFY colorsChanged)
     Q_PROPERTY(QColor background READ background WRITE setBackground NOTIFY colorsChanged)
     // The terminal's default background as the theme sets it. While the
     // program leaves it alone, `background` is drawn in its place, so the
@@ -105,6 +107,10 @@ public:
     void setSelectionForegroundMode(const QString &mode);
     QColor selectionForeground() const { return m_selectionForeground; }
     void setSelectionForeground(const QColor &c);
+    bool selectionRoundedCorners() const { return m_selectionRoundedCorners; }
+    void setSelectionRoundedCorners(bool rounded);
+    QString terminalAnchor() const { return m_terminalAnchor; }
+    void setTerminalAnchor(const QString &anchor);
     QColor background() const { return m_background; }
     void setBackground(const QColor &c);
     QColor themeBackground() const { return m_themeBackground; }
@@ -154,7 +160,7 @@ public:
     Q_INVOKABLE int deviceCellHeight() const;
     Q_INVOKABLE void clearSelection();
     // Copy the selected text to the clipboard. False if nothing's selected.
-    Q_INVOKABLE bool copySelection() const;
+    Q_INVOKABLE bool copySelection();
     // The same for any block, by id, for a shortcut that isn't in the pane.
     Q_INVOKABLE bool copyBlockSelection(const QString &blockId) const;
     // Release the buttons a program saw pressed, as mouseInput. For a pane
@@ -202,6 +208,8 @@ signals:
     void pasteRequested(const QString &text);
     // Ctrl+click on a link: an OSC 8 hyperlink, or a URL in the text.
     void linkActivated(const QString &url);
+    // Fired after text is copied to the clipboard from this pane.
+    void copied();
 
 public slots:
     void onOutput();
@@ -303,6 +311,9 @@ private:
     bool m_copyOnSelect = false;
     QString m_selectionForegroundMode = QStringLiteral("theme");
     QColor m_selectionForeground;
+    bool m_selectionRoundedCorners = true;
+    QString m_terminalAnchor = QStringLiteral("top");
+    qreal m_anchorOffset = 0;
     QColor m_background{0x1a, 0x1b, 0x26};
     QColor m_themeBackground;
     QVariantList m_paletteList;

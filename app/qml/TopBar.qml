@@ -24,6 +24,13 @@ Item {
     // Blocked or failed tabs not yet seen, from Main; the eye's dot.
     property var attention: []
     property var isUnread: null
+    property var statusTabVisible: state => true
+    property bool canNavBack: false
+    property bool canNavForward: false
+    signal navBackRequested()
+    signal navForwardRequested()
+    readonly property bool pointerHovered: barHover.hovered || activityPopover.visible
+    HoverHandler { id: barHover }
 
     implicitHeight: 44
 
@@ -40,6 +47,27 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             icon: "panel-left"
             onClicked: bar.showSidebarRequested()
+        }
+
+        // Back / Forward pane focus history (Interface > Window).
+        Row {
+            visible: Prefs.showsNavigationButtons
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 0
+            IconButton {
+                icon: "chevron-left"
+                iconSize: 15
+                enabled: bar.canNavBack
+                opacity: enabled ? 1 : 0.35
+                onClicked: bar.navBackRequested()
+            }
+            IconButton {
+                icon: "chevron-right"
+                iconSize: 15
+                enabled: bar.canNavForward
+                opacity: enabled ? 1 : 0.35
+                onClicked: bar.navForwardRequested()
+            }
         }
 
         // The session button: a stack glyph, and the session's name once
@@ -201,6 +229,7 @@ Item {
                         }
                         StatusDot {
                             visible: Prefs.showsProgramStatusInTabs && !!tab.status && tab.status.record.state !== "idle"
+                                     && bar.statusTabVisible(tab.status.record.state)
                             x: tabIcon.x + tabIcon.size - 5
                             y: tabIcon.y + tabIcon.height - 6
                             z: 2

@@ -281,7 +281,12 @@ Flickable {
                                 theme: modelData
                                 selected: Prefs.themeSource !== "omarchy" && gal.selectedId === modelData.id
                                 onPicked: gal.themePicked(modelData)
-                                onRemoved: Theme.deleteCustomTheme(modelData.id)
+                                onRemoved: {
+                                    if (Theme.deleteCustomTheme(modelData.id)) {
+                                        if (Prefs.lightThemeId === modelData.id) Prefs.lightThemeId = "merino-light";
+                                        if (Prefs.darkThemeId === modelData.id) Prefs.darkThemeId = "merino-dark";
+                                    }
+                                }
                             }
                         }
                     }

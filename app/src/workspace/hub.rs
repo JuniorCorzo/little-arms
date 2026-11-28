@@ -31,6 +31,16 @@ pub(super) const LOCAL: &str = "local";
 static LIVE: std::sync::Mutex<Vec<rex_client::Hangup>> = std::sync::Mutex::new(Vec::new());
 /// Set while quitting, so no host starts a new connection.
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Settings > General > Remote Control: off until QML enables it.
+static REMOTE_CONTROL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn set_remote_control(enabled: bool) {
+    REMOTE_CONTROL.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn remote_control_enabled() -> bool {
+    REMOTE_CONTROL.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// Register a connection the moment its handshake finishes. One that opens
 /// while the app is quitting is closed at once; `hang_up_all` still waits
@@ -546,6 +556,21 @@ impl HostTask {
                 let _ = self.hub.send(HostMsg::HostsChanged);
             }
             "client_perform_requested" => {
+                if !remote_control_enabled() {
+                    if let Some(st) = self.state.as_ref() {
+                        st.control.send(
+                            "client.reply",
+                            json!({
+                                "call_id": event.payload["call_id"],
+                                "error": {
+                                    "code": "refused",
+                                    "message": "Remote Control is turned off in Settings > General"
+                                }
+                            }),
+                        );
+                    }
+                    return;
+                }
                 // Pane, tab and session actions run here and reply when the
                 // server has answered; the rest (Settings, the palette,
                 // switching sessions across hosts) belong to the UI.
@@ -751,8 +776,8 @@ impl HostTask {
         let url = if super::forward::scheme_of(&url).is_some() { url } else { format!("http://{url}") };
         let link = Link::parse(&url);
         let scheme = super::forward::scheme_of(&url).unwrap_or_default();
-        if !matches!(scheme.as_str(), "http" | "https" | "file" | "mailto" | "ftp") {
-            reply(String::new(), url, false, format!("Little Arms doesn't open {scheme} links"));
+        if scheme.is_empty() {
+            reply(String::new(), url, false, "Little Arms doesn't open links without a scheme".into());
             return;
         }
         // A remote host's file is on that computer, not this one.
@@ -820,9 +845,10 @@ impl HostTask {
         }
         if self.local && st.order.is_empty() && self.launch_error.is_none() {
             // A fresh server: make a first session with one shell.
+            let initial = super::shell_block(true, None);
             let created = st
                 .control
-                .call("session.create", json!({"initial_windows": [{"layout": {"block": {"flavor": SHELL}}}]}))
+                .call("session.create", json!({"initial_windows": [{"layout": initial}]}))
                 .await;
             if let Ok(created) = created
                 && let Some(id) = created["session_id"].as_str()

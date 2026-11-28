@@ -47,7 +47,7 @@ Flickable {
         if (event.modifiers & Qt.MetaModifier) parts.push("Meta");
         if (parts.length === 0) return "";
         const map = {};
-        map[Qt.Key_Return] = "Enter"; map[Qt.Key_Enter] = "Enter";
+        map[Qt.Key_Return] = "Return"; map[Qt.Key_Enter] = "Enter";
         map[Qt.Key_Tab] = "Tab"; map[Qt.Key_Backtab] = "Tab";
         map[Qt.Key_Space] = "Space"; map[Qt.Key_Backspace] = "Backspace";
         map[Qt.Key_Left] = "Left"; map[Qt.Key_Right] = "Right";

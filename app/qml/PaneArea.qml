@@ -334,6 +334,11 @@ Item {
         return null;
     }
 
+    function flashCopy(blockId) {
+        const c = cardFor(blockId);
+        if (c) c.flashCopy();
+    }
+
     function hasBlock(blockId) {
         for (let i = 0; i < panes.count; i++)
             if (panes.get(i).blockId === blockId) return true;

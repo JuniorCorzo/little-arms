@@ -34,6 +34,7 @@ var list = [
     { name: "pane.move.up", title: "Move Pane Up", category: "Pane", keys: "Ctrl+Alt+Shift+↑" },
     { name: "pane.move.down", title: "Move Pane Down", category: "Pane", keys: "Ctrl+Alt+Shift+↓" },
     { name: "pane.close", title: "Close Pane", category: "Pane", keys: "Ctrl+Shift+W" },
+    { name: "pane.balance", title: "Balance Splits", category: "Pane", keys: "" },
     { name: "pane.reset", title: "Reset Terminal", category: "Pane", keys: "" },
     { name: "pane.focus_next", title: "Focus Next Pane", category: "Pane", keys: "" },
     { name: "pane.focus_previous", title: "Focus Previous Pane", category: "Pane", keys: "" },

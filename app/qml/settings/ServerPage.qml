@@ -51,7 +51,7 @@ Flickable {
     function stopServer() {
         busy = "stop";
         error = "";
-        Workspace.stopLocalServer("settings-server-stop");
+        Workspace.stopLocalServer("settings-server-stop", page.host && page.host.endpoint ? page.host.endpoint : "");
     }
 
     Connections {
