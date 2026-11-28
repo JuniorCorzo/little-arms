@@ -30,7 +30,7 @@ var pages = [
 var rows = [
     // General
     { key: "clientLabel", page: "general", section: "Client Info", control: "text", maxLength: 64, maxBytes: 64,
-      placeholder: "This computer's name",
+      placeholder: "This computer's name", placeholderSource: "hostName",
       title: "Label", desc: "Name this computer in client lists and for targeting it from rex commands." },
 
     // Interface

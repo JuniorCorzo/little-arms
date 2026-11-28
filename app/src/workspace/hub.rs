@@ -125,6 +125,14 @@ pub(super) fn hang_up_all(deadline: Duration) {
 /// hello (reconnects included) carries it.
 type Label = Arc<Mutex<Option<String>>>;
 
+fn effective_client_label(configured: &str, host: &str) -> String {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    super::truncate_utf8_bytes(host.trim(), 64).to_string()
+}
+
 fn client_info(label: &Label) -> ClientInfo {
     ClientInfo {
         kind: "app".into(),
@@ -286,7 +294,8 @@ pub(super) async fn run(
     launch: Option<super::LaunchCommand>,
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let host = std::fs::read_to_string("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_default();
+    let host = super::system_hostname();
+    let effective_label = effective_client_label(&label, &host);
     let has_launch = launch.is_some();
     let mut hub = Hub {
         qt,
@@ -296,7 +305,7 @@ pub(super) async fn run(
         // A `-e` launch owns this window: don't jump to a remembered session.
         preferred: if has_launch { String::new() } else { preferred },
         theme: None,
-        label: Arc::new(Mutex::new((!label.is_empty()).then_some(label))),
+        label: Arc::new(Mutex::new((!effective_label.is_empty()).then_some(effective_label))),
         next_generation: 1,
         next_token: 1,
         dirty: Dirty::default(),
@@ -328,7 +337,7 @@ type Connected = (Control, Endpoint, mpsc::UnboundedReceiver<Event>, Value, Valu
 /// Connect to the first endpoint that answers and attach to every session.
 async fn connect(local: bool, endpoints: &[String], info: ClientInfo) -> rex_client::Result<Connected> {
     let candidates: Vec<Endpoint> = if local {
-        vec![Endpoint::Unix(rex_client::ensure_local_server().await?)]
+        rex_client::local_endpoints().await?
     } else {
         let mut all = Vec::new();
         for e in endpoints {
@@ -1246,7 +1255,8 @@ impl Hub {
     /// Settings' client label: keep it for every future hello, and tell the
     /// servers we're connected to now.
     fn set_label(&mut self, params: Value) {
-        let label = params["label"].as_str().unwrap_or_default().trim().to_string();
+        let host = self.slots.first().map(|s| s.label.as_str()).unwrap_or_default();
+        let label = effective_client_label(params["label"].as_str().unwrap_or_default(), host);
         *self.label.lock().unwrap() = (!label.is_empty()).then(|| label.clone());
         for slot in self.slots.iter().filter(|s| s.control.is_some()) {
             slot.send(HostCmd::Command(Command::Call("client.set_label".into(), json!({"label": label}))));

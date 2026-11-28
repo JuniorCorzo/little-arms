@@ -44,9 +44,9 @@ impl Endpoint {
         }
         if let Some((scheme, rest)) = a.split_once("://") {
             return match scheme.to_ascii_lowercase().as_str() {
-                "unix" => Ok(vec![Endpoint::Unix(PathBuf::from(rest))]),
+                "unix" => Ok(vec![Endpoint::Unix(parse_unix_uri_path(rest)?)]),
                 "ssh" => Ok(vec![parse_ssh(rest)?]),
-                s @ ("https" | "http" | "wss" | "ws") => {
+                s @ ("https" | "http") => {
                     if rest.contains(['?', '#']) {
                         return Err(Error::Protocol(format!("endpoint {a} must not include a query or fragment")));
                     }
@@ -59,9 +59,9 @@ impl Endpoint {
                     }
                     let (account, bare) = split_web_authority(authority)?;
                     // Validate bracketed IPv6 zone escaping if present.
-                    let _ = parse_web_connect_target(bare, matches!(s, "https" | "wss"))?;
+                    let _ = parse_web_connect_target(bare, s == "https")?;
                     let prefix = normalize_web_path(raw_path)?;
-                    let tls = matches!(s, "https" | "wss");
+                    let tls = s == "https";
                     let auth = match account {
                         Some(acct) => format!("{acct}@{bare}"),
                         None => bare.to_string(),
@@ -69,6 +69,7 @@ impl Endpoint {
                     let base = format!("{}://{auth}{prefix}", if tls { "https" } else { "http" });
                     Ok(vec![Endpoint::Web { base }])
                 }
+                "ws" | "wss" => Err(Error::Protocol(format!("unsupported scheme {scheme}:// in {a} (use http:// or https://)"))),
                 _ => Err(Error::Protocol(format!("unsupported address {a}"))),
             };
         }
@@ -105,7 +106,7 @@ impl Endpoint {
     /// The address as `rex -S` takes it, which `parse` reads back.
     pub fn address(&self) -> String {
         match self {
-            Endpoint::Unix(p) => format!("unix://{}", p.display()),
+            Endpoint::Unix(p) => format!("unix://{}", encode_unix_uri_path(p)),
             Endpoint::Ssh { target, port, socket } => {
                 // An IPv6 host goes in brackets, after any user.
                 let (user, host) = match target.rsplit_once('@') {
@@ -331,6 +332,62 @@ fn percent_decode_bytes(s: &str) -> Result<Vec<u8>> {
 
 fn percent_decode(s: &str) -> Result<String> {
     String::from_utf8(percent_decode_bytes(s)?).map_err(|_| Error::Protocol(format!("invalid UTF-8 in {s}")))
+}
+
+/// Parse the path after `unix://` the way `rex -S` and `hosts.put` do:
+/// require an absolute path with no query/fragment/control chars, and
+/// percent-decode `%XX` escapes (e.g. `edge%20socket.sock` -> `edge socket.sock`).
+pub(crate) fn parse_unix_uri_path(rest: &str) -> Result<PathBuf> {
+    if rest.contains(['?', '#']) {
+        return Err(Error::Protocol(format!("unix endpoint {rest} must not include a query or fragment")));
+    }
+    if rest.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(Error::Protocol(format!("invalid control character in unix path {rest:?}")));
+    }
+    if !rest.starts_with('/') {
+        return Err(Error::Protocol(format!("unix endpoint must be an absolute path: {rest}")));
+    }
+    let decoded = percent_decode_bytes(rest)?;
+    if decoded.contains(&0) {
+        return Err(Error::Protocol(format!("invalid NUL byte in unix path {rest:?}")));
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        Ok(PathBuf::from(OsString::from_vec(decoded)))
+    }
+    #[cfg(not(unix))]
+    {
+        let s = String::from_utf8(decoded).map_err(|_| Error::Protocol(format!("invalid UTF-8 in unix path {rest:?}")))?;
+        Ok(PathBuf::from(s))
+    }
+}
+
+fn encode_unix_uri_path(path: &std::path::Path) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes()
+    };
+    #[cfg(not(unix))]
+    let owned = path.to_string_lossy().into_owned();
+    #[cfg(not(unix))]
+    let bytes = owned.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/' | b'$' | b'&' | b'+' | b',' | b':' | b';' | b'=' | b'@');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
 }
 
 /// Normalize a web endpoint path prefix the way Go's `net/url` (`rex -S`) does:
@@ -708,13 +765,54 @@ mod tests {
 
     #[test]
     fn addresses_round_trip() {
-        for a in ["unix:///tmp/x.sock", "ssh://me@box:2222/run/rex.sock", "ssh://box", "ssh://me@[::1]:22", "https://rex.tail1.ts.net"] {
+        for a in [
+            "unix:///tmp/x.sock",
+            "unix:///tmp/edge%20socket.sock",
+            "unix:///tmp/a%2520b.sock",
+            "ssh://me@box:2222/run/rex.sock",
+            "ssh://box",
+            "ssh://me@[::1]:22",
+            "https://rex.tail1.ts.net",
+        ] {
             let parsed = Endpoint::parse(a).unwrap();
             assert_eq!(parsed[0].address(), a);
             assert_eq!(Endpoint::parse(&parsed[0].address()).unwrap(), parsed);
         }
+        assert_eq!(
+            Endpoint::parse("unix:///tmp/edge%20socket.sock").unwrap(),
+            vec![Endpoint::Unix("/tmp/edge socket.sock".into())]
+        );
+        assert_eq!(
+            Endpoint::parse("unix:///tmp/edge socket.sock").unwrap(),
+            vec![Endpoint::Unix("/tmp/edge socket.sock".into())]
+        );
+        assert_eq!(
+            Endpoint::parse("unix:///tmp/caf%C3%A9.sock").unwrap(),
+            vec![Endpoint::Unix("/tmp/café.sock".into())]
+        );
+        // Raw filesystem paths are literal, not percent-decoded.
+        assert_eq!(
+            Endpoint::parse("/tmp/edge%20socket.sock").unwrap(),
+            vec![Endpoint::Unix("/tmp/edge%20socket.sock".into())]
+        );
+        for bad in [
+            "unix://",
+            "unix://host/tmp/x.sock",
+            "unix:///tmp/a%ZZ.sock",
+            "unix:///tmp/a%2.sock",
+            "unix:///tmp/a%00b.sock",
+            "unix:///tmp/edge.sock?x=1",
+            "unix:///tmp/edge.sock#frag",
+            "ws://127.0.0.1:7297/edge",
+            "ws://review@127.0.0.1:7297/edge",
+            "wss://127.0.0.1:7297/edge",
+            "wss://review@127.0.0.1:7297/edge",
+        ] {
+            assert!(Endpoint::parse(bad).is_err(), "{bad:?} should be rejected");
+        }
         assert_eq!(Endpoint::parse("ssh://r90@[::1]:2222").unwrap()[0].display(), "ssh://r90@[::1]:2222");
         assert_eq!(Endpoint::parse("/tmp/x.sock").unwrap()[0].display(), "/tmp/x.sock");
+        assert_eq!(Endpoint::parse("unix:///tmp/edge%20socket.sock").unwrap()[0].display(), "/tmp/edge socket.sock");
     }
 
     #[test]
@@ -799,18 +897,15 @@ mod tests {
     fn classifies_public_cleartext_addresses() {
         for open in [
             "http://[2001:db8::1]:7297",
-            "ws://[2001:db8::1]:7297",
             "[2001:db8::1]",
             "[2001:db8::1]:7297",
             "http://[::ffff:198.51.100.1]:7297",
             "http://[::ffff:c633:6401]:7297",
             "http://203.0.113.5:7297",
-            "ws://203.0.113.5:7297",
             "203.0.113.5",
             "http://100.128.0.1:7297",
             "http://172.32.0.1:7297",
             "http://example.com:7297",
-            "ws://example.com:7297",
             "example.com",
             "host:7297",
         ] {
@@ -822,10 +917,8 @@ mod tests {
             "unix:///tmp/rex.sock",
             "ssh://me@[2001:db8::1]",
             "https://[2001:db8::1]:7297",
-            "wss://[2001:db8::1]:7297",
             "http://[::1]:50372",
             "http://[::01]:50372",
-            "ws://[::01]:50372",
             "[::01]",
             "http://[0:0:0:0:0:0:0:1]:7297",
             "http://[::ffff:127.0.0.1]:7297",
@@ -858,7 +951,7 @@ mod tests {
     fn guesses_default_host_names() {
         assert_eq!(Endpoint::guess_name("http://[::01]:50372"), "::01");
         assert_eq!(Endpoint::guess_name("[::1]"), "::1");
-        assert_eq!(Endpoint::guess_name("ws://[2001:db8::1]:7297"), "2001:db8::1");
+        assert_eq!(Endpoint::guess_name("https://[2001:db8::1]:7297"), "2001:db8::1");
         assert_eq!(Endpoint::guess_name("http://[::ffff:127.0.0.1]:7297"), "::ffff:127.0.0.1");
         assert_eq!(Endpoint::guess_name("ssh://me@[2001:db8::1]:22/run/rex.sock"), "2001:db8::1");
         assert_eq!(Endpoint::guess_name("http://192.168.1.5:7297"), "192.168.1.5");
@@ -866,6 +959,7 @@ mod tests {
         assert_eq!(Endpoint::guess_name("ssh://me@box.example.com:2222"), "box");
         assert_eq!(Endpoint::guess_name("/run/user/1000/rex/server.sock"), "rex");
         assert_eq!(Endpoint::guess_name("unix:///tmp/custom.sock"), "custom");
+        assert_eq!(Endpoint::guess_name("unix:///tmp/edge%20socket.sock"), "edge socket");
         assert_eq!(Endpoint::guess_name("unix:///"), "socket");
         assert_eq!(Endpoint::guess_name(""), "");
     }

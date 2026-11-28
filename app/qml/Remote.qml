@@ -141,7 +141,7 @@ QtObject {
             if (url && signingIn) { signingIn = false; Qt.openUrlExternally(url); }
         });
         if (!tailscale || tailscale.state === "disabled")
-            tailscaleCall("server.tailscale.enable", { allow_tailnet_members: false }, (ok, result) => { if (ok) go(); else failed(result); });
+            tailscaleCall("server.tailscale.enable", { allow_tailnet_members: false, hostname: Workspace.defaultTailscaleHostname || undefined }, (ok, result) => { if (ok) go(); else failed(result); });
         else
             go();
     }

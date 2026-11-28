@@ -236,9 +236,13 @@ Item {
                 onTooLongChanged: row.problem = tooLong ? "Too long to save: Rex allows " + row.spec.maxBytes + " bytes, and accented letters and emoji take more than one." : ""
                 onEditingFinished: if (!tooLong && text !== row.value) row.set(text)
                 Text {
-                    visible: !input.text && !input.activeFocus
+                    visible: !input.text
                     anchors.verticalCenter: parent.verticalCenter
-                    text: row.spec.placeholder || ""
+                    width: parent.width
+                    elide: Text.ElideRight
+                    text: row.spec.placeholderSource === "hostName"
+                        ? (Workspace.hostName || row.spec.placeholder || "")
+                        : (row.spec.placeholder || "")
                     color: Style.t.textPlaceholder
                     font: input.font
                 }

@@ -180,7 +180,7 @@ Item {
             anchors.fill: parent
             anchors.margins: 1
             radius: Style.radius
-            color: card.surface
+            color: body.color
         }
 
         // Press to focus, drag to move, double-click to zoom.
@@ -323,7 +323,9 @@ Item {
         blockId: card.blockId
         fontFamily: Style.monoFont
         fontSize: card.fontSize
-        background: card.surface
+        // Follow body.color (not card.surface) so the terminal interior and
+        // card frame animate in lockstep when focus changes between panes.
+        background: body.color
         themeBackground: Style.t.background
         ansiPalette: Style.t.palette || []
         // Another client may own a wider grid; draw only inside the pane.

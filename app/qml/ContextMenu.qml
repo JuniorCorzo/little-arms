@@ -179,14 +179,13 @@ C.Popup {
         border.width: 1
         border.color: Style.t.popoverBorder
         HoverHandler { id: bgTracker }
-        // No layer effects under the software renderer, which can't draw them
-        // (the card would vanish); it goes without its shadow instead.
-        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
-        layer.effect: MultiEffect {
-            shadowEnabled: true
-            shadowOpacity: 0.5
-            shadowBlur: 0.7
-            shadowVerticalOffset: 6
+        RectangularShadow {
+            z: -1
+            anchors.fill: parent
+            radius: parent.radius
+            offset.y: 6
+            blur: 20
+            color: Qt.rgba(0, 0, 0, Style.t.mode === "light" ? 0.18 : 0.45)
         }
     }
 

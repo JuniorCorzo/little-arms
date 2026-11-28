@@ -51,6 +51,10 @@ pub mod qobject {
         #[qproperty(QString, launch_error, cxx_name = "launchError")]
         /// True while a `-e` launch command has not yet run on the local server.
         #[qproperty(bool, launch_pending, cxx_name = "launchPending")]
+        /// This computer's hostname, used as the default client label.
+        #[qproperty(QString, host_name, cxx_name = "hostName")]
+        /// Default Tailscale hostname (`{hostname}-rex`), sanitized to a DNS label.
+        #[qproperty(QString, default_tailscale_hostname, cxx_name = "defaultTailscaleHostname")]
         type Workspace = super::WorkspaceRust;
 
         #[qinvokable]
@@ -167,7 +171,6 @@ pub mod qobject {
     impl cxx_qt::Threading for Workspace {}
 }
 
-#[derive(Default)]
 pub struct WorkspaceRust {
     status: QString,
     session_id: QString,
@@ -179,7 +182,94 @@ pub struct WorkspaceRust {
     hosts_json: QString,
     launch_error: QString,
     launch_pending: bool,
+    host_name: QString,
+    default_tailscale_hostname: QString,
     commands: Option<mpsc::UnboundedSender<Command>>,
+}
+
+impl Default for WorkspaceRust {
+    fn default() -> Self {
+        let host = system_hostname();
+        let ts_host = default_tailscale_hostname(&host);
+        Self {
+            status: QString::default(),
+            session_id: QString::default(),
+            host_label: QString::default(),
+            sessions_json: QString::default(),
+            view_json: QString::default(),
+            blocks_json: QString::default(),
+            host_key: QString::default(),
+            hosts_json: QString::default(),
+            launch_error: QString::default(),
+            launch_pending: false,
+            host_name: QString::from(&host),
+            default_tailscale_hostname: QString::from(&ts_host),
+            commands: None,
+        }
+    }
+}
+
+pub(crate) fn system_hostname() -> String {
+    for path in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Sanitize a hostname into a Tailscale DNS label ending in `-rex` (at most 63 bytes).
+pub(crate) fn default_tailscale_hostname(host: &str) -> String {
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for c in host.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(c.to_ascii_lowercase());
+        } else if c == '\'' || c == '\u{2019}' {
+            // Drop apostrophes like "Ryan's" -> "ryans" (matching macOS/Tailscale).
+        } else if !slug.is_empty() {
+            pending_dash = true;
+        }
+    }
+    if slug.is_empty() {
+        return "rex".into();
+    }
+    if slug == "rex" || slug.ends_with("-rex") {
+        let trimmed = slug.trim_matches('-');
+        if trimmed.len() <= 63 {
+            return trimmed.to_string();
+        }
+    }
+    let prefix = slug.trim_end_matches('-');
+    let max_prefix = 63 - 4; // room for "-rex"
+    let prefix = if prefix.len() > max_prefix {
+        prefix[..max_prefix].trim_end_matches('-')
+    } else {
+        prefix
+    };
+    if prefix.is_empty() {
+        "rex".into()
+    } else {
+        format!("{prefix}-rex")
+    }
 }
 
 enum Command {
@@ -1883,5 +1973,20 @@ mod tests {
         assert_eq!(working_dir(&json!({"title": ""})), None);
         assert_eq!(percent_decode("a%2"), "a%2");
         assert_eq!(percent_decode("%zz%41"), "%zzA");
+    }
+
+    #[test]
+    fn builds_default_tailscale_hostnames() {
+        assert_eq!(default_tailscale_hostname("omarchy"), "omarchy-rex");
+        assert_eq!(default_tailscale_hostname("Ryan's MacBook Pro"), "ryans-macbook-pro-rex");
+        assert_eq!(default_tailscale_hostname("box.local"), "box-local-rex");
+        assert_eq!(default_tailscale_hostname("my-box-rex"), "my-box-rex");
+        assert_eq!(default_tailscale_hostname("   "), "rex");
+        let long = "a".repeat(80);
+        let ts = default_tailscale_hostname(&long);
+        assert_eq!(ts.len(), 63);
+        assert!(ts.ends_with("-rex"));
+        assert_eq!(truncate_utf8_bytes("café", 4), "caf");
+        assert_eq!(truncate_utf8_bytes("café", 5), "café");
     }
 }

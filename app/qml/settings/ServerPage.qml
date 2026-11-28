@@ -285,7 +285,7 @@ Item {
                         onToggled: page.tsOn ? page.tsCall("server.tailscale.disable", {}, "disable")
                                              : page.tsCall("server.tailscale.enable",
                                                            { allow_tailnet_members: false,
-                                                             hostname: hostnameField.text.trim() || undefined }, "enable")
+                                                             hostname: hostnameField.text.trim() || Workspace.defaultTailscaleHostname || undefined }, "enable")
                     }
                 }
                 SettingRow {
@@ -323,7 +323,8 @@ Item {
                             validator: RegularExpressionValidator { regularExpression: /[A-Za-z0-9-]{0,63}/ }
                             text: page.ts && page.ts.dns_name ? page.ts.dns_name.split(".")[0] : ""
                             onAccepted: if (page.tsOn && text) page.tsCall("server.tailscale.rename", { hostname: text }, "rename")
-                            Text { visible: !hostnameField.text; text: "rex"; color: Style.t.textPlaceholder; font: hostnameField.font
+                            Text { visible: !hostnameField.text; width: parent.width; elide: Text.ElideRight
+                                   text: Workspace.defaultTailscaleHostname || "rex"; color: Style.t.textPlaceholder; font: hostnameField.font
                                    anchors.verticalCenter: parent.verticalCenter }
                         }
                     }

@@ -8,7 +8,7 @@ mod transport;
 
 pub use control::{ClientInfo, Control, Event, Hangup, Welcome, API_REVISION, CALL_TIMEOUT};
 pub use data::{open_terminal_stream, TerminalStream};
-pub use endpoint::{ensure_local_server, local_socket_path, wait_for_local_server};
+pub use endpoint::{ensure_local_server, local_endpoints, local_socket_path, wait_for_local_server};
 pub use transport::Endpoint;
 
 /// Errors from talking to a Rex server.

@@ -4,6 +4,7 @@
 #include <QIcon>
 #include <QObject>
 #include <QString>
+#include <QSurfaceFormat>
 
 #include <vector>
 
@@ -28,6 +29,15 @@ struct ArgvHolder : QObject {
 
 std::unique_ptr<QGuiApplication> la_new_gui_application(const QVector<QByteArray> &args)
 {
+    // Ask EGL/Wayland for 8 bits per color channel; with the default -1
+    // (unspecified), eglChooseConfig sorts smaller buffers first and picks
+    // 16-bit RGB565, which posterizes dark shadows into hard bands.
+    QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+    fmt.setRedBufferSize(8);
+    fmt.setGreenBufferSize(8);
+    fmt.setBlueBufferSize(8);
+    QSurfaceFormat::setDefaultFormat(fmt);
+
     auto *holder = new ArgvHolder(args);
     auto app = std::make_unique<QGuiApplication>(holder->argc, holder->ptrs.data());
     holder->setParent(app.get());
