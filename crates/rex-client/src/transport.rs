@@ -228,6 +228,9 @@ impl Endpoint {
             .args(["-o", "ControlPersist=60"])
             .args(["-o", &format!("ControlPath={}/ssh-%C", control_dir.display())]);
         if let Some(p) = port {
+            if *p == 0 {
+                return Err(Error::Protocol("bad port 0".into()));
+            }
             cmd.args(["-p", &p.to_string()]);
         }
         // `--` ends ssh's options, so the destination is never read as one.
@@ -316,6 +319,13 @@ fn shorten_host_name(host: &str, bracketed: bool) -> String {
     host.split('.').next().filter(|s| !s.is_empty()).unwrap_or(host).to_string()
 }
 
+fn parse_ssh_port(p: &str) -> Result<u16> {
+    match p.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(port),
+        _ => Err(Error::Protocol(format!("bad port {p}"))),
+    }
+}
+
 fn parse_ssh(rest: &str) -> Result<Endpoint> {
     let (authority, socket) = match rest.find('/') {
         Some(i) => (&rest[..i], Some(rest[i..].to_string())),
@@ -349,7 +359,7 @@ fn parse_ssh(rest: &str) -> Result<Endpoint> {
         let port = if rest_port.is_empty() {
             None
         } else if let Some(p) = rest_port.strip_prefix(':') {
-            Some(p.parse().map_err(|_| Error::Protocol(format!("bad port {p}")))?)
+            Some(parse_ssh_port(p)?)
         } else {
             return Err(Error::Protocol(format!("unexpected characters after ']' in ssh address: {authority}")));
         };
@@ -363,7 +373,7 @@ fn parse_ssh(rest: &str) -> Result<Endpoint> {
                 if h.contains(':') {
                     return Err(Error::Protocol(format!("bracket IPv6 ssh hosts as [{hostport}]")));
                 }
-                (h, Some(p.parse().map_err(|_| Error::Protocol(format!("bad port {p}")))?))
+                (h, Some(parse_ssh_port(p)?))
             }
             None => (hostport, None),
         }
@@ -497,6 +507,8 @@ mod tests {
             "ssh://-p:22",
             "ssh://[-oProxyCommand=x]:22",
             "ssh://r91@[::1]:65536",
+            "ssh://someone@[::1]:0",
+            "ssh://box:0",
             "ssh://r92@[::]1:2233/tmp/rex.sock",
             "ssh://r92@[::1",
             "ssh://r92@foo[bar]",

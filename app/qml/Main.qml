@@ -15,6 +15,15 @@ Window {
     visible: true
     title: sessionLabel ? sessionLabel + " · Little Arms" : "Little Arms"
     color: Style.t.chrome
+    onClosing: close => {
+        // Closing via the WM while the `-e` launch error is still up exits 1
+        // just like Close / Escape / Enter. Rejecting the default close keeps
+        // Qt's quitOnLastWindowClosed from overwriting exit code 1 with 0.
+        if (root.launchErrorOpen) {
+            close.accepted = false;
+            Qt.exit(1);
+        }
+    }
 
     readonly property var view: Workspace.viewJson ? JSON.parse(Workspace.viewJson) : null
     // titleRevision re-reads the blocks so every title follows Settings >

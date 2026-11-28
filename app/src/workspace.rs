@@ -754,9 +754,16 @@ impl State {
     async fn attach(&mut self, session: &str) -> rex_client::Result<()> {
         let attached = self.control.call("session.attach", json!({"session_id": session})).await?;
         let view = attached.get("view").cloned().unwrap_or(attached);
-        self.views.insert(session.to_string(), view);
+        let old = self.views.get(session).and_then(|v| v["revision"].as_u64());
+        let updated = old.is_none_or(|old| view["revision"].as_u64().unwrap_or(0) >= old);
+        if updated {
+            self.views.insert(session.to_string(), view);
+        }
         self.attached.insert(session.to_string());
         self.prune();
+        if updated && session == self.current {
+            self.show_current().await;
+        }
         Ok(())
     }
 
@@ -1037,7 +1044,11 @@ impl State {
         match event.kind.as_str() {
             "session_created" => {
                 if let Some(id) = event.payload["session"]["session_id"].as_str() {
-                    let _ = self.attach(id).await;
+                    if self.attached.contains(id) {
+                        self.refresh_view(id).await;
+                    } else {
+                        let _ = self.attach(id).await;
+                    }
                 }
                 self.refresh_order().await;
             }
