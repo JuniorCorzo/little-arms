@@ -6,12 +6,12 @@ pkgdesc='Native Linux desktop client for Rex'
 arch=('x86_64' 'aarch64')
 url='https://github.com/ryanrhughes/little-arms'
 license=('MIT')
-options=('!debug')
+options=('!debug' '!lto')
 depends=('qt6-base>=6.9' 'qt6-declarative>=6.9' 'qt6-wayland' 'qt6-svg' 'fontconfig' 'libnotify'
-         'libxkbcommon' 'wayland' 'hicolor-icon-theme')
+         'libxkbcommon' 'wayland' 'openssl' 'hicolor-icon-theme')
 optdepends=('rex: run a local Rex server'
             'openssh: connect to remote hosts over SSH')
-makedepends=('cargo' 'qt6-shadertools')
+makedepends=('cargo' 'pkgconf' 'qt6-shadertools')
 # libghostty-vt is built from Ghostty's own release and linked in statically,
 # so the package doesn't need Ghostty installed. Keep the version and hashes
 # in step with scripts/build-libghostty-vt.sh, which applies the fixes in
