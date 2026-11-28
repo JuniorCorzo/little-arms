@@ -19,6 +19,7 @@ C.Popup {
     property real lockX: -1
     property real lockY: -1
     property int hoveredRow: -1
+    property bool countedOpen: false
 
     padding: 5
     margins: 8
@@ -26,6 +27,40 @@ C.Popup {
     focus: true
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
     implicitWidth: menuWidth
+    onVisibleChanged: {
+        if (visible && !countedOpen) { countedOpen = true; Nav.openMenus++; }
+        else if (!visible && countedOpen) { countedOpen = false; Nav.openMenus = Math.max(0, Nav.openMenus - 1); }
+    }
+    Component.onDestruction: if (countedOpen) { countedOpen = false; Nav.openMenus = Math.max(0, Nav.openMenus - 1); }
+
+    function matchesShortcut(event, spec) {
+        if (!spec || typeof spec !== "string") return false;
+        const parts = spec.split("+").map(p => p.trim()).filter(p => p);
+        if (parts.length < 2) return false;
+        let wantMods = Qt.NoModifier;
+        for (let i = 0; i < parts.length - 1; i++) {
+            const m = parts[i].toLowerCase();
+            if (m === "ctrl") wantMods |= Qt.ControlModifier;
+            else if (m === "shift") wantMods |= Qt.ShiftModifier;
+            else if (m === "alt") wantMods |= Qt.AltModifier;
+            else if (m === "meta" || m === "super") wantMods |= Qt.MetaModifier;
+            else return false;
+        }
+        const evMods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier);
+        if (evMods !== wantMods) return false;
+        const k = parts[parts.length - 1];
+        if (k.length === 1) {
+            const upper = k.toUpperCase();
+            if (upper >= "A" && upper <= "Z") return event.key === upper.charCodeAt(0);
+            if (k === ",") return event.key === Qt.Key_Comma;
+            if (k === ".") return event.key === Qt.Key_Period;
+            return event.key === k.charCodeAt(0);
+        }
+        const kl = k.toLowerCase();
+        if (kl === "enter" || kl === "return") return event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+        if (kl === "tab") return event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab;
+        return false;
+    }
 
     function currentPointerPos() {
         if (lastX >= 0) return Qt.point(lastX, lastY);
@@ -167,7 +202,21 @@ C.Popup {
         boundsBehavior: Flickable.StopAtBounds
         Keys.onPressed: event => {
             const mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier);
-            if (mods !== Qt.NoModifier) return;
+            if (mods !== Qt.NoModifier) {
+                for (let i = 0; i < menu.items.length; i++) {
+                    const it = menu.items[i];
+                    if (it && !it.separator && menu.matchesShortcut(event, it.shortcut)) {
+                        event.accepted = true;
+                        if (event.isAutoRepeat) return;
+                        if (menu.isEnabled(i)) {
+                            Nav.holdKey(event.key, event.nativeScanCode);
+                            menu.activate(i);
+                        }
+                        return;
+                    }
+                }
+                return;
+            }
             if (event.key === Qt.Key_Escape) {
                 event.accepted = true;
                 if (event.isAutoRepeat) return;

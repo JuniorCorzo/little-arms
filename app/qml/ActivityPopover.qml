@@ -16,23 +16,9 @@ C.Popup {
     modal: false
     focus: true
     // A press on the eye doesn't close it; the eye toggles it.
+    // Workspace shortcuts run at ApplicationShortcut scope in Main.qml, which
+    // closes this popover automatically when switching tabs, layouts, or views.
     closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutsideParent
-    // Ctrl+. opened it, so it closes it too: with the keyboard in here, the
-    // window's own shortcuts don't reach it. Enabled while visible (including
-    // during the opening fade), and with no exit transition it clears at once.
-    Shortcut { sequence: "Ctrl+."; autoRepeat: false; enabled: pop.visible; onActivated: pop.close() }
-    Shortcut {
-        sequence: "Ctrl+,"
-        autoRepeat: false
-        enabled: pop.visible
-        onActivated: { pop.close(); Nav.run("client.settings"); }
-    }
-    Shortcut {
-        sequence: "Ctrl+Shift+P"
-        autoRepeat: false
-        enabled: pop.visible
-        onActivated: { pop.close(); Nav.run("client.palette.toggle"); }
-    }
 
     // Below its button, or above it when the toolbar sits at the bottom;
     // `margins` keeps it inside the window either way.

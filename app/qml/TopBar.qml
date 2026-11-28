@@ -314,6 +314,9 @@ Item {
         if (activityPopover.visible) activityPopover.close();
         else activityPopover.openUnder(eye);
     }
+    function closeActivity() {
+        if (activityPopover.visible) activityPopover.close();
+    }
 
     ActivityPopover {
         id: activityPopover

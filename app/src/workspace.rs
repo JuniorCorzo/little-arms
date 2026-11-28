@@ -47,6 +47,8 @@ pub mod qobject {
         /// Every host: the local server first, then the remote hosts from the
         /// local server's host list, with connection state and server.status.
         #[qproperty(QString, hosts_json, cxx_name = "hostsJson")]
+        /// Non-empty when a `-e` launch command failed to start on the local server.
+        #[qproperty(QString, launch_error, cxx_name = "launchError")]
         type Workspace = super::WorkspaceRust;
 
         #[qinvokable]
@@ -154,6 +156,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "guessHostName"]
         fn guess_host_name(&self, address: &QString) -> QString;
+        /// Dismiss a `-e` launch error overlay and continue into the workspace.
+        #[qinvokable]
+        #[cxx_name = "clearLaunchError"]
+        fn clear_launch_error(self: Pin<&mut Workspace>);
     }
 
     impl cxx_qt::Threading for Workspace {}
@@ -169,6 +175,7 @@ pub struct WorkspaceRust {
     blocks_json: QString,
     host_key: QString,
     hosts_json: QString,
+    launch_error: QString,
     commands: Option<mpsc::UnboundedSender<Command>>,
 }
 
@@ -348,6 +355,9 @@ impl qobject::Workspace {
     }
     pub fn guess_host_name(&self, address: &QString) -> QString {
         QString::from(&Endpoint::guess_name(&address.to_string()))
+    }
+    pub fn clear_launch_error(self: Pin<&mut Self>) {
+        self.set_launch_error(QString::default());
     }
 }
 

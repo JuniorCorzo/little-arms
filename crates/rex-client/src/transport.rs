@@ -324,18 +324,60 @@ fn parse_ssh(rest: &str) -> Result<Endpoint> {
     if authority.is_empty() {
         return Err(Error::Protocol("no host in ssh address".into()));
     }
-    let (userhost, port) = if authority.starts_with('[') || authority.contains('@') && authority.contains('[') {
-        match authority.rsplit_once("]:") {
-            Some((h, p)) => (format!("{h}]"), Some(p.parse().map_err(|_| Error::Protocol(format!("bad port {p}")))?)),
-            None => (authority.to_string(), None),
+    let (user, hostport) = match authority.rsplit_once('@') {
+        Some((u, hp)) => {
+            if u.is_empty() {
+                return Err(Error::Protocol("empty user in ssh address".into()));
+            }
+            if u.contains(['[', ']']) {
+                return Err(Error::Protocol(format!("misplaced bracket in ssh address: {authority}")));
+            }
+            (Some(u), hp)
         }
+        None => (None, authority),
+    };
+    if hostport.is_empty() {
+        return Err(Error::Protocol("no host in ssh address".into()));
+    }
+    let (host, port) = if let Some(after) = hostport.strip_prefix('[') {
+        let Some((h, rest_port)) = after.split_once(']') else {
+            return Err(Error::Protocol(format!("unclosed '[' in ssh address: {authority}")));
+        };
+        if h.is_empty() || h.contains(['[', ']']) {
+            return Err(Error::Protocol(format!("bad ssh host: {authority}")));
+        }
+        let port = if rest_port.is_empty() {
+            None
+        } else if let Some(p) = rest_port.strip_prefix(':') {
+            Some(p.parse().map_err(|_| Error::Protocol(format!("bad port {p}")))?)
+        } else {
+            return Err(Error::Protocol(format!("unexpected characters after ']' in ssh address: {authority}")));
+        };
+        (h, port)
     } else {
-        match authority.rsplit_once(':') {
-            Some((h, p)) => (h.to_string(), Some(p.parse().map_err(|_| Error::Protocol(format!("bad port {p}")))?)),
-            None => (authority.to_string(), None),
+        if hostport.contains(['[', ']']) {
+            return Err(Error::Protocol(format!("misplaced bracket in ssh address: {authority}")));
+        }
+        match hostport.rsplit_once(':') {
+            Some((h, p)) => {
+                if h.contains(':') {
+                    return Err(Error::Protocol(format!("bracket IPv6 ssh hosts as [{hostport}]")));
+                }
+                (h, Some(p.parse().map_err(|_| Error::Protocol(format!("bad port {p}")))?))
+            }
+            None => (hostport, None),
         }
     };
-    let target = userhost.replace(['[', ']'], "");
+    if host.is_empty() {
+        return Err(Error::Protocol("no host in ssh address".into()));
+    }
+    if host.starts_with('-') {
+        return Err(Error::Protocol(format!("ssh host can't start with '-': {host}")));
+    }
+    let target = match user {
+        Some(u) => format!("{u}@{host}"),
+        None => host.to_string(),
+    };
     check_ssh_target(&target)?;
     if let Some(s) = &socket {
         check_ssh_socket(s)?;
@@ -455,6 +497,16 @@ mod tests {
             "ssh://-p:22",
             "ssh://[-oProxyCommand=x]:22",
             "ssh://r91@[::1]:65536",
+            "ssh://r92@[::]1:2233/tmp/rex.sock",
+            "ssh://r92@[::1",
+            "ssh://r92@foo[bar]",
+            "ssh://r92@foo]:22",
+            "ssh://r92@[[::1]]:22",
+            "ssh://r92@::1:22",
+            "ssh://@box",
+            "ssh://me@",
+            "ssh://me@:22",
+            "ssh://me@-oProxyCommand=x",
             "ssh://[::1]:abc",
             "ssh://[::1]:",
             "ssh://box:65536",

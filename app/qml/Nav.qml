@@ -30,6 +30,9 @@ QtObject {
     // The user has done something in the window (typed, clicked a pane, run
     // an action): what's shown is their choice, worth remembering.
     property bool engaged: false
+    // Number of open ContextMenus; while > 0, window-level shortcuts defer to
+    // the menu's own shortcut handling.
+    property int openMenus: 0
     signal keyHeld(int key, int scan)
     function holdKey(key, scan) { keyHeld(key, scan || 0); }
     function run(name, args) { actionRequested(name, args || {}); }

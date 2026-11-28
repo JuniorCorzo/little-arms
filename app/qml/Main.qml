@@ -44,18 +44,20 @@ Window {
         const n = Math.round(Number(d));
         if (isFinite(n)) Prefs.fontDelta = Math.max(minFontDelta, Math.min(maxFontDelta, n));
     }
+    readonly property bool launchErrorOpen: Workspace.launchError !== ""
     // While an overlay owns the keyboard, panes don't take focus from the
     // pointer and the workspace shortcuts stay quiet.
     // The picker counts from the moment it starts opening (`visible`), not
     // once its animation ends (`opened`): it has the keyboard by then.
     readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.visible
-                                      || pasteConfirm.open
+                                      || pasteConfirm.open || launchErrorOpen
                                       || switchPending
     // Shortcuts wait too while the leader waits for its key, which goes to
-    // the leader instead (a chord with Ctrl or Alt just ends it).
-    readonly property bool shortcutsOff: modalOpen || leaderActive
+    // the leader instead (a chord with Ctrl or Alt just ends it), or while a
+    // context menu handles its own shortcuts.
+    readonly property bool shortcutsOff: modalOpen || leaderActive || Nav.openMenus > 0
     // The full-window overlays also take the pointer off the panes.
-    readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open
+    readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open || launchErrorOpen
     // The keyboard is in a terminal (not the sidebar filter or a field),
     // so terminal paste and program clipboard writes apply.
     readonly property bool terminalFocused: activeFocusItem instanceof TerminalItem
@@ -68,7 +70,7 @@ Window {
     // after it closes goes to the program, not to a leader action.
     // Opening one (the palette, Settings, a picker) is using the window,
     // however it was opened.
-    onModalOpenChanged: if (modalOpen) { leaderActive = false; leaderTimeout.stop(); Nav.engaged = true; }
+    onModalOpenChanged: if (modalOpen) { leaderActive = false; leaderTimeout.stop(); Nav.engaged = true; topBar.closeActivity(); }
     // So does anything else taking the keyboard from the terminal that armed
     // it (Activity, a menu, another pane): the leader only waits on that
     // terminal's next key.
@@ -162,11 +164,12 @@ Window {
     Binding { target: Nav; property: "pending"; value: root.switchPending }
     Connections {
         target: Nav
-        function onSwitching(sessionId, windowId) { root.parkKeyboard(sessionId, windowId); }
+        function onSwitching(sessionId, windowId) { topBar.closeActivity(); root.parkKeyboard(sessionId, windowId); }
         function onActionRequested(name, args) { root.run(name, args); }
         function onKeyHeld(key, scan) { clipboardProbe.swallowHeldKey(key, scan); }
     }
     function refocus() {
+        if (launchErrorOpen) { launchErrorCard.forceActiveFocus(); return; }
         if (pasteConfirm.open) { pasteConfirm.refocus(); return; }
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();
@@ -387,8 +390,13 @@ Window {
     }
     function run(name, args) {
         Nav.engaged = true;
+        if (name !== "client.sidebar.activity.toggle"
+            && name !== "client.sidebar.activity.by_session"
+            && name !== "client.sidebar.activity.by_priority") {
+            topBar.closeActivity();
+        }
         switch (name) {
-        case "client.palette.toggle": settingsWindow.hide(); commandPalette.toggle(); return;
+        case "client.palette.toggle": sessionPicker.close(); settingsWindow.hide(); commandPalette.toggle(); return;
         case "session.switch": openSessionPicker(); return;
         case "client.sidebar.toggle":
             if (vertical) Prefs.sidebarVisible = !Prefs.sidebarVisible;
@@ -398,7 +406,7 @@ Window {
             Prefs.toolbarLayout = vertical ? "above" : "left";
             Prefs.sidebarVisible = true;
             return;
-        case "client.settings": settingsWindow.toggle(args && args.page ? args.page : ""); return;
+        case "client.settings": sessionPicker.close(); settingsWindow.toggle(args && args.page ? args.page : ""); return;
         case "client.font.increase": setFontDelta(Math.max(minFontDelta, Prefs.fontDelta) + 1); return;
         case "client.font.decrease": setFontDelta(Prefs.fontDelta - 1); return;
         case "client.font.reset": Prefs.fontDelta = 0; return;
@@ -786,6 +794,124 @@ Window {
         onClosed: root.refocus()
     }
 
+    // Shown when `little-arms -e <cmd>` fails to start so a graphical launch
+    // makes the error visible instead of dropping keyboard focus into an
+    // unrelated existing shell.
+    Item {
+        id: launchErrorOverlay
+        anchors.fill: parent
+        z: 14
+        visible: root.launchErrorOpen
+        onVisibleChanged: if (visible) launchErrorCard.forceActiveFocus()
+        Component.onCompleted: if (visible) launchErrorCard.forceActiveFocus()
+
+        Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.45) }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onWheel: wheel => wheel.accepted = true
+        }
+        Rectangle {
+            id: launchErrorCard
+            width: Math.min(440, parent.width - 24)
+            height: Math.min(launchErrorCol.implicitHeight + 32, parent.height - 24)
+            x: (parent.width - width) / 2
+            y: Math.max(12, (parent.height - height) / 3)
+            radius: Style.r(14)
+            color: Style.t.container
+            border.width: 1
+            border.color: Style.t.popoverBorder
+            clip: true
+
+            Keys.onEscapePressed: event => { if (!event.isAutoRepeat) Qt.exit(1); }
+            Keys.onReturnPressed: event => {
+                if (!event.isAutoRepeat && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) Qt.exit(1);
+            }
+            Keys.onEnterPressed: event => {
+                if (!event.isAutoRepeat && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) Qt.exit(1);
+            }
+            Keys.onPressed: event => event.accepted = true
+
+            Column {
+                id: launchErrorCol
+                x: 16
+                y: 16
+                width: parent.width - 32
+                spacing: 12
+                Text {
+                    width: parent.width
+                    text: "Couldn’t launch command"
+                    color: Style.t.text
+                    font.family: Style.uiFont
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.Wrap
+                    renderType: Text.NativeRendering
+                }
+                Text {
+                    width: parent.width
+                    text: Workspace.launchError
+                    textFormat: Text.PlainText
+                    color: Style.t.textSecondary
+                    font.family: Style.uiFont
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 6
+                    elide: Text.ElideRight
+                    renderType: Text.NativeRendering
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: 8
+                    Rectangle {
+                        visible: !!root.view
+                        width: openWsLabel.implicitWidth + 28
+                        height: 30
+                        radius: Style.capsule(30)
+                        color: openWsMouse.containsMouse ? Style.t.containerActive : Style.t.field
+                        Text {
+                            id: openWsLabel
+                            anchors.centerIn: parent
+                            text: "Open Workspace"
+                            color: Style.t.text
+                            font.family: Style.uiFont
+                            font.pixelSize: 13
+                            renderType: Text.NativeRendering
+                        }
+                        MouseArea {
+                            id: openWsMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { Workspace.clearLaunchError(); root.refocus(); }
+                        }
+                    }
+                    Rectangle {
+                        width: closeErrLabel.implicitWidth + 28
+                        height: 30
+                        radius: Style.capsule(30)
+                        color: Style.t.accent
+                        Text {
+                            id: closeErrLabel
+                            anchors.centerIn: parent
+                            text: "Close"
+                            color: Style.t.onAccent
+                            font.family: Style.uiFont
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            renderType: Text.NativeRendering
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Qt.exit(1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // For testing without a display: --screenshot=PATH saves the window to
     // PATH a few seconds after start, then quits. With --screenshot-delay=MS
     // to wait longer.
@@ -830,41 +956,44 @@ Window {
     // Only in a terminal: the leader's next key has to reach one.
     Shortcut { sequence: "Ctrl+Space"; autoRepeat: false; enabled: !root.modalOpen && !root.leaderActive && root.terminalFocused
                onActivated: root.startLeader() }
-    // The host sheet sits above both; it keeps the keyboard until it closes.
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open && !pasteConfirm.open && !root.leaderActive; onActivated: root.run("client.palette.toggle") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+,"; enabled: !hostSheet.open && !pasteConfirm.open && !root.leaderActive; onActivated: root.run("client.settings") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+K"; enabled: !root.shortcutsOff; onActivated: root.run("session.switch") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+N"; enabled: !root.shortcutsOff; onActivated: root.run("session.new") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+T"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.new") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+W"; enabled: !root.shortcutsOff; onActivated: root.run("pane.close") }
-    Shortcut { autoRepeat: false; sequences: ["Ctrl+Shift+D", "Ctrl+Shift+O"]; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.right") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+E"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.down") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.zoom") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+Z"; enabled: !root.shortcutsOff; onActivated: root.run("client.undo_close") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+."; enabled: !root.shortcutsOff; onActivated: root.run("client.sidebar.activity.toggle") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Alt+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.float") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Alt+M"; enabled: !root.shortcutsOff; onActivated: root.run("pane.minimize_floating") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Alt+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.minimize_all_floating") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Left"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.left") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Right"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.right") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Up"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.up") }
-    Shortcut { sequence: "Ctrl+Alt+Shift+Down"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.down") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+Shift+S"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab_style.toggle") }
-    Shortcut { autoRepeat: false; sequences: ["Ctrl+?", "Ctrl+Shift+/"]; enabled: !root.shortcutsOff; onActivated: root.run("client.sidebar.toggle") }
-    Shortcut { autoRepeat: false; sequence: "Alt+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.down") }
-    Shortcut { autoRepeat: false; sequence: "Alt+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.right") }
-    Shortcut { sequence: "Ctrl+Tab"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.next") }
-    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.previous") }
+    // The host sheet, paste prompt, and launch error sit above both; they keep
+    // the keyboard until dismissed. ApplicationShortcut lets workspace chords
+    // work while non-modal popups like ActivityPopover are open.
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+P"; enabled: !hostSheet.open && !pasteConfirm.open && !root.launchErrorOpen && !root.leaderActive && Nav.openMenus === 0; onActivated: root.run("client.palette.toggle") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+,"; enabled: !hostSheet.open && !pasteConfirm.open && !root.launchErrorOpen && !root.leaderActive && Nav.openMenus === 0; onActivated: root.run("client.settings") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+K"; enabled: !root.shortcutsOff; onActivated: root.run("session.switch") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+N"; enabled: !root.shortcutsOff; onActivated: root.run("session.new") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+T"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.new") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+W"; enabled: !root.shortcutsOff; onActivated: root.run("pane.close") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: ["Ctrl+Shift+D", "Ctrl+Shift+O"]; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.right") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+E"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.down") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.zoom") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+Z"; enabled: !root.shortcutsOff; onActivated: root.run("client.undo_close") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+."; enabled: !root.shortcutsOff; onActivated: root.run("client.sidebar.activity.toggle") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Alt+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.float") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Alt+M"; enabled: !root.shortcutsOff; onActivated: root.run("pane.minimize_floating") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Alt+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.minimize_all_floating") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Alt+Shift+Left"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.left") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Alt+Shift+Right"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.right") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Alt+Shift+Up"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.up") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Alt+Shift+Down"; enabled: !root.shortcutsOff; onActivated: root.run("pane.move.down") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+Shift+S"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab_style.toggle") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: ["Ctrl+?", "Ctrl+Shift+/"]; enabled: !root.shortcutsOff; onActivated: root.run("client.sidebar.toggle") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Alt+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.down") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Alt+Shift+Return"; enabled: !root.shortcutsOff; onActivated: root.run("pane.split.right") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Tab"; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.next") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: ["Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]; enabled: !root.shortcutsOff; onActivated: root.run("client.tab.previous") }
     // Alt+Left and Alt+Right stay with the terminal (word moves in shells
     // and editors), as in Rex; tabs move with Ctrl+Tab and Ctrl+Shift+Tab.
-    Shortcut { sequence: "Ctrl+Alt+Left"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.left") }
-    Shortcut { sequence: "Ctrl+Alt+Right"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.right") }
-    Shortcut { sequence: "Ctrl+Alt+Up"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.up") }
-    Shortcut { sequence: "Ctrl+Alt+Down"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.down") }
-    Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; enabled: !root.shortcutsOff; onActivated: root.run("client.font.increase") }
-    Shortcut { sequence: "Ctrl+-"; enabled: !root.shortcutsOff; onActivated: root.run("client.font.decrease") }
-    Shortcut { autoRepeat: false; sequence: "Ctrl+0"; enabled: !root.shortcutsOff; onActivated: root.run("client.font.reset") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Alt+Left"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.left") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Alt+Right"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.right") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Alt+Up"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.up") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+Alt+Down"; enabled: !root.shortcutsOff; onActivated: root.run("pane.focus.down") }
+    Shortcut { context: Qt.ApplicationShortcut; sequences: ["Ctrl+=", "Ctrl++"]; enabled: !root.shortcutsOff; onActivated: root.run("client.font.increase") }
+    Shortcut { context: Qt.ApplicationShortcut; sequence: "Ctrl+-"; enabled: !root.shortcutsOff; onActivated: root.run("client.font.decrease") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequence: "Ctrl+0"; enabled: !root.shortcutsOff; onActivated: root.run("client.font.reset") }
     Shortcut {
+        context: Qt.ApplicationShortcut
         sequence: "Ctrl+Shift+C"
         autoRepeat: false
         enabled: !root.shortcutsOff
@@ -899,8 +1028,9 @@ Window {
         model: 9
         delegate: Item {
             required property int index
-            Shortcut { sequence: "Alt+" + (index + 1); enabled: !root.shortcutsOff; onActivated: root.run("client.tab.goto", { index: index + 1 }) }
+            Shortcut { context: Qt.ApplicationShortcut; sequence: "Alt+" + (index + 1); enabled: !root.shortcutsOff; onActivated: root.run("client.tab.goto", { index: index + 1 }) }
             Shortcut {
+                context: Qt.ApplicationShortcut
                 sequence: "Alt+Shift+" + (index + 1)
                 autoRepeat: false
                 enabled: !root.shortcutsOff

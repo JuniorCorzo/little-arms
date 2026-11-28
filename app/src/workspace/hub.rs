@@ -166,6 +166,8 @@ struct Update {
     ready: bool,
     /// The task switched sessions by itself (session.new, a closed session).
     switched: bool,
+    /// Non-empty when a one-shot `-e` command failed to start.
+    launch_error: Option<String>,
     view: Option<String>,
     blocks: Option<Map<String, Value>>,
     sessions: Option<(Vec<String>, Vec<Value>)>,
@@ -397,6 +399,8 @@ struct HostTask {
     switched: bool,
     /// One-shot `-e` command for the local server, consumed on first activate.
     launch: Option<super::LaunchCommand>,
+    /// Failure from the one-shot `-e` command, flushed to the UI once.
+    launch_error: Option<String>,
 }
 
 impl HostTask {
@@ -793,10 +797,14 @@ impl HostTask {
                         }
                     }
                 }
-                Err(e) => eprintln!("little-arms: -e: {e}"),
+                Err(e) => {
+                    eprintln!("little-arms: -e: {e}");
+                    let cmd = launch.argv.first().map(String::as_str).unwrap_or_default();
+                    self.launch_error = Some(format!("Couldn't run {cmd}: {e}"));
+                }
             }
         }
-        if self.local && st.order.is_empty() {
+        if self.local && st.order.is_empty() && self.launch_error.is_none() {
             // A fresh server: make a first session with one shell.
             let created = st
                 .control
@@ -837,7 +845,7 @@ impl HostTask {
             return;
         }
         let dirty = std::mem::take(&mut st.dirty);
-        if !(dirty.view || dirty.blocks || dirty.sessions || self.ready || self.switched) {
+        if !(dirty.view || dirty.blocks || dirty.sessions || self.ready || self.switched || self.launch_error.is_some()) {
             return;
         }
         let update = Update {
@@ -846,6 +854,7 @@ impl HostTask {
             attached: st.views.keys().cloned().collect(),
             ready: std::mem::take(&mut self.ready),
             switched: std::mem::take(&mut self.switched),
+            launch_error: self.launch_error.take(),
             view: dirty.view.then(|| st.view().to_string()),
             blocks: dirty.blocks.then(|| st.blocks.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
             sessions: dirty
@@ -988,6 +997,7 @@ impl Hub {
             ready: false,
             switched: false,
             launch,
+            launch_error: None,
             opened: opened.clone(),
             forwards: forwards.clone(),
         };
@@ -1470,6 +1480,10 @@ impl Hub {
     }
 
     fn update(&mut self, key: &str, update: Update) {
+        if let Some(err) = update.launch_error {
+            let msg = QString::from(&err);
+            let _ = self.qt.queue(move |ws| ws.set_launch_error(msg));
+        }
         let active = self.active.clone();
         let Some(slot) = self.slot_mut(key) else { return };
         // Shows and hides it hasn't caught up with yet make its idea of what's
