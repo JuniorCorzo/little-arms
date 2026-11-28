@@ -50,27 +50,48 @@ impl Endpoint {
         }
         for scheme in ["https://", "http://", "wss://", "ws://"] {
             if let Some(rest) = a.strip_prefix(scheme) {
-                let host = rest.split('/').next().unwrap_or_default();
-                if host.is_empty() {
+                if rest.contains(['?', '#']) {
+                    return Err(Error::Protocol(format!("endpoint {a} must not include a query or fragment")));
+                }
+                let (authority, raw_path) = match rest.find('/') {
+                    Some(i) => (&rest[..i], &rest[i..]),
+                    None => (rest, ""),
+                };
+                if authority.is_empty() {
                     return Err(Error::Protocol(format!("no host in {a}")));
                 }
-                split_web_authority(host)?;
+                let (account, bare) = split_web_authority(authority)?;
+                let prefix = raw_path.trim_end_matches('/');
                 let tls = scheme.starts_with("https") || scheme.starts_with("wss");
-                let base = format!("{}://{host}", if tls { "https" } else { "http" });
+                let auth = match account {
+                    Some(acct) => format!("{acct}@{bare}"),
+                    None => bare.to_string(),
+                };
+                let base = format!("{}://{auth}{prefix}", if tls { "https" } else { "http" });
                 return Ok(vec![Endpoint::Web { base }]);
             }
         }
         if a.contains("://") {
             return Err(Error::Protocol(format!("unsupported address {a}")));
         }
-        split_web_authority(a)?;
-        if has_port(a) {
-            return Ok(vec![Endpoint::Web { base: format!("https://{a}") }, Endpoint::Web { base: format!("http://{a}") }]);
+        if a.contains(['/', '?', '#']) {
+            return Err(Error::Protocol(format!("bare host {a} must not include a path, query, or fragment")));
+        }
+        let (account, bare) = split_web_authority(a)?;
+        let auth = match account {
+            Some(acct) => format!("{acct}@{bare}"),
+            None => bare.to_string(),
+        };
+        if has_port(bare) {
+            return Ok(vec![
+                Endpoint::Web { base: format!("https://{auth}") },
+                Endpoint::Web { base: format!("http://{auth}") },
+            ]);
         }
         Ok(vec![
-            Endpoint::Web { base: format!("https://{a}") },
-            Endpoint::Web { base: format!("https://{a}:7297") },
-            Endpoint::Web { base: format!("http://{a}:7297") },
+            Endpoint::Web { base: format!("https://{auth}") },
+            Endpoint::Web { base: format!("https://{auth}:7297") },
+            Endpoint::Web { base: format!("http://{auth}:7297") },
         ])
     }
 
@@ -179,13 +200,18 @@ impl Endpoint {
             Endpoint::Unix(socket) => (Box::new(UnixStream::connect(socket).await?), format!("ws://localhost{path}"), None),
             Endpoint::Ssh { .. } => (Box::new(self.ssh_stdio().await?), format!("ws://localhost{path}"), None),
             Endpoint::Web { base } => {
-                let (tls, hostport) = match base.strip_prefix("https://") {
+                let (tls, rest) = match base.strip_prefix("https://") {
                     Some(h) => (true, h),
                     None => (false, base.trim_start_matches("http://")),
                 };
+                let (authority, raw_path) = match rest.find('/') {
+                    Some(i) => (&rest[..i], &rest[i..]),
+                    None => (rest, ""),
+                };
+                let prefix = raw_path.trim_end_matches('/');
                 // An ACCOUNT@ prefix selects a login-server account via the
                 // `rex.as.<account>` WebSocket subprotocol, matching `rex -S`.
-                let (account, bare) = split_web_authority(hostport)?;
+                let (account, bare) = split_web_authority(authority)?;
                 let host = match bare.strip_prefix('[') {
                     Some(v6) => v6.split(']').next().unwrap_or(v6).to_string(),
                     None if has_port(bare) => bare.rsplit_once(':').map_or(bare, |(h, _)| h).to_string(),
@@ -195,8 +221,7 @@ impl Endpoint {
                 let tcp = tokio::time::timeout(std::time::Duration::from_secs(8), TcpStream::connect(&addr))
                     .await
                     .map_err(|_| Error::Protocol(format!("timed out reaching {addr}")))??;
-                let url = format!("{}://{bare}{path}", if tls { "wss" } else { "ws" });
-                let account = account.map(str::to_string);
+                let url = format!("{}://{bare}{prefix}{path}", if tls { "wss" } else { "ws" });
                 if tls {
                     let connector = native_tls::TlsConnector::new().map_err(|e| Error::Protocol(format!("tls: {e}")))?;
                     let connector = tokio_native_tls::TlsConnector::from(connector);
@@ -285,21 +310,47 @@ fn request(url: &str, subprotocol: &'static str, account: Option<&str>) -> Resul
     Ok(request)
 }
 
-/// Split an optional `ACCOUNT@` prefix from a web endpoint authority and
-/// validate the account selector the way `rex -S` does.
-fn split_web_authority(authority: &str) -> Result<(Option<&str>, &str)> {
-    let Some((acct, bare)) = authority.rsplit_once('@') else {
+fn percent_decode(s: &str) -> Result<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(&hi) = bytes.get(i + 1) else {
+                return Err(Error::Protocol(format!("invalid percent-encoding in {s}")));
+            };
+            let Some(&lo) = bytes.get(i + 2) else {
+                return Err(Error::Protocol(format!("invalid percent-encoding in {s}")));
+            };
+            let (Some(hi), Some(lo)) = ((hi as char).to_digit(16), (lo as char).to_digit(16)) else {
+                return Err(Error::Protocol(format!("invalid percent-encoding in {s}")));
+            };
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| Error::Protocol(format!("invalid UTF-8 in {s}")))
+}
+
+/// Split an optional `ACCOUNT@` prefix from a web endpoint authority,
+/// percent-decoding and validating the account selector the way `rex -S` does.
+fn split_web_authority(authority: &str) -> Result<(Option<String>, &str)> {
+    let Some((raw_acct, bare)) = authority.rsplit_once('@') else {
         return Ok((None, authority));
     };
     if bare.is_empty() {
         return Err(Error::Protocol(format!("no host in {authority}")));
     }
-    if acct.contains(':') {
+    if raw_acct.contains(':') {
         return Err(Error::Protocol(format!("endpoint {authority} must not include a password")));
     }
+    let acct = percent_decode(raw_acct)?;
     if acct.is_empty()
         || acct.starts_with('-')
-        || matches!(acct, "." | "..")
+        || matches!(acct.as_str(), "." | "..")
         || !acct.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
         return Err(Error::Protocol(format!("endpoint {authority} account must be a non-empty passwd-style name")));
@@ -317,7 +368,8 @@ fn has_port(hostport: &str) -> bool {
 
 /// Extract `(host, was_bracketed)` from an `Endpoint::Web` `base` (`http(s)://...`).
 fn split_web_host(base: &str) -> Option<(&str, bool)> {
-    let hostport = base.strip_prefix("https://").or_else(|| base.strip_prefix("http://"))?;
+    let rest = base.strip_prefix("https://").or_else(|| base.strip_prefix("http://"))?;
+    let hostport = rest.split('/').next().unwrap_or(rest);
     let bare = hostport.rsplit('@').next().unwrap_or(hostport);
     if let Some(after) = bare.strip_prefix('[') {
         let (v6, _) = after.split_once(']')?;
@@ -696,51 +748,80 @@ mod tests {
             "http://bad,acct@127.0.0.1:7297",
             "http://-a@127.0.0.1:7297",
             "http://a$b@127.0.0.1:7297",
+            "http://%ZZ@127.0.0.1:7297",
+            "http://%2f@127.0.0.1:7297",
+            "http://127.0.0.1:7297/edge?x=1",
+            "http://127.0.0.1:7297/edge#frag",
+            "127.0.0.1:7297/edge",
             "build-user@",
         ] {
             assert!(Endpoint::parse(bad).is_err(), "{bad:?} should be rejected");
         }
+        assert_eq!(
+            Endpoint::parse("http://127.0.0.1:7297/edge/").unwrap(),
+            vec![Endpoint::Web { base: "http://127.0.0.1:7297/edge".into() }]
+        );
+        assert_eq!(
+            Endpoint::parse("http://127.0.0.1:7297/").unwrap(),
+            vec![Endpoint::Web { base: "http://127.0.0.1:7297".into() }]
+        );
+        assert_eq!(
+            Endpoint::parse("http://%72%39%36@127.0.0.1:7297/edge/").unwrap(),
+            vec![Endpoint::Web { base: "http://r96@127.0.0.1:7297/edge".into() }]
+        );
+        assert!(!Endpoint::address_looks_open("http://127.0.0.1:7297/edge"));
+        assert!(Endpoint::address_looks_open("http://203.0.113.5:7297/edge"));
+        assert_eq!(Endpoint::guess_name("http://%72%39%36@studio.example.com:7297/edge"), "studio");
+
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let server = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut seen_proto = String::new();
-                let mut seen_host = String::new();
-                let mut seen_auth = false;
-                let _ws = tokio_tungstenite::accept_hdr_async(
-                    stream,
-                    |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                     mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                        seen_proto = req
-                            .headers()
-                            .get("sec-websocket-protocol")
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or_default()
-                            .to_string();
-                        seen_host = req
-                            .headers()
-                            .get("host")
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or_default()
-                            .to_string();
-                        seen_auth = req.headers().contains_key("authorization");
-                        resp.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
-                        Ok(resp)
-                    },
-                )
-                .await
-                .unwrap();
-                (seen_proto, seen_host, seen_auth)
+                let mut seen = Vec::new();
+                for _ in 0..2 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut seen_path = String::new();
+                    let mut seen_proto = String::new();
+                    let mut seen_host = String::new();
+                    let mut seen_auth = false;
+                    let _ws = tokio_tungstenite::accept_hdr_async(
+                        stream,
+                        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                         mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                            seen_path = req.uri().path().to_string();
+                            seen_proto = req
+                                .headers()
+                                .get("sec-websocket-protocol")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            seen_host = req
+                                .headers()
+                                .get("host")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            seen_auth = req.headers().contains_key("authorization");
+                            resp.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                            Ok(resp)
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    seen.push((seen_path, seen_proto, seen_host, seen_auth));
+                }
+                seen
             });
 
-            let ep = Endpoint::parse(&format!("http://build-user@127.0.0.1:{port}")).unwrap().remove(0);
-            let _client = ep.websocket("/api/control", "rex.control.v1").await.unwrap();
-            let (proto, host, auth) = server.await.unwrap();
-            assert_eq!(proto, "rex.control.v1,rex.as.build-user");
-            assert_eq!(host, format!("127.0.0.1:{port}"));
-            assert!(!auth, "account selector must not be sent as Basic Authorization");
+            let ep1 = Endpoint::parse(&format!("http://build-user@127.0.0.1:{port}/edge/")).unwrap().remove(0);
+            let _c1 = ep1.websocket("/api/control", "rex.control.v1").await.unwrap();
+            let ep2 = Endpoint::parse(&format!("http://%72%39%36@127.0.0.1:{port}/edge/sub")).unwrap().remove(0);
+            let _c2 = ep2.websocket("/api/control", "rex.control.v1").await.unwrap();
+
+            let seen = server.await.unwrap();
+            assert_eq!(seen[0], ("/edge/api/control".into(), "rex.control.v1,rex.as.build-user".into(), format!("127.0.0.1:{port}"), false));
+            assert_eq!(seen[1], ("/edge/sub/api/control".into(), "rex.control.v1,rex.as.r96".into(), format!("127.0.0.1:{port}"), false));
         });
     }
 }
