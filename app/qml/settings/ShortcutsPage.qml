@@ -72,9 +72,9 @@ Flickable {
             return "";
         const isFnKey = key >= Qt.Key_F1 && key <= Qt.Key_F12;
         const hasPrimaryMod = !!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
-        // Reject bare keys and Shift-only typing chords (like Shift+A) so
-        // recording can never hijack normal text entry.
-        if (!hasPrimaryMod && !isFnKey) return "";
+        // Reject bare keys and Shift-only chords (like Shift+A or bare F5) so
+        // recording can never hijack text entry or TUI function keys.
+        if (!hasPrimaryMod) return "";
         const parts = [];
         if (event.modifiers & Qt.ControlModifier) parts.push("Ctrl");
         if (event.modifiers & Qt.AltModifier) parts.push("Alt");
@@ -148,6 +148,7 @@ Flickable {
     Item {
         id: recorder
         focus: page.recordingAction !== ""
+        onActiveFocusChanged: if (!activeFocus && page.recordingAction) page.recordingAction = ""
         Keys.onShortcutOverride: event => {
             if (page.recordingAction) event.accepted = true;
         }

@@ -38,6 +38,7 @@ Item {
         search.forceActiveFocus();
     }
     function hide() {
+        Nav.recordingShortcut = false;
         if (!open) return;
         open = false;
         closed();

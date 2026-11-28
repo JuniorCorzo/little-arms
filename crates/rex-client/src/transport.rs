@@ -117,17 +117,6 @@ pub fn probe_ssh_agent(mode: &str, custom_path: &str) -> String {
     }
 }
 
-fn ssh_identity_agent_option(path: &str) -> Option<String> {
-    if path.is_empty() || path.chars().any(|c| c.is_control() || c == '"') {
-        return None;
-    }
-    if path.chars().any(|c| c.is_whitespace()) {
-        Some(format!("IdentityAgent=\"{path}\""))
-    } else {
-        Some(format!("IdentityAgent={path}"))
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
     /// A Unix socket on this machine.
@@ -363,9 +352,10 @@ impl Endpoint {
             }
             "custom" if !agent.custom_path.is_empty() => {
                 cmd.env("SSH_AUTH_SOCK", &agent.custom_path);
-                if let Some(opt) = ssh_identity_agent_option(&agent.custom_path) {
-                    cmd.args(["-o", &opt]);
-                }
+                // Use OpenSSH's SSH_AUTH_SOCK keyword so an IdentityAgent in
+                // ~/.ssh/config is overridden without running %-token or
+                // ${VAR} expansion on the path.
+                cmd.args(["-o", "IdentityAgent=SSH_AUTH_SOCK"]);
             }
             _ => {}
         }
@@ -1266,15 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_agent_probe_times_out_on_stalled_socket_and_formats_identity_agent() {
-        assert_eq!(ssh_identity_agent_option("/tmp/agent.sock").as_deref(), Some("IdentityAgent=/tmp/agent.sock"));
-        assert_eq!(
-            ssh_identity_agent_option("/tmp/my agent.sock").as_deref(),
-            Some("IdentityAgent=\"/tmp/my agent.sock\"")
-        );
-        assert_eq!(ssh_identity_agent_option("/tmp/bad\"path"), None);
-        assert_eq!(ssh_identity_agent_option("/tmp/bad\npath"), None);
-
+    fn ssh_agent_probe_times_out_on_stalled_socket() {
         let sock_path = PathBuf::from(format!("/tmp/la-ag-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&sock_path);
         let listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
