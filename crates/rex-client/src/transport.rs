@@ -39,7 +39,12 @@ pub fn set_ssh_agent(mode: &str, custom_path: &str) {
 }
 
 /// Probe the selected SSH agent with `ssh-add -l` and return a short status line.
+/// Runs with a hard timeout so a stalled or wrong socket can never hang.
 pub fn probe_ssh_agent(mode: &str, custom_path: &str) -> String {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
     let m = mode.trim().to_ascii_lowercase();
     if m == "none" {
         return "SSH agent disabled. ssh still uses the key files in your ssh configuration.".into();
@@ -49,36 +54,77 @@ pub fn probe_ssh_agent(mode: &str, custom_path: &str) -> String {
         return "Enter a custom SSH agent socket path.".into();
     }
     let mut cmd = std::process::Command::new("ssh-add");
-    cmd.arg("-l");
+    cmd.arg("-l").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if m == "custom" {
         cmd.env("SSH_AUTH_SOCK", custom);
     }
-    match cmd.output() {
-        Ok(out) => {
-            if out.status.success() {
-                let count = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty()).count();
-                if count == 1 {
-                    "1 key loaded in the SSH agent.".into()
-                } else {
-                    format!("{count} keys loaded in the SSH agent.")
-                }
-            } else {
-                let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
-                let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-                if stderr.contains("no identities") || stdout.contains("no identities") {
-                    if m == "custom" {
-                        "The custom agent has no keys loaded. ssh still uses the key files in your ssh configuration.".into()
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => return "ssh-add is not installed. ssh still uses the key files in your ssh configuration.".into(),
+    };
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return if m == "custom" {
+                        format!("Timed out reaching the SSH agent at {custom}.")
                     } else {
-                        "The system agent has no keys loaded. ssh still uses the key files in your ssh configuration.".into()
-                    }
-                } else if m == "custom" {
-                    format!("Could not reach the SSH agent at {custom}.")
-                } else {
-                    "No SSH agent is running. ssh still uses the key files in your ssh configuration.".into()
+                        "Timed out reaching the system SSH agent.".into()
+                    };
                 }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return "Could not check the SSH agent.".into();
             }
         }
-        Err(_) => "ssh-add is not installed. ssh still uses the key files in your ssh configuration.".into(),
+    };
+    let mut stdout_buf = String::new();
+    let mut stderr_buf = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_string(&mut stdout_buf);
+    }
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut stderr_buf);
+    }
+    if status.success() {
+        let count = stdout_buf.lines().filter(|l| !l.trim().is_empty()).count();
+        if count == 1 {
+            "1 key loaded in the SSH agent.".into()
+        } else {
+            format!("{count} keys loaded in the SSH agent.")
+        }
+    } else {
+        let stderr = stderr_buf.to_ascii_lowercase();
+        let stdout = stdout_buf.to_ascii_lowercase();
+        if stderr.contains("no identities") || stdout.contains("no identities") {
+            if m == "custom" {
+                "The custom agent has no keys loaded. ssh still uses the key files in your ssh configuration.".into()
+            } else {
+                "The system agent has no keys loaded. ssh still uses the key files in your ssh configuration.".into()
+            }
+        } else if m == "custom" {
+            format!("Could not reach the SSH agent at {custom}.")
+        } else {
+            "No SSH agent is running. ssh still uses the key files in your ssh configuration.".into()
+        }
+    }
+}
+
+fn ssh_identity_agent_option(path: &str) -> Option<String> {
+    if path.is_empty() || path.chars().any(|c| c.is_control() || c == '"') {
+        return None;
+    }
+    if path.chars().any(|c| c.is_whitespace()) {
+        Some(format!("IdentityAgent=\"{path}\""))
+    } else {
+        Some(format!("IdentityAgent={path}"))
     }
 }
 
@@ -317,6 +363,9 @@ impl Endpoint {
             }
             "custom" if !agent.custom_path.is_empty() => {
                 cmd.env("SSH_AUTH_SOCK", &agent.custom_path);
+                if let Some(opt) = ssh_identity_agent_option(&agent.custom_path) {
+                    cmd.args(["-o", &opt]);
+                }
             }
             _ => {}
         }
@@ -1214,5 +1263,37 @@ mod tests {
             assert_eq!(seen[0], ("/edge/api/control".into(), format!("[::1]:{port}")));
             assert_eq!(seen[1], ("/edge/api/control".into(), format!("[::1]:{port}")));
         });
+    }
+
+    #[test]
+    fn ssh_agent_probe_times_out_on_stalled_socket_and_formats_identity_agent() {
+        assert_eq!(ssh_identity_agent_option("/tmp/agent.sock").as_deref(), Some("IdentityAgent=/tmp/agent.sock"));
+        assert_eq!(
+            ssh_identity_agent_option("/tmp/my agent.sock").as_deref(),
+            Some("IdentityAgent=\"/tmp/my agent.sock\"")
+        );
+        assert_eq!(ssh_identity_agent_option("/tmp/bad\"path"), None);
+        assert_eq!(ssh_identity_agent_option("/tmp/bad\npath"), None);
+
+        let sock_path = PathBuf::from(format!("/tmp/la-ag-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_bg = done.clone();
+        let handle = std::thread::spawn(move || {
+            // Accept one connection and hold it open without replying until the test finishes.
+            let _conn = listener.accept();
+            while !done_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        let start = std::time::Instant::now();
+        let status = probe_ssh_agent("custom", sock_path.to_str().unwrap());
+        let elapsed = start.elapsed();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(elapsed < std::time::Duration::from_secs(3), "probe took too long: {elapsed:?}");
+        assert!(status.contains("Timed out") || status.contains("not installed"), "unexpected status: {status}");
+        let _ = handle.join();
+        let _ = std::fs::remove_file(&sock_path);
     }
 }

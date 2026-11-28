@@ -60,6 +60,38 @@ Window {
     readonly property bool canNavBack: navIndex > 0
     readonly property bool canNavForward: navIndex >= 0 && navIndex < navHistory.length - 1
     Timer { id: navJumpReset; interval: 250; onTriggered: root.navJumping = false }
+    function blockExists(sessionId, windowId, blockId) {
+        for (const s of sessions) {
+            if (s.session_id !== sessionId) continue;
+            for (const w of s.windows || []) {
+                if (w.window_id !== windowId) continue;
+                if ((w.block_ids || []).indexOf(blockId) >= 0 || w.focused_block_id === blockId)
+                    return true;
+            }
+        }
+        return false;
+    }
+    function pruneNavHistory() {
+        if (!navHistory.length || !sessions.length) return;
+        const kept = [];
+        let newIndex = -1;
+        for (let i = 0; i < navHistory.length; i++) {
+            const e = navHistory[i];
+            if (!blockExists(e.sessionId, e.windowId, e.blockId)) continue;
+            const prev = kept.length ? kept[kept.length - 1] : null;
+            if (prev && prev.sessionId === e.sessionId && prev.windowId === e.windowId && prev.blockId === e.blockId) {
+                if (i <= navIndex) newIndex = kept.length - 1;
+                continue;
+            }
+            kept.push(e);
+            if (i <= navIndex) newIndex = kept.length - 1;
+        }
+        if (kept.length !== navHistory.length || newIndex !== navIndex) {
+            navHistory = kept;
+            navIndex = kept.length ? Math.max(0, Math.min(newIndex, kept.length - 1)) : -1;
+        }
+    }
+    onSessionsChanged: Qt.callLater(pruneNavHistory)
     function recordNavFocus() {
         if (navJumping || !Workspace.sessionId || !view || !view.active_window_id) return;
         const blockId = panes.focusedBlockId || "";
@@ -76,6 +108,10 @@ Window {
     function jumpNav(idx) {
         if (idx < 0 || idx >= navHistory.length) return;
         const entry = navHistory[idx];
+        if (!blockExists(entry.sessionId, entry.windowId, entry.blockId)) {
+            pruneNavHistory();
+            return;
+        }
         navJumping = true;
         navIndex = idx;
         navJumpReset.restart();
@@ -88,12 +124,59 @@ Window {
                 Workspace.focusBlock(entry.blockId);
         }
     }
-    function navBack() { if (canNavBack) jumpNav(navIndex - 1); }
-    function navForward() { if (canNavForward) jumpNav(navIndex + 1); }
+    function navBack() {
+        pruneNavHistory();
+        if (canNavBack) jumpNav(navIndex - 1);
+    }
+    function navForward() {
+        pruneNavHistory();
+        if (canNavForward) jumpNav(navIndex + 1);
+    }
 
     readonly property var shortcutOverrides: {
         try { return JSON.parse(Prefs.customShortcuts || "{}"); }
         catch (e) { return {}; }
+    }
+    function chordKey(s) {
+        if (!s) return "";
+        const norm = String(s).trim().toLowerCase().replace(/\+enter$/, "+return");
+        if (norm === "ctrl+?") return "ctrl+shift+/";
+        if (norm === "ctrl++") return "ctrl+=";
+        if (norm === "ctrl+shift+backtab") return "ctrl+shift+tab";
+        return norm;
+    }
+    function expandShortcut(s) {
+        const clean = String(s || "").trim().replace(/\+Enter$/, "+Return");
+        if (!clean) return [];
+        const out = [clean];
+        // On Linux/XKB, Shift+punctuation arrives as the shifted keysym
+        // (e.g. Ctrl+Shift+/ arrives as Ctrl+?, Shift+Tab as Backtab).
+        const shiftedMap = {
+            "/": "?", "=": "+", "-": "_", ",": "<", ".": ">", ";": ":", "'": "\"",
+            "[": "{", "]": "}", "\\": "|", "`": "~",
+            "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")"
+        };
+        const m = clean.match(/^(.*)\+Shift\+([^+]+)$/);
+        if (m) {
+            if (m[2] === "Tab") out.push(m[1] + "+Shift+Backtab");
+            else if (shiftedMap[m[2]]) out.push(m[1] + "+" + shiftedMap[m[2]]);
+        } else if (clean.toLowerCase() === "ctrl+=") {
+            out.push("Ctrl++");
+        }
+        return out;
+    }
+    readonly property var claimedChords: {
+        const m = {};
+        for (const k in shortcutOverrides) {
+            for (const seq of expandShortcut(shortcutOverrides[k])) {
+                const ck = chordKey(seq);
+                if (ck) m[ck] = k;
+            }
+        }
+        return m;
+    }
+    function chordClaimed(seq) {
+        return !!claimedChords[chordKey(seq)];
     }
     readonly property var builtinShortcutActions: ({
         "client.palette.toggle": true, "client.settings": true, "session.switch": true, "session.new": true,
@@ -109,10 +192,10 @@ Window {
     function sequencesFor(actionName, defaults) {
         if (Object.prototype.hasOwnProperty.call(shortcutOverrides, actionName)) {
             const v = shortcutOverrides[actionName];
-            if (!v) return [];
-            return [String(v).replace(/\+Enter$/, "+Return")];
+            return v ? expandShortcut(v) : [];
         }
-        return Array.isArray(defaults) ? defaults : [defaults];
+        const list = Array.isArray(defaults) ? defaults : [defaults];
+        return list.filter(s => !claimedChords[chordKey(s)]);
     }
 
     function syncTheme() {
@@ -295,6 +378,7 @@ Window {
     }
     function refocus() {
         if (launchErrorOpen) { launchErrorCard.forceActiveFocus(); return; }
+        if (pendingExternalLink !== "") { linkConfirmCard.forceActiveFocus(); return; }
         if (pasteConfirm.open) { pasteConfirm.refocus(); return; }
         if (hostSheet.open) return;
         if (settingsWindow.open) settingsWindow.refocus();
@@ -993,14 +1077,31 @@ Window {
     }
 
     // Confirmation overlay for non-web links (ssh://, etc.) when "Links that open apps" is Ask First.
+    function openPendingExternalLink(trust) {
+        const u = root.pendingExternalLink;
+        if (!u) return;
+        if (trust) root.trustScheme(root.pendingExternalScheme);
+        root.pendingExternalLink = "";
+        root.pendingExternalScheme = "";
+        root.refocus();
+        if (!Qt.openUrlExternally(u)) linkNotice.failure("Couldn't open " + u);
+    }
+    function cancelPendingExternalLink() {
+        if (!root.pendingExternalLink) return;
+        root.pendingExternalLink = "";
+        root.pendingExternalScheme = "";
+        root.refocus();
+    }
     Item {
         id: linkConfirmOverlay
         anchors.fill: parent
         z: 13
         visible: root.pendingExternalLink !== ""
+        onVisibleChanged: if (visible) linkConfirmCard.forceActiveFocus()
         Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.42) }
-        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: root.pendingExternalLink = "" }
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: root.cancelPendingExternalLink() }
         Rectangle {
+            id: linkConfirmCard
             width: Math.min(440, parent.width - 48)
             height: linkCol.implicitHeight + 32
             anchors.centerIn: parent
@@ -1008,6 +1109,19 @@ Window {
             color: Style.t.container
             border.width: 1
             border.color: Style.t.popoverBorder
+            focus: linkConfirmOverlay.visible
+            Keys.onEscapePressed: event => { event.accepted = true; if (!event.isAutoRepeat) root.cancelPendingExternalLink(); }
+            Keys.onReturnPressed: event => {
+                event.accepted = true;
+                if (!event.isAutoRepeat && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
+                    root.openPendingExternalLink(false);
+            }
+            Keys.onEnterPressed: event => {
+                event.accepted = true;
+                if (!event.isAutoRepeat && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
+                    root.openPendingExternalLink(false);
+            }
+            Keys.onPressed: event => event.accepted = true
             Column {
                 id: linkCol
                 x: 18; y: 16; width: parent.width - 36; spacing: 12
@@ -1022,24 +1136,15 @@ Window {
                 }
                 Row {
                     anchors.right: parent.right; spacing: 8
-                    SettingButton { text: "Cancel"; onClicked: root.pendingExternalLink = "" }
+                    SettingButton { text: "Cancel"; onClicked: root.cancelPendingExternalLink() }
                     SettingButton {
                         text: "Always Open"
-                        onClicked: {
-                            const u = root.pendingExternalLink;
-                            root.trustScheme(root.pendingExternalScheme);
-                            root.pendingExternalLink = "";
-                            if (!Qt.openUrlExternally(u)) linkNotice.failure("Couldn't open " + u);
-                        }
+                        onClicked: root.openPendingExternalLink(true)
                     }
                     SettingButton {
                         text: "Open"
                         primary: true
-                        onClicked: {
-                            const u = root.pendingExternalLink;
-                            root.pendingExternalLink = "";
-                            if (!Qt.openUrlExternally(u)) linkNotice.failure("Couldn't open " + u);
-                        }
+                        onClicked: root.openPendingExternalLink(false)
                     }
                 }
             }
@@ -1248,13 +1353,13 @@ Window {
     // Off while the leader waits, so a second Ctrl+Space reaches leaderKey,
     // which sends it through to the program.
     // Only in a terminal: the leader's next key has to reach one.
-    Shortcut { sequence: "Ctrl+Space"; autoRepeat: false; enabled: !root.modalOpen && !root.leaderActive && root.terminalFocused
+    Shortcut { sequence: "Ctrl+Space"; autoRepeat: false; enabled: !root.modalOpen && !root.leaderActive && root.terminalFocused && !root.chordClaimed("Ctrl+Space")
                onActivated: root.startLeader() }
     // The host sheet, paste prompt, and launch error sit above both; they keep
     // the keyboard until dismissed. ApplicationShortcut lets workspace chords
     // work while non-modal popups like ActivityPopover are open.
-    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.palette.toggle", ["Ctrl+Shift+P"]); enabled: sequences.length > 0 && !hostSheet.open && !pasteConfirm.open && !root.launchErrorOpen && !root.leaderActive && Nav.openMenus === 0; onActivated: root.run("client.palette.toggle") }
-    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.settings", ["Ctrl+,"]); enabled: sequences.length > 0 && !hostSheet.open && !pasteConfirm.open && !root.launchErrorOpen && !root.leaderActive && Nav.openMenus === 0; onActivated: root.run("client.settings") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.palette.toggle", ["Ctrl+Shift+P"]); enabled: sequences.length > 0 && !hostSheet.open && !pasteConfirm.open && !root.launchErrorOpen && root.pendingExternalLink === "" && !root.leaderActive && !Nav.recordingShortcut && Nav.openMenus === 0; onActivated: root.run("client.palette.toggle") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.settings", ["Ctrl+,"]); enabled: sequences.length > 0 && !hostSheet.open && !pasteConfirm.open && !root.launchErrorOpen && root.pendingExternalLink === "" && !root.leaderActive && !Nav.recordingShortcut && Nav.openMenus === 0; onActivated: root.run("client.settings") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("session.switch", ["Ctrl+Shift+K"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.switch") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("session.new", ["Ctrl+Shift+N"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.new") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.tab.new", ["Ctrl+Shift+T"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.new") }
@@ -1288,7 +1393,7 @@ Window {
         context: Qt.ApplicationShortcut
         sequence: "Ctrl+Shift+C"
         autoRepeat: false
-        enabled: !root.shortcutsOff
+        enabled: !root.shortcutsOff && !root.chordClaimed("Ctrl+Shift+C")
         onActivated: {
             const block = root.keyboardBlockId || panes.focusedBlockId;
             if (block && clipboardProbe.copyBlockSelection(block))
@@ -1298,7 +1403,7 @@ Window {
     Shortcut {
         sequence: "Ctrl+Shift+V"
         autoRepeat: false
-        enabled: !root.shortcutsOff && root.terminalFocused
+        enabled: !root.shortcutsOff && root.terminalFocused && !root.chordClaimed("Ctrl+Shift+V")
         onActivated: {
             const block = root.keyboardBlockId;
             const text = clipboardProbe.clipboardText();
@@ -1310,7 +1415,7 @@ Window {
     Shortcut {
         sequence: "Shift+Insert"
         autoRepeat: false
-        enabled: !root.shortcutsOff && root.terminalFocused
+        enabled: !root.shortcutsOff && root.terminalFocused && !root.chordClaimed("Shift+Insert")
         onActivated: {
             const block = root.keyboardBlockId;
             const text = clipboardProbe.primaryText();
@@ -1321,12 +1426,12 @@ Window {
         model: 9
         delegate: Item {
             required property int index
-            Shortcut { context: Qt.ApplicationShortcut; sequence: "Alt+" + (index + 1); enabled: !root.shortcutsOff; onActivated: root.run("client.tab.goto", { index: index + 1 }) }
+            Shortcut { context: Qt.ApplicationShortcut; sequence: "Alt+" + (index + 1); enabled: !root.shortcutsOff && !root.chordClaimed(sequence); onActivated: root.run("client.tab.goto", { index: index + 1 }) }
             Shortcut {
                 context: Qt.ApplicationShortcut
                 sequence: "Alt+Shift+" + (index + 1)
                 autoRepeat: false
-                enabled: !root.shortcutsOff
+                enabled: !root.shortcutsOff && !root.chordClaimed(sequence)
                 onActivated: if (index < root.sessions.length) Nav.switchSession(root.sessions[index].session_id)
             }
         }
@@ -1340,8 +1445,8 @@ Window {
             Shortcut {
                 context: Qt.ApplicationShortcut
                 autoRepeat: false
-                sequence: String(root.shortcutOverrides[modelData] || "").replace(/\+Enter$/, "+Return")
-                enabled: !root.shortcutsOff && sequence !== ""
+                sequences: root.expandShortcut(root.shortcutOverrides[modelData] || "")
+                enabled: !root.shortcutsOff && sequences.length > 0
                 onActivated: {
                     const entry = Actions.list.find(a => a.name === modelData);
                     if (entry && entry.page) commandPalette.show(entry.page, "");

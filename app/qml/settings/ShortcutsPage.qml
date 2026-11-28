@@ -9,6 +9,8 @@ Flickable {
     signal navigate(string pageId)
     property string filter: ""
     property string recordingAction: ""
+    onRecordingActionChanged: Nav.recordingShortcut = recordingAction !== ""
+    Component.onDestruction: Nav.recordingShortcut = false
 
     readonly property var overrides: {
         try { return JSON.parse(Prefs.customShortcuts || "{}"); }
@@ -16,13 +18,41 @@ Flickable {
     }
     readonly property bool hasOverrides: Object.keys(overrides).length > 0
 
+    function chordKey(s) {
+        if (!s) return "";
+        const norm = String(s).trim().toLowerCase()
+            .replace(/←/g, "left").replace(/→/g, "right").replace(/↑/g, "up").replace(/↓/g, "down")
+            .replace(/\+enter$/, "+return");
+        if (norm === "ctrl+?") return "ctrl+shift+/";
+        if (norm === "ctrl++") return "ctrl+=";
+        if (norm === "ctrl+shift+backtab") return "ctrl+shift+tab";
+        return norm;
+    }
+    readonly property var claimedChords: {
+        const m = {};
+        for (const k in overrides) {
+            const ck = chordKey(overrides[k]);
+            if (ck) m[ck] = k;
+        }
+        return m;
+    }
+
     function effectiveKeys(actionName, defaultKeys) {
         if (actionName && Object.prototype.hasOwnProperty.call(overrides, actionName))
             return overrides[actionName];
+        if (defaultKeys && claimedChords[chordKey(defaultKeys)])
+            return "";
         return defaultKeys || "";
     }
     function setOverride(actionName, chord) {
         const next = Object.assign({}, overrides);
+        const ck = chordKey(chord);
+        if (ck) {
+            for (const other in next) {
+                if (other !== actionName && chordKey(next[other]) === ck)
+                    delete next[other];
+            }
+        }
         next[actionName] = chord;
         Prefs.customShortcuts = JSON.stringify(next);
     }
@@ -40,26 +70,41 @@ Flickable {
         const key = event.key;
         if (key === Qt.Key_Control || key === Qt.Key_Shift || key === Qt.Key_Alt || key === Qt.Key_Meta)
             return "";
+        const isFnKey = key >= Qt.Key_F1 && key <= Qt.Key_F12;
+        const hasPrimaryMod = !!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
+        // Reject bare keys and Shift-only typing chords (like Shift+A) so
+        // recording can never hijack normal text entry.
+        if (!hasPrimaryMod && !isFnKey) return "";
         const parts = [];
         if (event.modifiers & Qt.ControlModifier) parts.push("Ctrl");
         if (event.modifiers & Qt.AltModifier) parts.push("Alt");
         if (event.modifiers & Qt.ShiftModifier) parts.push("Shift");
         if (event.modifiers & Qt.MetaModifier) parts.push("Meta");
-        if (parts.length === 0) return "";
         const map = {};
         map[Qt.Key_Return] = "Return"; map[Qt.Key_Enter] = "Enter";
         map[Qt.Key_Tab] = "Tab"; map[Qt.Key_Backtab] = "Tab";
         map[Qt.Key_Space] = "Space"; map[Qt.Key_Backspace] = "Backspace";
         map[Qt.Key_Left] = "Left"; map[Qt.Key_Right] = "Right";
         map[Qt.Key_Up] = "Up"; map[Qt.Key_Down] = "Down";
-        map[Qt.Key_Comma] = ","; map[Qt.Key_Period] = ".";
-        map[Qt.Key_Slash] = "/"; map[Qt.Key_Equal] = "=";
-        map[Qt.Key_Minus] = "-"; map[Qt.Key_Plus] = "+";
-        map[Qt.Key_BracketLeft] = "["; map[Qt.Key_BracketRight] = "]";
+        map[Qt.Key_Comma] = ","; map[Qt.Key_Less] = ",";
+        map[Qt.Key_Period] = "."; map[Qt.Key_Greater] = ".";
+        map[Qt.Key_Slash] = "/"; map[Qt.Key_Question] = "/";
+        map[Qt.Key_Backslash] = "\\"; map[Qt.Key_Bar] = "\\";
+        map[Qt.Key_Semicolon] = ";"; map[Qt.Key_Colon] = ";";
+        map[Qt.Key_Apostrophe] = "'"; map[Qt.Key_QuoteDbl] = "'";
+        map[Qt.Key_QuoteLeft] = "`"; map[Qt.Key_AsciiTilde] = "`";
+        map[Qt.Key_Equal] = "="; map[Qt.Key_Plus] = "=";
+        map[Qt.Key_Minus] = "-"; map[Qt.Key_Underscore] = "-";
+        map[Qt.Key_BracketLeft] = "["; map[Qt.Key_BraceLeft] = "[";
+        map[Qt.Key_BracketRight] = "]"; map[Qt.Key_BraceRight] = "]";
+        map[Qt.Key_Exclam] = "1"; map[Qt.Key_At] = "2"; map[Qt.Key_NumberSign] = "3";
+        map[Qt.Key_Dollar] = "4"; map[Qt.Key_Percent] = "5"; map[Qt.Key_AsciiCircum] = "6";
+        map[Qt.Key_Ampersand] = "7"; map[Qt.Key_Asterisk] = "8"; map[Qt.Key_ParenLeft] = "9";
+        map[Qt.Key_ParenRight] = "0";
         let name = map[key] || "";
         if (!name && key >= Qt.Key_A && key <= Qt.Key_Z) name = String.fromCharCode(key);
         else if (!name && key >= Qt.Key_0 && key <= Qt.Key_9) name = String.fromCharCode(key);
-        else if (!name && key >= Qt.Key_F1 && key <= Qt.Key_F12) name = "F" + (key - Qt.Key_F1 + 1);
+        else if (!name && isFnKey) name = "F" + (key - Qt.Key_F1 + 1);
         if (!name) return "";
         parts.push(name);
         return parts.join("+");
@@ -97,10 +142,15 @@ Flickable {
     clip: true
     boundsBehavior: Flickable.StopAtBounds
 
-    // Key capture while recording a shortcut.
+    // Key capture while recording a shortcut. Accepting ShortcutOverride
+    // stops global ApplicationShortcuts (like Ctrl+Shift+P and Ctrl+,) from
+    // firing before Keys.onPressed records them.
     Item {
         id: recorder
         focus: page.recordingAction !== ""
+        Keys.onShortcutOverride: event => {
+            if (page.recordingAction) event.accepted = true;
+        }
         Keys.onPressed: event => {
             if (!page.recordingAction) return;
             event.accepted = true;

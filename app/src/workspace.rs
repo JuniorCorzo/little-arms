@@ -170,10 +170,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setSshAgent"]
         fn set_ssh_agent(&self, mode: &QString, custom_path: &QString);
-        /// Probe the selected SSH agent and return a human status summary.
+        /// Probe the selected SSH agent asynchronously and emit `reply(id, true, {status})`.
         #[qinvokable]
-        #[cxx_name = "sshAgentStatus"]
-        fn ssh_agent_status(&self, mode: &QString, custom_path: &QString) -> QString;
+        #[cxx_name = "probeSshAgent"]
+        fn probe_ssh_agent(&self, id: &QString, mode: &QString, custom_path: &QString);
         /// Stop the local Rex server via `rex server stop`.
         #[qinvokable]
         #[cxx_name = "stopLocalServer"]
@@ -480,8 +480,18 @@ impl qobject::Workspace {
     pub fn set_ssh_agent(&self, mode: &QString, custom_path: &QString) {
         rex_client::set_ssh_agent(&mode.to_string(), &custom_path.to_string());
     }
-    pub fn ssh_agent_status(&self, mode: &QString, custom_path: &QString) -> QString {
-        QString::from(&rex_client::probe_ssh_agent(&mode.to_string(), &custom_path.to_string()))
+    pub fn probe_ssh_agent(&self, id: &QString, mode: &QString, custom_path: &QString) {
+        let qt = self.qt_thread();
+        let req_id = id.to_string();
+        let mode = mode.to_string();
+        let custom_path = custom_path.to_string();
+        std::thread::spawn(move || {
+            let status = rex_client::probe_ssh_agent(&mode, &custom_path);
+            let body = json!({"status": status}).to_string();
+            let _ = qt.queue(move |ws| {
+                ws.reply(QString::from(&req_id), true, QString::from(&body));
+            });
+        });
     }
     pub fn stop_local_server(&self, id: &QString, endpoint: &QString) {
         let qt = self.qt_thread();

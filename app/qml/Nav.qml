@@ -33,6 +33,9 @@ QtObject {
     // Number of open ContextMenus; while > 0, window-level shortcuts defer to
     // the menu's own shortcut handling.
     property int openMenus: 0
+    // True while Settings > Shortcuts is capturing a chord, so global chords
+    // like Ctrl+Shift+P and Ctrl+, are recorded instead of triggering.
+    property bool recordingShortcut: false
     signal keyHeld(int key, int scan)
     function holdKey(key, scan) { keyHeld(key, scan || 0); }
     function run(name, args) { actionRequested(name, args || {}); }

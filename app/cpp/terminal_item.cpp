@@ -2083,6 +2083,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
         // One event per axis: Rex reports one wheel button for each, and
         // only the vertical one when both are set.
         const QPointF p = event->position();
+        const qreal adjY = std::max<qreal>(0.0, p.y() - m_anchorOffset);
         const QPoint pixel = devicePixel(p);
         const auto send = [&](int deltaX, int deltaY) {
             QJsonObject payload;
@@ -2090,8 +2091,8 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
             payload[u"delta_y"] = deltaY;
             payload[u"delta_z"] = 0;
             payload[u"delta_mode"] = QStringLiteral("line");
-            payload[u"x"] = int(p.x() / m_cellWidth);
-            payload[u"y"] = int(p.y() / m_cellHeight);
+            payload[u"x"] = std::clamp(int(p.x() / m_cellWidth), 0, qMax(0, m_columns - 1));
+            payload[u"y"] = std::clamp(int(adjY / m_cellHeight), 0, qMax(0, m_rows - 1));
             // The pixel too, as clicks have it, for SGR-pixels (1016).
             // Without it Rex guesses one from the cell.
             payload[u"pixel"] = QJsonObject{{u"x"_s, pixel.x()}, {u"y"_s, pixel.y()}};
@@ -2160,7 +2161,7 @@ bool TerminalItem::mousePixels() const
 QPoint TerminalItem::devicePixel(QPointF pos) const
 {
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-    return QPoint(int(std::max(0.0, pos.x()) * dpr), int(std::max(0.0, pos.y()) * dpr));
+    return QPoint(int(std::max(0.0, pos.x()) * dpr), int(std::max(0.0, pos.y() - m_anchorOffset) * dpr));
 }
 
 bool TerminalItem::mouseMoved(QPointF pos) const
@@ -2169,7 +2170,9 @@ bool TerminalItem::mouseMoved(QPointF pos) const
     // to a program tracking pixels.
     if (mousePixels())
         return devicePixel(pos) != m_lastMousePixel;
-    return QPoint(int(pos.x() / m_cellWidth), int(pos.y() / m_cellHeight)) != m_lastMouseCell;
+    const int col = std::clamp(int(pos.x() / m_cellWidth), 0, qMax(0, m_columns - 1));
+    const int row = std::clamp(int(std::max(0.0, pos.y() - m_anchorOffset) / m_cellHeight), 0, qMax(0, m_rows - 1));
+    return QPoint(col, row) != m_lastMouseCell;
 }
 
 static const char *mouseButtonName(Qt::MouseButton button)
@@ -2189,7 +2192,7 @@ void TerminalItem::sendMouse(const char *action, Qt::MouseButton button, Qt::Mou
                              Qt::KeyboardModifiers mods)
 {
     const int col = std::clamp(int(pos.x() / m_cellWidth), 0, qMax(0, m_columns - 1));
-    const int row = std::clamp(int(pos.y() / m_cellHeight), 0, qMax(0, m_rows - 1));
+    const int row = std::clamp(int(std::max(0.0, pos.y() - m_anchorOffset) / m_cellHeight), 0, qMax(0, m_rows - 1));
     m_lastMouseCell = QPoint(col, row);
     m_lastMousePos = pos;
     const QPoint pixel = devicePixel(pos);

@@ -10,12 +10,27 @@ Flickable {
     readonly property var hosts: Remote.remoteHosts
     property string error: ""
     property string sshStatus: ""
+    property int probeSeq: 0
+    property string pendingProbeId: ""
 
     function refreshSshStatus() {
         Workspace.setSshAgent(Prefs.sshAgentChoice, Prefs.sshAgentCustomPath);
-        sshStatus = Workspace.sshAgentStatus(Prefs.sshAgentChoice, Prefs.sshAgentCustomPath);
+        probeSeq++;
+        pendingProbeId = "ssh-agent-probe-" + probeSeq;
+        sshStatus = "Checking SSH agent…";
+        Workspace.probeSshAgent(pendingProbeId, Prefs.sshAgentChoice, Prefs.sshAgentCustomPath);
     }
     Component.onCompleted: refreshSshStatus()
+    Connections {
+        target: Workspace
+        function onReply(id, ok, result) {
+            if (id !== page.pendingProbeId) return;
+            try {
+                const parsed = JSON.parse(result);
+                page.sshStatus = parsed.status || "";
+            } catch (e) {}
+        }
+    }
 
     function tone(h) {
         return h.state === "online" ? "#3fb950"
