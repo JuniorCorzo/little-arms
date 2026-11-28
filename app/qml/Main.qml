@@ -16,10 +16,10 @@ Window {
     title: sessionLabel ? sessionLabel + " · Little Arms" : "Little Arms"
     color: Style.t.chrome
     onClosing: close => {
-        // Closing via the WM while the `-e` launch error is still up exits 1
-        // just like Close / Escape / Enter. Rejecting the default close keeps
-        // Qt's quitOnLastWindowClosed from overwriting exit code 1 with 0.
-        if (root.launchErrorOpen) {
+        // Closing via the WM while a `-e` launch failed or never reached Rex
+        // exits 1, matching Close / Escape / Enter. Rejecting the default close
+        // keeps Qt's quitOnLastWindowClosed from overwriting exit code 1 with 0.
+        if (root.launchErrorOpen || Workspace.launchPending) {
             close.accepted = false;
             Qt.exit(1);
         }

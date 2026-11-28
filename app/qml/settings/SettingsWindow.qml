@@ -14,6 +14,8 @@ Item {
     signal closed()
 
     visible: open || card.opacity > 0
+    // Stop intercepting clicks the moment closing starts, even while fading out.
+    enabled: open
 
     function show(p) {
         if (p) pageId = Schema.page(p) ? p : "general";

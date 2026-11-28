@@ -24,6 +24,7 @@ Item {
     readonly property var choicePage: Actions.pages[page] || null
 
     visible: opacity > 0.01
+    enabled: open
     opacity: open ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: Style.ms(100); easing.type: Easing.OutCubic } }
 

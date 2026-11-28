@@ -168,6 +168,8 @@ struct Update {
     switched: bool,
     /// Non-empty when a one-shot `-e` command failed to start.
     launch_error: Option<String>,
+    /// True once the one-shot `-e` command finished (succeeded or failed).
+    launch_done: bool,
     view: Option<String>,
     blocks: Option<Map<String, Value>>,
     sessions: Option<(Vec<String>, Vec<Value>)>,
@@ -401,6 +403,8 @@ struct HostTask {
     launch: Option<super::LaunchCommand>,
     /// Failure from the one-shot `-e` command, flushed to the UI once.
     launch_error: Option<String>,
+    /// Set once the one-shot `-e` command has been attempted, flushed once.
+    launch_done: bool,
 }
 
 impl HostTask {
@@ -803,6 +807,7 @@ impl HostTask {
                     self.launch_error = Some(format!("Couldn't run {cmd}: {e}"));
                 }
             }
+            self.launch_done = true;
         }
         if self.local && st.order.is_empty() && self.launch_error.is_none() {
             // A fresh server: make a first session with one shell.
@@ -845,7 +850,14 @@ impl HostTask {
             return;
         }
         let dirty = std::mem::take(&mut st.dirty);
-        if !(dirty.view || dirty.blocks || dirty.sessions || self.ready || self.switched || self.launch_error.is_some()) {
+        if !(dirty.view
+            || dirty.blocks
+            || dirty.sessions
+            || self.ready
+            || self.switched
+            || self.launch_error.is_some()
+            || self.launch_done)
+        {
             return;
         }
         let update = Update {
@@ -855,6 +867,7 @@ impl HostTask {
             ready: std::mem::take(&mut self.ready),
             switched: std::mem::take(&mut self.switched),
             launch_error: self.launch_error.take(),
+            launch_done: std::mem::take(&mut self.launch_done),
             view: dirty.view.then(|| st.view().to_string()),
             blocks: dirty.blocks.then(|| st.blocks.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
             sessions: dirty
@@ -998,6 +1011,7 @@ impl Hub {
             switched: false,
             launch,
             launch_error: None,
+            launch_done: false,
             opened: opened.clone(),
             forwards: forwards.clone(),
         };
@@ -1480,9 +1494,17 @@ impl Hub {
     }
 
     fn update(&mut self, key: &str, update: Update) {
-        if let Some(err) = update.launch_error {
-            let msg = QString::from(&err);
-            let _ = self.qt.queue(move |ws| ws.set_launch_error(msg));
+        if update.launch_done || update.launch_error.is_some() {
+            let err = update.launch_error.map(|e| QString::from(&e));
+            let done = update.launch_done;
+            let _ = self.qt.queue(move |mut ws| {
+                if let Some(msg) = err {
+                    ws.as_mut().set_launch_error(msg);
+                }
+                if done {
+                    ws.as_mut().set_launch_pending(false);
+                }
+            });
         }
         let active = self.active.clone();
         let Some(slot) = self.slot_mut(key) else { return };

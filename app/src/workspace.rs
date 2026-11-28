@@ -49,6 +49,8 @@ pub mod qobject {
         #[qproperty(QString, hosts_json, cxx_name = "hostsJson")]
         /// Non-empty when a `-e` launch command failed to start on the local server.
         #[qproperty(QString, launch_error, cxx_name = "launchError")]
+        /// True while a `-e` launch command has not yet run on the local server.
+        #[qproperty(bool, launch_pending, cxx_name = "launchPending")]
         type Workspace = super::WorkspaceRust;
 
         #[qinvokable]
@@ -176,6 +178,7 @@ pub struct WorkspaceRust {
     host_key: QString,
     hosts_json: QString,
     launch_error: QString,
+    launch_pending: bool,
     commands: Option<mpsc::UnboundedSender<Command>>,
 }
 
@@ -242,6 +245,7 @@ impl qobject::Workspace {
         let preferred = preferred_session.to_string();
         let label = client_label.to_string().trim().to_string();
         let launch = LAUNCH_COMMAND.lock().unwrap().take();
+        self.as_mut().set_launch_pending(launch.is_some());
         let (stop, stopped) = oneshot::channel();
         let (done_tx, done) = std::sync::mpsc::channel();
         std::thread::Builder::new()

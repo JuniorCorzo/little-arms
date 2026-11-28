@@ -207,6 +207,9 @@ fn parse_ghostty_float(s: &str) -> Option<f64> {
         Some(b'-') => (true, &s[1..]),
         _ => (false, s),
     };
+    if matches!(rest.as_bytes().first(), Some(b'+' | b'-')) {
+        return None;
+    }
     if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
         let (mantissa, exp) = match hex.find(['p', 'P']) {
             Some(i) => {
@@ -1140,6 +1143,11 @@ mod tests {
         assert_eq!(ghostty_font_size_px(&dir), Some(21));
         std::fs::write(dir.join("ghostty/config"), "font-size = \" 20 \"\n").unwrap();
         assert_eq!(ghostty_font_size_px(&dir), None);
+        // Double signs are invalid and keep the previous valid font size.
+        for bad in ["--16", "++16", "+-16", "-+16", "--0x10", "++0x10"] {
+            std::fs::write(dir.join("ghostty/config"), format!("font-size = 30\nfont-size = {bad}\n")).unwrap();
+            assert_eq!(ghostty_font_size_px(&dir), Some(40), "bad font-size {bad:?} should be ignored");
+        }
         // `~//...` preserves `$HOME` instead of letting PathBuf::join treat `/...` as absolute,
         // and missing/empty `HOME` returns None without panicking.
         let fake_home = std::ffi::OsStr::new("/tmp/little-arms-home");
