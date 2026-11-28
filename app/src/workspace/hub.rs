@@ -199,7 +199,7 @@ enum HostMsg {
     Ready { key: String, generation: u64, control: Control, endpoint: Endpoint, status: Value },
     Update { key: String, generation: u64, update: Box<Update> },
     Lost { key: String, generation: u64, error: String },
-    Failed { key: String, generation: u64, error: String },
+    Failed { key: String, generation: u64, error: String, missing: bool },
     Tailscale { key: String, generation: u64, status: Value },
     HostsChanged,
     HostList(Vec<Value>),
@@ -236,6 +236,7 @@ struct Slot {
     /// host that turned out to be the local server), or duplicate (the same
     /// server as another host; `error` names it).
     phase: &'static str,
+    missing: bool,
     error: String,
     status: Value,
     endpoint: Option<Endpoint>,
@@ -523,7 +524,8 @@ impl HostTask {
                     }
                 }
                 Err(e) => {
-                    let failed = HostMsg::Failed { key: self.key.clone(), generation: self.generation, error: e.to_string() };
+                    let missing = matches!(e, rex_client::Error::LocalServerMissing);
+                    let failed = HostMsg::Failed { key: self.key.clone(), generation: self.generation, error: e.to_string(), missing };
                     if self.hub.send(failed).is_err() {
                         return;
                     }
@@ -1057,6 +1059,7 @@ impl Hub {
             label,
             endpoints,
             phase: "connecting",
+            missing: false,
             error: String::new(),
             status: Value::Null,
             endpoint: None,
@@ -1428,7 +1431,7 @@ impl Hub {
                 self.publish_hosts();
                 self.dirty.sessions = true;
             }
-            HostMsg::Failed { key, generation, error } => {
+            HostMsg::Failed { key, generation, error, missing } => {
                 if !current(&key, generation, self) {
                     return;
                 }
@@ -1437,6 +1440,7 @@ impl Hub {
                     if slot.phase != "reconnecting" {
                         slot.phase = "offline";
                     }
+                    slot.missing = missing;
                     slot.error = error;
                 }
                 self.publish_hosts();
@@ -1491,6 +1495,7 @@ impl Hub {
         let Some(slot) = self.slot_mut(key) else { return };
         let old_host_id = slot.status["host_id"].clone();
         slot.status = status;
+        slot.missing = false;
         slot.error.clear();
         slot.endpoint = Some(endpoint);
         // A saved host whose address leads back to this machine.
@@ -1735,11 +1740,12 @@ impl Hub {
     }
 
     fn publish_status(&mut self) {
-        let phase = self.slot(&self.active).map(|s| (s.phase, s.error.clone()));
+        let phase = self.slot(&self.active).map(|s| (s.phase, s.missing, s.error.clone()));
         let status = match phase {
-            Some(("online", _)) => "connected".to_string(),
-            Some(("reconnecting", _)) => "reconnecting".to_string(),
-            Some(("offline", e)) if !e.is_empty() => format!("error: {e}"),
+            Some(("online", _, _)) => "connected".to_string(),
+            Some(("reconnecting", _, _)) => "reconnecting".to_string(),
+            Some(("offline", true, _)) => "missing_server".to_string(),
+            Some(("offline", false, e)) if !e.is_empty() => format!("error: {e}"),
             _ => "connecting".to_string(),
         };
         if status == self.published_status {
@@ -1827,6 +1833,7 @@ impl Hub {
                     "source": slot.record["source"],
                     "record": slot.record,
                     "state": slot.phase,
+                    "missing": slot.missing,
                     "error": slot.error,
                     "endpoint": slot.endpoint.as_ref().map(Endpoint::display),
                     "status": slot.status,

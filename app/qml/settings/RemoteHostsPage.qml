@@ -144,10 +144,25 @@ Flickable {
         // Add Remote Host button right-aligned beneath the card (like Mac).
         Item {
             width: parent.width
-            height: addBtn.height
+            height: Math.max(addBtn.height, missingNote.visible ? missingNote.implicitHeight : 0)
+            Text {
+                id: missingNote
+                visible: !!(Remote.localHost && Remote.localHost.missing)
+                anchors.left: parent.left
+                anchors.right: addBtn.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                wrapMode: Text.WordWrap
+                text: "Install the local Rex server to save remote hosts, or launch with REX_SERVER=<address>."
+                color: Style.t.textSecondary
+                font.family: Style.uiFont
+                font.pixelSize: 11
+                renderType: Text.NativeRendering
+            }
             SettingButton {
                 id: addBtn
                 anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 text: "Add Remote Host…"
                 enabled: !!Remote.localHost && Remote.localHost.state === "online"
                 onClicked: Remote.addHost()

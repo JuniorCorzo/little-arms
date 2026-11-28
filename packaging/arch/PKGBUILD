@@ -8,7 +8,7 @@ url='https://github.com/ryanrhughes/little-arms'
 license=('MIT')
 options=('!debug' '!lto')
 depends=('qt6-base>=6.9' 'qt6-declarative>=6.9' 'qt6-wayland' 'qt6-svg' 'fontconfig' 'libnotify'
-         'libxkbcommon' 'wayland' 'openssl' 'hicolor-icon-theme')
+         'libxkbcommon' 'wayland' 'hicolor-icon-theme')
 optdepends=('rex: run a local Rex server'
             'openssh: connect to remote hosts over SSH')
 makedepends=('cargo' 'pkgconf' 'qt6-shadertools')

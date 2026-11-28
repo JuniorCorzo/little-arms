@@ -32,7 +32,9 @@ Item {
     function applies(when) {
         const ts = Remote.tailscale;
         switch (when) {
-        case "away": return Workspace.status === "reconnecting" || Workspace.status.indexOf("error") === 0;
+        case "away": return Workspace.status === "reconnecting"
+                          || Workspace.status === "missing_server"
+                          || Workspace.status.indexOf("error") === 0;
         case "tailscale-off": return !!ts && ts.state === "disabled";
         case "tailscale-login": return !!ts && (ts.state === "disabled" || ts.state === "needs_login");
         case "tailscale-serving": return !!ts && !!ts.https && !!ts.https.url;

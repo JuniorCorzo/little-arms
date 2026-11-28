@@ -68,6 +68,32 @@ pub async fn wait_for_local_server(timeout: Duration) -> Result<PathBuf> {
     }
 }
 
+/// Locate the local `rex` CLI binary: `rex` on `PATH`, falling back to
+/// `$HOME/.local/bin/rex` (matching SSH dialing) when present.
+pub fn local_rex_program() -> PathBuf {
+    resolve_local_rex_program(
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/rex")).as_deref(),
+    )
+}
+
+fn resolve_local_rex_program(path_env: Option<&std::ffi::OsStr>, home_fallback: Option<&std::path::Path>) -> PathBuf {
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            let candidate = dir.join("rex");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    if let Some(fallback) = home_fallback
+        && fallback.is_file()
+    {
+        return fallback.to_path_buf();
+    }
+    PathBuf::from("rex")
+}
+
 /// Make sure a local server is listening, starting a persistent one with
 /// `rex server start` the way Rex.app does when the socket isn't there.
 /// With `REX_SERVER` set, it only waits for that server to come back.
@@ -80,12 +106,18 @@ pub async fn ensure_local_server() -> Result<PathBuf> {
         return Err(Error::Protocol(format!("no Rex server at {}", path.display())));
     }
 
-    let status = tokio::process::Command::new("rex")
+    let status = tokio::process::Command::new(local_rex_program())
         .args(["server", "start", "--json"])
         .stdout(std::process::Stdio::null())
         .status()
         .await
-        .map_err(|e| Error::Protocol(format!("couldn't run `rex server start`: {e}")))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::LocalServerMissing
+            } else {
+                Error::Protocol(format!("couldn't run `rex server start`: {e}"))
+            }
+        })?;
     if !status.success() {
         return Err(Error::Protocol(format!("`rex server start` exited with {status}")));
     }
@@ -124,5 +156,30 @@ mod tests {
         );
         assert!(parse_env_server(Some("unix:///tmp/a%ZZ.sock")).is_err());
         assert!(parse_env_server(Some("ws://127.0.0.1:7297/edge")).is_err());
+    }
+
+    #[test]
+    fn resolves_local_rex_program_with_fallback() {
+        let dir = std::env::temp_dir().join(format!("la-rex-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fallback_dir = dir.join("local_bin");
+        let path_dir = dir.join("path_bin");
+        std::fs::create_dir_all(&fallback_dir).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+        let fallback = fallback_dir.join("rex");
+        let on_path = path_dir.join("rex");
+
+        // Neither exists -> bare "rex" so spawning surfaces ErrorKind::NotFound.
+        assert_eq!(resolve_local_rex_program(Some(path_dir.as_os_str()), Some(&fallback)), PathBuf::from("rex"));
+
+        // Fallback exists when PATH doesn't contain rex.
+        std::fs::write(&fallback, "").unwrap();
+        assert_eq!(resolve_local_rex_program(Some(path_dir.as_os_str()), Some(&fallback)), fallback);
+
+        // PATH takes precedence when present.
+        std::fs::write(&on_path, "").unwrap();
+        assert_eq!(resolve_local_rex_program(Some(path_dir.as_os_str()), Some(&fallback)), on_path);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

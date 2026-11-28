@@ -12,6 +12,7 @@ QtObject {
     readonly property var localHost: hosts.find(h => h.local) || null
     readonly property var remoteHosts: hosts.filter(h => !h.local)
     readonly property bool hasRemotes: remoteHosts.length > 0
+    readonly property string rexInstallUrl: "https://www.superlogical.com/rex/docs/installation"
 
     // Built-in Tailscale on the local server, or null when it can't run it.
     // A call's own result shows until the next status event replaces it.
@@ -44,6 +45,7 @@ QtObject {
 
     function stateLabel(h) {
         if (!h) return "";
+        if (h.missing) return "Not installed";
         switch (h.state) {
         case "online": return "Connected";
         case "connecting": return "Connecting…";

@@ -19,6 +19,7 @@ Flickable {
     property bool showServerInfo: false
     property bool copiedRemote: false
     property bool copiedEndpoint: false
+    readonly property bool missingServer: !!(host && host.missing)
 
     function refreshVersion() {
         if (!host || host.state !== "online") return;
@@ -156,7 +157,7 @@ Flickable {
                         }
                     }
                     Text {
-                        visible: !!page.host && !!page.host.error && page.host.state !== "online"
+                        visible: !!page.host && !!page.host.error && page.host.state !== "online" && !page.missingServer
                         width: parent.width
                         wrapMode: Text.Wrap
                         text: page.host ? page.host.error : ""
@@ -173,7 +174,7 @@ Flickable {
                     spacing: 8
                     SettingButton {
                         visible: !!page.host && page.host.state !== "online"
-                        text: "Start / Retry"
+                        text: page.missingServer ? "Retry" : "Start / Retry"
                         primary: true
                         onClicked: Workspace.retryHost("local")
                     }
@@ -210,6 +211,16 @@ Flickable {
                 }
             }
             SettingRow {
+                visible: page.missingServer
+                title: "Install Rex"
+                desc: "Follow the Rex installation guide to install the local server, then click Retry."
+                SettingButton {
+                    text: "Installation Guide"
+                    icon: "external-link"
+                    onClicked: Qt.openUrlExternally(Remote.rexInstallUrl)
+                }
+            }
+            SettingRow {
                 visible: page.status.exit_empty === true
                 title: "Stops when it's empty"
                 desc: "This server was started on demand and stops about 10 seconds after its last session and connection close. Run rex server install to keep one running."
@@ -241,7 +252,9 @@ Flickable {
                 title: "Installed"
                 desc: page.status.api_revision ? "API revision " + page.status.api_revision : "Local rex server"
                 Text {
-                    text: page.version && page.version.rex_version ? page.version.rex_version : (page.host && page.host.state === "online" ? "…" : "Unavailable")
+                    text: page.version && page.version.rex_version ? page.version.rex_version
+                        : (page.host && page.host.state === "online" ? "…"
+                        : page.missingServer ? "Not installed" : "Unavailable")
                     color: Style.t.textSecondary
                     font.family: Style.uiFont
                     font.pixelSize: 12

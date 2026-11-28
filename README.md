@@ -5,6 +5,8 @@
 
 A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/), built with Qt 6 Quick, Rust, and `libghostty-vt` for Wayland and Omarchy.
 
+> **Disclaimer:** Little Arms is an unofficial, independent project and is not affiliated with, endorsed by, or maintained by Superlogical or the official Rex project. Little Arms is **only a client** for Rex — it does not include or bundle the Rex server.
+
 ## Features
 
 - Native Wayland client for local and remote (`ssh://`, `http://`, `https://`, Tailscale) Rex servers
@@ -15,13 +17,14 @@ A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/),
 
 ## Installing
 
+Little Arms is a client only and requires a Rex server (either installed locally or reachable on a remote host). The Rex server is not distributed in public package repositories — follow the [Rex installation guide](https://www.superlogical.com/rex/docs/installation) (account sign-in required) to install it.
+
 ### Arch Linux / Omarchy
 
-Install `little-arms` (and `rex` for a local server):
+Install `little-arms`:
 
 ```sh
-sudo pacman -S little-arms rex
-systemctl --user enable --now rex.socket
+sudo pacman -S little-arms
 ```
 
 ### Building from source

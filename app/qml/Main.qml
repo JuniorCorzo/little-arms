@@ -1085,32 +1085,121 @@ Window {
         MouseArea { anchors.fill: parent; onClicked: Workspace.retryHost(Workspace.hostKey) }
     }
 
-    Column {
-        anchors.centerIn: panes
+    Item {
+        id: emptyState
+        anchors.fill: panes
         visible: !root.view
-        spacing: 14
-        Image {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 56
-            height: 56
-            fillMode: Image.PreserveAspectFit
-            smooth: true
-            mipmap: true
-            sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
-            sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
-            source: Qt.resolvedUrl("../../packaging/icons/little-arms-mark.svg")
+
+        readonly property bool isConnecting: Workspace.status === "connecting" || !Workspace.status
+        readonly property bool isMissingServer: Workspace.status === "missing_server"
+        readonly property string errorDetail: {
+            const raw = Workspace.status || "";
+            return raw.replace(/^error:\s*/, "").replace(/^(io|protocol|websocket):\s*/, "");
         }
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: Math.min(implicitWidth, Math.max(0, panes.width - 48))
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            text: Workspace.status === "connecting" || !Workspace.status ? "Reaching for the server…" : Workspace.status
-            textFormat: Text.PlainText
-            color: Style.t.textSecondary
-            font.family: Style.uiFont
-            font.pixelSize: 15
-            renderType: Text.NativeRendering
+
+        Column {
+            anchors.centerIn: parent
+            width: Math.min(460, Math.max(0, parent.width - 48))
+            spacing: 14
+
+            Image {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 56
+                height: 56
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+                sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
+                sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
+                source: Qt.resolvedUrl("../../packaging/icons/little-arms-mark.svg")
+            }
+
+            // Quiet connecting state.
+            Text {
+                visible: emptyState.isConnecting
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: "Reaching for the server…"
+                textFormat: Text.PlainText
+                color: Style.t.textSecondary
+                font.family: Style.uiFont
+                font.pixelSize: 15
+                renderType: Text.NativeRendering
+            }
+
+            // Missing local Rex server or offline connection error.
+            Column {
+                visible: !emptyState.isConnecting
+                width: parent.width
+                spacing: 12
+
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: emptyState.isMissingServer ? "Rex server isn’t installed" : "Couldn’t reach the Rex server"
+                    textFormat: Text.PlainText
+                    color: Style.t.text
+                    font.family: Style.uiFont
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
+                    renderType: Text.NativeRendering
+                }
+
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: emptyState.isMissingServer
+                        ? "Little Arms needs a Rex server to run and persist your terminal sessions. Follow the Rex installation guide to set it up, then retry."
+                        : (emptyState.errorDetail || "Check that the Rex server is running and try again.")
+                    textFormat: Text.PlainText
+                    color: Style.t.textSecondary
+                    font.family: Style.uiFont
+                    font.pixelSize: 13
+                    lineHeight: 1.35
+                    renderType: Text.NativeRendering
+                }
+
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 8
+
+                    SettingButton {
+                        visible: emptyState.isMissingServer
+                        text: "Install Rex"
+                        icon: "external-link"
+                        primary: true
+                        onClicked: Qt.openUrlExternally(Remote.rexInstallUrl)
+                    }
+                    SettingButton {
+                        text: "Retry"
+                        icon: "refresh-cw"
+                        primary: !emptyState.isMissingServer
+                        onClicked: Workspace.retryHost(Workspace.hostKey || "local")
+                    }
+                    SettingButton {
+                        text: "Server Settings"
+                        icon: "server"
+                        onClicked: settingsWindow.show("server")
+                    }
+                }
+
+                Text {
+                    visible: emptyState.isMissingServer
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: "Connecting to a remote server instead? Launch with REX_SERVER=<address>."
+                    textFormat: Text.PlainText
+                    color: Style.t.textTertiary
+                    font.family: Style.uiFont
+                    font.pixelSize: 11
+                    renderType: Text.NativeRendering
+                }
+            }
         }
     }
 

@@ -498,7 +498,7 @@ impl qobject::Workspace {
         let req_id = id.to_string();
         let endpoint = endpoint.to_string().trim().to_string();
         std::thread::spawn(move || {
-            let mut cmd = std::process::Command::new("rex");
+            let mut cmd = std::process::Command::new(rex_client::local_rex_program());
             if !endpoint.is_empty() {
                 cmd.args(["-S", &endpoint]);
             }
@@ -513,6 +513,9 @@ impl qobject::Workspace {
                         msg
                     };
                     (false, json!({"error": msg}).to_string())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    (false, json!({"error": "Rex server (rex) is not installed."}).to_string())
                 }
                 Err(e) => (false, json!({"error": format!("couldn't run rex server stop: {e}")}).to_string()),
             };

@@ -317,9 +317,10 @@ impl Endpoint {
                     .map_err(|_| Error::Protocol(format!("timed out reaching {}", target.http_hostport)))??;
                 let url = format!("{}://{}{prefix}{path}", if tls { "wss" } else { "ws" }, target.http_hostport);
                 if tls {
-                    let connector = native_tls::TlsConnector::new().map_err(|e| Error::Protocol(format!("tls: {e}")))?;
-                    let connector = tokio_native_tls::TlsConnector::from(connector);
-                    let stream = connector.connect(&target.tls_host, tcp).await.map_err(|e| Error::Protocol(format!("tls: {e}")))?;
+                    let connector = tls_connector()?;
+                    let server_name = rustls::pki_types::ServerName::try_from(target.tls_host.clone())
+                        .map_err(|_| Error::Protocol(format!("tls: invalid server name {}", target.tls_host)))?;
+                    let stream = connector.connect(server_name, tcp).await.map_err(|e| Error::Protocol(format!("tls: {e}")))?;
                     (Box::new(stream), url, account)
                 } else {
                     (Box::new(tcp), url, account)
@@ -407,6 +408,29 @@ fn remote_command(socket: Option<&str>) -> String {
 pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub(crate) type BoxIo = Box<dyn Io>;
+
+fn tls_connector() -> Result<tokio_rustls::TlsConnector> {
+    static CONFIG: OnceLock<std::sync::Arc<rustls::ClientConfig>> = OnceLock::new();
+    if let Some(cfg) = CONFIG.get() {
+        return Ok(tokio_rustls::TlsConnector::from(cfg.clone()));
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    let (added, _) = roots.add_parsable_certificates(native.certs);
+    if added == 0 {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    let cfg = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| Error::Protocol(format!("tls: {e}")))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let cfg = std::sync::Arc::new(cfg);
+    let _ = CONFIG.set(cfg.clone());
+    Ok(tokio_rustls::TlsConnector::from(cfg))
+}
 
 fn request(url: &str, subprotocol: &'static str, account: Option<&str>) -> Result<Request<()>> {
     let mut request = url.into_client_request()?;
@@ -1277,5 +1301,16 @@ mod tests {
         assert!(status.contains("Timed out") || status.contains("not installed"), "unexpected status: {status}");
         let _ = handle.join();
         let _ = std::fs::remove_file(&sock_path);
+    }
+
+    #[test]
+    fn builds_rustls_connector_and_parses_server_names() {
+        assert!(tls_connector().is_ok());
+        for host in ["example.ts.net", "127.0.0.1", "::1"] {
+            assert!(
+                rustls::pki_types::ServerName::try_from(host.to_string()).is_ok(),
+                "expected valid TLS server name for {host}"
+            );
+        }
     }
 }
