@@ -76,6 +76,7 @@ impl Endpoint {
             return Err(Error::Protocol(format!("bare host {a} must not include a path, query, or fragment")));
         }
         let (account, bare) = split_web_authority(a)?;
+        let _ = parse_web_connect_target(bare, false)?;
         let auth = match account {
             Some(acct) => format!("{acct}@{bare}"),
             None => bare.to_string(),
@@ -447,13 +448,14 @@ fn parse_web_connect_target(bare: &str, tls: bool) -> Result<WebConnectTarget> {
         };
         let (ip_part, zone) = match inside.split_once('%') {
             Some((ip, raw_zone)) => {
-                // RFC 6874 encodes `%` in IPv6 zone IDs as `%25` (e.g. `[::1%25lo]`).
-                let zone = match raw_zone.strip_prefix("25") {
-                    Some(encoded) if !encoded.is_empty() => percent_decode(encoded)?,
-                    Some(_) => return Err(Error::Protocol(format!("empty IPv6 zone in {bare}"))),
-                    None if !raw_zone.is_empty() => raw_zone.to_string(),
-                    None => return Err(Error::Protocol(format!("empty IPv6 zone in {bare}"))),
+                // RFC 6874 requires `%` in URL IPv6 zone IDs to be encoded as `%25` (e.g. `[::1%25lo]`).
+                let Some(encoded) = raw_zone.strip_prefix("25") else {
+                    return Err(Error::Protocol(format!("invalid IPv6 zone escape in {bare} (use %25)")));
                 };
+                let zone = percent_decode(encoded)?;
+                if zone.is_empty() {
+                    return Err(Error::Protocol(format!("empty IPv6 zone in {bare}")));
+                }
                 (ip, Some(zone))
             }
             None => (inside, None),
@@ -830,7 +832,7 @@ mod tests {
             "http://[::ffff:7f00:1]:7297",
             "http://[::ffff:100.64.0.1]:7297",
             "http://[fd7a:115c:a1e0::1]:7297",
-            "http://[fe80::1%eth0]:7297",
+            "http://[fe80::1%25eth0]:7297",
             "http://[::]:7297",
             "http://127.0.0.1:7297",
             "http://10.0.0.5:7297",
@@ -999,6 +1001,8 @@ mod tests {
         assert!(Endpoint::address_looks_open("HTTP://[2001:db8::1]:7297/edge"));
         assert!(!Endpoint::address_looks_open("http://[::1%25lo]:7297/edge"));
         assert!(Endpoint::parse("http://[::1%25]:7297").is_err());
+        assert!(Endpoint::parse("http://[::1%lo]:7297/edge").is_err());
+        assert!(Endpoint::parse("[::1%lo]:7297").is_err());
 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {

@@ -6,15 +6,22 @@ use crate::{Error, Result};
 /// The local personal server's socket: `$REX_SERVER` when it names a Unix
 /// socket, else `$XDG_RUNTIME_DIR/rex/server.sock`.
 pub fn local_socket_path() -> PathBuf {
-    if let Ok(server) = std::env::var("REX_SERVER") {
-        if let Some(path) = server.strip_prefix("unix://") {
+    local_socket_path_from(std::env::var("REX_SERVER").ok().as_deref(), std::env::var("XDG_RUNTIME_DIR").ok().as_deref())
+}
+
+fn local_socket_path_from(rex_server: Option<&str>, runtime_dir: Option<&str>) -> PathBuf {
+    if let Some(server) = rex_server.map(str::trim) {
+        if let Some((scheme, path)) = server.split_once("://")
+            && scheme.eq_ignore_ascii_case("unix")
+            && !path.is_empty()
+        {
             return PathBuf::from(path);
         }
         if server.starts_with('/') {
             return PathBuf::from(server);
         }
     }
-    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let runtime = runtime_dir.filter(|s| !s.is_empty()).unwrap_or("/tmp");
     PathBuf::from(runtime).join("rex/server.sock")
 }
 
@@ -62,4 +69,18 @@ pub async fn ensure_local_server() -> Result<PathBuf> {
     }
 
     wait_for_local_server(Duration::from_secs(5)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_local_socket_case_insensitively() {
+        assert_eq!(local_socket_path_from(Some("unix:///tmp/a.sock"), Some("/run/u")), PathBuf::from("/tmp/a.sock"));
+        assert_eq!(local_socket_path_from(Some("UNIX:///tmp/a.sock"), Some("/run/u")), PathBuf::from("/tmp/a.sock"));
+        assert_eq!(local_socket_path_from(Some("Unix:///tmp/a.sock"), Some("/run/u")), PathBuf::from("/tmp/a.sock"));
+        assert_eq!(local_socket_path_from(Some("/tmp/a.sock"), Some("/run/u")), PathBuf::from("/tmp/a.sock"));
+        assert_eq!(local_socket_path_from(None, Some("/run/u")), PathBuf::from("/run/u/rex/server.sock"));
+    }
 }
