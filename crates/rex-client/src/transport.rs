@@ -61,7 +61,7 @@ impl Endpoint {
                     return Err(Error::Protocol(format!("no host in {a}")));
                 }
                 let (account, bare) = split_web_authority(authority)?;
-                let prefix = raw_path.trim_end_matches('/');
+                let prefix = normalize_web_path(raw_path)?;
                 let tls = scheme.starts_with("https") || scheme.starts_with("wss");
                 let auth = match account {
                     Some(acct) => format!("{acct}@{bare}"),
@@ -208,7 +208,7 @@ impl Endpoint {
                     Some(i) => (&rest[..i], &rest[i..]),
                     None => (rest, ""),
                 };
-                let prefix = raw_path.trim_end_matches('/');
+                let prefix = normalize_web_path(raw_path)?;
                 // An ACCOUNT@ prefix selects a login-server account via the
                 // `rex.as.<account>` WebSocket subprotocol, matching `rex -S`.
                 let (account, bare) = split_web_authority(authority)?;
@@ -310,7 +310,7 @@ fn request(url: &str, subprotocol: &'static str, account: Option<&str>) -> Resul
     Ok(request)
 }
 
-fn percent_decode(s: &str) -> Result<String> {
+fn percent_decode_bytes(s: &str) -> Result<Vec<u8>> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -332,7 +332,41 @@ fn percent_decode(s: &str) -> Result<String> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| Error::Protocol(format!("invalid UTF-8 in {s}")))
+    Ok(out)
+}
+
+fn percent_decode(s: &str) -> Result<String> {
+    String::from_utf8(percent_decode_bytes(s)?).map_err(|_| Error::Protocol(format!("invalid UTF-8 in {s}")))
+}
+
+/// Normalize a web endpoint path prefix the way Go's `net/url` (`rex -S`) does:
+/// reject control chars and bad `%` escapes, trim trailing slashes, and
+/// percent-encode spaces, UTF-8, and non-path bytes using uppercase hex.
+fn normalize_web_path(raw: &str) -> Result<String> {
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(Error::Protocol(format!("invalid control character in path {raw:?}")));
+    }
+    let mut decoded = percent_decode_bytes(raw)?;
+    while decoded.last() == Some(&b'/') {
+        decoded.pop();
+    }
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(decoded.len());
+    for b in decoded {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/' | b'$' | b'&' | b'+' | b',' | b':' | b';' | b'=' | b'@');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    Ok(out)
 }
 
 /// Split an optional `ACCOUNT@` prefix from a web endpoint authority,
@@ -752,6 +786,7 @@ mod tests {
             "http://%2f@127.0.0.1:7297",
             "http://127.0.0.1:7297/edge?x=1",
             "http://127.0.0.1:7297/edge#frag",
+            "http://127.0.0.1:7297/bad%ZZ",
             "127.0.0.1:7297/edge",
             "build-user@",
         ] {
@@ -769,6 +804,22 @@ mod tests {
             Endpoint::parse("http://%72%39%36@127.0.0.1:7297/edge/").unwrap(),
             vec![Endpoint::Web { base: "http://r96@127.0.0.1:7297/edge".into() }]
         );
+        assert_eq!(
+            Endpoint::parse("http://127.0.0.1:7297/team one/").unwrap(),
+            vec![Endpoint::Web { base: "http://127.0.0.1:7297/team%20one".into() }]
+        );
+        assert_eq!(
+            Endpoint::parse("http://127.0.0.1:7297/café").unwrap(),
+            vec![Endpoint::Web { base: "http://127.0.0.1:7297/caf%C3%A9".into() }]
+        );
+        assert_eq!(
+            Endpoint::parse("http://127.0.0.1:7297/caf%C3%A9").unwrap(),
+            vec![Endpoint::Web { base: "http://127.0.0.1:7297/caf%C3%A9".into() }]
+        );
+        assert_eq!(
+            Endpoint::parse("http://127.0.0.1:7297/a%25b").unwrap(),
+            vec![Endpoint::Web { base: "http://127.0.0.1:7297/a%25b".into() }]
+        );
         assert!(!Endpoint::address_looks_open("http://127.0.0.1:7297/edge"));
         assert!(Endpoint::address_looks_open("http://203.0.113.5:7297/edge"));
         assert_eq!(Endpoint::guess_name("http://%72%39%36@studio.example.com:7297/edge"), "studio");
@@ -779,7 +830,7 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             let server = tokio::spawn(async move {
                 let mut seen = Vec::new();
-                for _ in 0..2 {
+                for _ in 0..4 {
                     let (stream, _) = listener.accept().await.unwrap();
                     let mut seen_path = String::new();
                     let mut seen_proto = String::new();
@@ -818,10 +869,16 @@ mod tests {
             let _c1 = ep1.websocket("/api/control", "rex.control.v1").await.unwrap();
             let ep2 = Endpoint::parse(&format!("http://%72%39%36@127.0.0.1:{port}/edge/sub")).unwrap().remove(0);
             let _c2 = ep2.websocket("/api/control", "rex.control.v1").await.unwrap();
+            let ep3 = Endpoint::parse(&format!("http://127.0.0.1:{port}/team one")).unwrap().remove(0);
+            let _c3 = ep3.websocket("/api/control", "rex.control.v1").await.unwrap();
+            let ep4 = Endpoint::parse(&format!("http://127.0.0.1:{port}/café")).unwrap().remove(0);
+            let _c4 = ep4.websocket("/api/control", "rex.control.v1").await.unwrap();
 
             let seen = server.await.unwrap();
             assert_eq!(seen[0], ("/edge/api/control".into(), "rex.control.v1,rex.as.build-user".into(), format!("127.0.0.1:{port}"), false));
             assert_eq!(seen[1], ("/edge/sub/api/control".into(), "rex.control.v1,rex.as.r96".into(), format!("127.0.0.1:{port}"), false));
+            assert_eq!(seen[2], ("/team%20one/api/control".into(), "rex.control.v1".into(), format!("127.0.0.1:{port}"), false));
+            assert_eq!(seen[3], ("/caf%C3%A9/api/control".into(), "rex.control.v1".into(), format!("127.0.0.1:{port}"), false));
         });
     }
 }
