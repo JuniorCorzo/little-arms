@@ -103,6 +103,7 @@ Item {
         const horizontal = s.direction === "horizontal";
         out.push({ splitId: s.split_id || "", horizontal: horizontal, ratio: s.ratio,
                    sx: node.rect[0], sy: node.rect[1], sw: node.rect[2], sh: node.rect[3], layerIndex: layerIndex,
+                   floating: layer.kind !== "tiled",
                    lx: layer.bounds ? layer.bounds[0] : 0, ly: layer.bounds ? layer.bounds[1] : 0,
                    lw: layer.bounds ? layer.bounds[2] : 1, lh: layer.bounds ? layer.bounds[3] : 1,
                    layerId: layer.layer_id || "", beforeId: firstLeaf(s.before), afterId: firstLeaf(s.after),
@@ -650,8 +651,8 @@ Item {
     ListModel { id: dividers }
     ListModel { id: floatingLayers }
 
-    // One unified drop shadow and crisp outer border per floating layer so
-    // split floating windows render as a single window without colliding shadows.
+    // One unified drop shadow per floating layer so split floating windows
+    // render as a single window without colliding shadows.
     Repeater {
         model: floatingLayers
         delegate: Item {
@@ -705,10 +706,11 @@ Item {
             required property real lw
             required property real lh
             required property int layerIndex
+            required property bool floating
             required property string layerId
             // Window fractions to pixels, through the layer's live resize.
             readonly property var lres: area.layerResize[layerId] || null
-            readonly property bool inFloating: layerIndex > 0
+            readonly property bool inFloating: floating
             readonly property real flX: area.px(lx, area.width) + (lres ? lres.dx : 0)
             readonly property real flY: area.px(ly, area.height) + (lres ? lres.dy : 0)
             readonly property real flW: Math.max(1, area.px(lw, area.width) - area.gap + (lres ? lres.dw : 0))

@@ -1814,6 +1814,10 @@ impl State {
             .map(str::to_string)
             .or(block_window)
             .or_else(|| self.views.get(&s).and_then(|v| v["active_window_id"].as_str().map(str::to_string)));
+        let acted_layer = focused
+            .as_deref()
+            .and_then(|b| self.views.get(&s).and_then(|v| layer_of(v, b)))
+            .map(|(_, l)| (l["layer_id"].as_str().map(str::to_string), l["kind"] == "tiled"));
         let new_block = shell_block(self.local, None);
         // A split starts where the pane it splits is: the directory its
         // shell last reported (OSC 7), else its foreground program's.
@@ -2160,10 +2164,17 @@ impl State {
             if let Some(view) = self.views.get(&s)
                 && let Some(win) = active_window.as_deref().and_then(|w| window_of(view, w))
             {
-                let cur_focused = win["focused_block_id"].as_str();
-                let target_layer = cur_focused
-                    .and_then(|b| layer_of(view, b).map(|(_, l)| l))
-                    .or_else(|| win["layers"].as_array().and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled")).cloned());
+                let layers = win["layers"].as_array();
+                let target_layer = match &acted_layer {
+                    Some((Some(lid), _)) => {
+                        layers.and_then(|ls| ls.iter().find(|l| l["layer_id"].as_str() == Some(lid.as_str()))).cloned()
+                    }
+                    Some((None, true)) => layers.and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled")).cloned(),
+                    _ => win["focused_block_id"]
+                        .as_str()
+                        .and_then(|b| layer_of(view, b).map(|(_, l)| l))
+                        .or_else(|| layers.and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled")).cloned()),
+                };
                 if let Some(layer) = target_layer {
                     for (dir, before_id, after_id, ratio) in balanced_split_resizes(&layer["layout"]) {
                         self.control.send(

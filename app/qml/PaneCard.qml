@@ -321,14 +321,45 @@ Item {
         }
     }
 
+    readonly property var shortcutOverrides: {
+        try { return JSON.parse(Prefs.customShortcuts || "{}"); }
+        catch (e) { return {}; }
+    }
+    function chordKey(s) {
+        if (!s) return "";
+        const norm = String(s).trim().toLowerCase()
+            .replace(/←/g, "left").replace(/→/g, "right").replace(/↑/g, "up").replace(/↓/g, "down")
+            .replace(/\+enter$/, "+return");
+        if (norm === "ctrl+?") return "ctrl+shift+/";
+        if (norm === "ctrl++") return "ctrl+=";
+        if (norm === "ctrl+shift+backtab") return "ctrl+shift+tab";
+        return norm;
+    }
+    readonly property var claimedChords: {
+        const m = {};
+        for (const k in shortcutOverrides) {
+            const ck = chordKey(shortcutOverrides[k]);
+            if (ck) m[ck] = k;
+        }
+        return m;
+    }
+    function shortcutFor(actionName) {
+        if (actionName && Object.prototype.hasOwnProperty.call(shortcutOverrides, actionName))
+            return shortcutOverrides[actionName];
+        const a = Actions.list.find(x => x.name === actionName);
+        const def = a && a.keys ? a.keys : "";
+        if (def && claimedChords[chordKey(def)]) return "";
+        return def;
+    }
+
     // Hover tooltip pill below pane header buttons (matching Rex for Mac).
     readonly property var hoveredButton:
-        splitRightBtn.hovered ? { btn: splitRightBtn, label: "Split Right", key: "Ctrl+Shift+D" } :
-        splitDownBtn.hovered  ? { btn: splitDownBtn,  label: "Split Down",  key: "Ctrl+Shift+E" } :
-        floatBtn.hovered      ? { btn: floatBtn,      label: card.floatingPane ? "Dock Pane" : "Float Pane", key: "Ctrl+Alt+Enter" } :
-        zoomBtn.hovered       ? { btn: zoomBtn,       label: card.zoomed ? "Unzoom Pane" : "Zoom Pane", key: "Ctrl+Shift+Enter" } :
-        minBtn.hovered        ? { btn: minBtn,        label: "Minimize",    key: "Ctrl+Alt+M" } :
-        closeBtn.hovered      ? { btn: closeBtn,      label: "Close Pane",  key: "Ctrl+Shift+W" } : null
+        splitRightBtn.hovered ? { btn: splitRightBtn, label: "Split Right", key: card.shortcutFor("pane.split.right") } :
+        splitDownBtn.hovered  ? { btn: splitDownBtn,  label: "Split Down",  key: card.shortcutFor("pane.split.down") } :
+        floatBtn.hovered      ? { btn: floatBtn,      label: card.floatingPane ? "Dock Pane" : "Float Pane", key: card.shortcutFor("pane.float") } :
+        zoomBtn.hovered       ? { btn: zoomBtn,       label: card.zoomed ? "Unzoom Pane" : "Zoom Pane", key: card.shortcutFor("pane.zoom") } :
+        minBtn.hovered        ? { btn: minBtn,        label: "Minimize",    key: card.shortcutFor("pane.minimize_floating") } :
+        closeBtn.hovered      ? { btn: closeBtn,      label: "Close Pane",  key: card.shortcutFor("pane.close") } : null
     property var shownTip: null
     onHoveredButtonChanged: {
         if (hoveredButton) {
@@ -463,20 +494,20 @@ Item {
                 { title: "Paste", icon: "clipboard-paste", shortcut: "Ctrl+Shift+V",
                   run: () => card.paste(term.clipboardText()) },
                 { separator: true },
-                { title: "Split Right", icon: "columns-2", shortcut: "Ctrl+Shift+D", run: () => card.act("pane.split.right") },
-                { title: "Split Left", icon: "columns-2", run: () => card.act("pane.split.left") },
-                { title: "Split Down", icon: "rows-2", shortcut: "Ctrl+Shift+E", run: () => card.act("pane.split.down") },
-                { title: "Split Up", icon: "rows-2", run: () => card.act("pane.split.up") },
+                { title: "Split Right", icon: "columns-2", shortcut: card.shortcutFor("pane.split.right"), run: () => card.act("pane.split.right") },
+                { title: "Split Left", icon: "columns-2", shortcut: card.shortcutFor("pane.split.left"), run: () => card.act("pane.split.left") },
+                { title: "Split Down", icon: "rows-2", shortcut: card.shortcutFor("pane.split.down"), run: () => card.act("pane.split.down") },
+                { title: "Split Up", icon: "rows-2", shortcut: card.shortcutFor("pane.split.up"), run: () => card.act("pane.split.up") },
                 card.floatingPane
-                    ? { title: "Dock Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", enabled: card.canDock, run: () => card.act("pane.float") }
-                    : { title: "Float Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", enabled: card.canFloat, run: () => card.act("pane.float") },
-                ...(card.floatingPane
-                    ? [{ title: "Minimize", icon: "minus", shortcut: "Ctrl+Alt+M", run: () => card.act("pane.minimize_floating") }] : []),
-                { title: card.zoomed ? "Unzoom Pane" : "Zoom Pane", icon: card.zoomed ? "minimize-2" : "maximize-2", shortcut: "Ctrl+Shift+Enter",
+                    ? { title: "Dock Pane", icon: "copy", shortcut: card.shortcutFor("pane.float"), enabled: card.canDock, run: () => card.act("pane.float") }
+                    : { title: "Float Pane", icon: "copy", shortcut: card.shortcutFor("pane.float"), enabled: card.canFloat, run: () => card.act("pane.float") },
+                ...(card.floatingPane && !card.filling
+                    ? [{ title: "Minimize", icon: "minus", shortcut: card.shortcutFor("pane.minimize_floating"), run: () => card.act("pane.minimize_floating") }] : []),
+                { title: card.zoomed ? "Unzoom Pane" : "Zoom Pane", icon: card.zoomed ? "minimize-2" : "maximize-2", shortcut: card.shortcutFor("pane.zoom"),
                   run: () => card.act("pane.zoom") },
                 { separator: true },
-                { title: "Close Pane", icon: "x", shortcut: "Ctrl+Shift+W", run: () => card.act("pane.close") },
-                { title: "Reset Terminal", icon: "rotate-ccw", run: () => card.act("pane.reset") },
+                { title: "Close Pane", icon: "x", shortcut: card.shortcutFor("pane.close"), run: () => card.act("pane.close") },
+                { title: "Reset Terminal", icon: "rotate-ccw", shortcut: card.shortcutFor("pane.reset"), run: () => card.act("pane.reset") },
             ];
             paneMenu.openAt(term, x, y);
         }
