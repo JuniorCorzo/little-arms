@@ -1,8 +1,8 @@
 import QtQuick
 import LittleArms
 
-// Settings > Integrations: teach Claude Code, Codex, OpenCode and Pi how to
-// use Rex, through `rex skill setup` and `rex skill remove`.
+// Settings > Integrations: matches Rex for Mac's Coding Agents icon strip,
+// setup toggle, per-agent detection badges, and Agent Behavior card.
 Flickable {
     id: page
     signal navigate(string pageId)
@@ -34,30 +34,41 @@ Flickable {
 
     Component.onCompleted: Integrations.refresh()
 
-    contentHeight: column.implicitHeight + 48
+    contentHeight: column.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
 
     Column {
         id: column
-        x: 28
-        y: 22
-        width: page.width - 56
-        spacing: 22
-
-        Text {
-            text: "Integrations"
-            color: Style.t.text
-            font.family: Style.uiFont
-            font.pixelSize: 20
-            font.weight: Font.DemiBold
-            renderType: Text.NativeRendering
-        }
+        x: 24
+        y: 18
+        width: page.width - 48
+        spacing: 20
 
         SettingGroup {
             title: "Coding Agents"
-            note: Integrations.error ? Integrations.error
-                : "The skill teaches an agent the rex command, and the session hook tells it which Rex session and terminal it's in. Some agents ask you to approve a new hook the first time."
+            note: Integrations.error ? Integrations.error : "Teach Claude Code, Codex, OpenCode and Pi how to use Rex."
+
+            // 4-agent icon strip at the top of the card (like Mac).
+            Item {
+                width: parent ? parent.width : 400
+                height: 36
+                Row {
+                    x: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 10
+                    Repeater {
+                        model: ["claude", "codex", "opencode", "pi"]
+                        delegate: ProgramIcon {
+                            required property string modelData
+                            program: modelData
+                            tiled: false
+                            size: 16
+                            glyphColor: Style.t.textSecondary
+                        }
+                    }
+                }
+            }
 
             SettingRow {
                 title: "Integrate with available agents"
@@ -109,17 +120,17 @@ Flickable {
         }
 
         SettingGroup {
-            visible: page.integrated
             title: "Agent Behavior"
+            note: "Changes apply to new agent sessions."
             SettingRow {
                 title: "Let agents name sessions"
-                desc: "Let agents label the session after the task they're working on."
+                desc: "Agents label the session after the task they're working on."
                 SettingSwitch {
                     checked: Prefs.agentsNameSessions
-                    enabled: !Integrations.busy
+                    enabled: !Integrations.busy && page.integrated
                     onToggled: on => {
                         Prefs.agentsNameSessions = on;
-                        Integrations.install(on);
+                        if (page.integrated) Integrations.install(on);
                     }
                 }
             }

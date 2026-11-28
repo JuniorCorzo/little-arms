@@ -259,6 +259,6 @@ Item {
         visible: !!row.spec && row.spec.control === "link"
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: row.linkActivated(row.spec.page)
+        onClicked: row.linkActivated(row.spec.targetPage || row.spec.page)
     }
 }

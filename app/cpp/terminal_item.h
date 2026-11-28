@@ -26,6 +26,22 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(QString blockId READ blockId WRITE setBlockId NOTIFY blockIdChanged)
     Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY fontChanged)
     Q_PROPERTY(qreal fontSize READ fontSize WRITE setFontSize NOTIFY fontChanged)
+    Q_PROPERTY(QString fontStyle READ fontStyle WRITE setFontStyle NOTIFY fontChanged)
+    Q_PROPERTY(int fontWeight READ fontWeight WRITE setFontWeight NOTIFY fontChanged)
+    Q_PROPERTY(int lineHeightPercent READ lineHeightPercent WRITE setLineHeightPercent NOTIFY fontChanged)
+    Q_PROPERTY(qreal characterSpacing READ characterSpacing WRITE setCharacterSpacing NOTIFY fontChanged)
+    Q_PROPERTY(bool allowsLigatures READ allowsLigatures WRITE setAllowsLigatures NOTIFY fontChanged)
+    Q_PROPERTY(QString boldItalic READ boldItalic WRITE setBoldItalic NOTIFY fontChanged)
+    Q_PROPERTY(bool fontSmoothing READ fontSmoothing WRITE setFontSmoothing NOTIFY fontChanged)
+    Q_PROPERTY(bool improveTextContrast READ improveTextContrast WRITE setImproveTextContrast NOTIFY colorsChanged)
+    Q_PROPERTY(bool forceThemePalette READ forceThemePalette WRITE setForceThemePalette NOTIFY colorsChanged)
+    Q_PROPERTY(QString cursorStyle READ cursorStyle WRITE setCursorStyle NOTIFY colorsChanged)
+    Q_PROPERTY(QString cursorBlinkSpeed READ cursorBlinkSpeed WRITE setCursorBlinkSpeed NOTIFY colorsChanged)
+    Q_PROPERTY(int cursorBlinkIntervalMs READ cursorBlinkIntervalMs WRITE setCursorBlinkIntervalMs NOTIFY colorsChanged)
+    Q_PROPERTY(bool cursorStyleForced READ cursorStyleForced WRITE setCursorStyleForced NOTIFY colorsChanged)
+    Q_PROPERTY(bool copyOnSelect READ copyOnSelect WRITE setCopyOnSelect NOTIFY colorsChanged)
+    Q_PROPERTY(QString selectionForegroundMode READ selectionForegroundMode WRITE setSelectionForegroundMode NOTIFY colorsChanged)
+    Q_PROPERTY(QColor selectionForeground READ selectionForeground WRITE setSelectionForeground NOTIFY colorsChanged)
     Q_PROPERTY(QColor background READ background WRITE setBackground NOTIFY colorsChanged)
     // The terminal's default background as the theme sets it. While the
     // program leaves it alone, `background` is drawn in its place, so the
@@ -57,6 +73,38 @@ public:
     void setFontFamily(const QString &family);
     qreal fontSize() const { return m_font.pixelSize(); }
     void setFontSize(qreal size);
+    QString fontStyle() const { return m_fontStyle; }
+    void setFontStyle(const QString &style);
+    int fontWeight() const { return m_fontWeight; }
+    void setFontWeight(int weight);
+    int lineHeightPercent() const { return m_lineHeightPercent; }
+    void setLineHeightPercent(int pct);
+    qreal characterSpacing() const { return m_characterSpacing; }
+    void setCharacterSpacing(qreal px);
+    bool allowsLigatures() const { return m_allowsLigatures; }
+    void setAllowsLigatures(bool allow);
+    QString boldItalic() const { return m_boldItalic; }
+    void setBoldItalic(const QString &mode);
+    bool fontSmoothing() const { return m_fontSmoothing; }
+    void setFontSmoothing(bool smooth);
+    bool improveTextContrast() const { return m_improveTextContrast; }
+    void setImproveTextContrast(bool improve);
+    bool forceThemePalette() const { return m_forceThemePalette; }
+    void setForceThemePalette(bool force);
+    QString cursorStyle() const { return m_cursorStyle; }
+    void setCursorStyle(const QString &style);
+    QString cursorBlinkSpeed() const { return m_cursorBlinkSpeed; }
+    void setCursorBlinkSpeed(const QString &speed);
+    int cursorBlinkIntervalMs() const { return m_cursorBlinkIntervalMs; }
+    void setCursorBlinkIntervalMs(int ms);
+    bool cursorStyleForced() const { return m_cursorStyleForced; }
+    void setCursorStyleForced(bool forced);
+    bool copyOnSelect() const { return m_copyOnSelect; }
+    void setCopyOnSelect(bool copy);
+    QString selectionForegroundMode() const { return m_selectionForegroundMode; }
+    void setSelectionForegroundMode(const QString &mode);
+    QColor selectionForeground() const { return m_selectionForeground; }
+    void setSelectionForeground(const QColor &c);
     QColor background() const { return m_background; }
     void setBackground(const QColor &c);
     QColor themeBackground() const { return m_themeBackground; }
@@ -239,6 +287,22 @@ private:
     GhosttyRenderStateRowCells m_rowCells = nullptr;
 
     QFont m_font;
+    QString m_fontStyle;
+    int m_fontWeight = 400;
+    int m_lineHeightPercent = 0;
+    qreal m_characterSpacing = 0;
+    bool m_allowsLigatures = true;
+    QString m_boldItalic = QStringLiteral("both");
+    bool m_fontSmoothing = true;
+    bool m_improveTextContrast = true;
+    bool m_forceThemePalette = false;
+    QString m_cursorStyle = QStringLiteral("block");
+    QString m_cursorBlinkSpeed = QStringLiteral("normal");
+    int m_cursorBlinkIntervalMs = 530;
+    bool m_cursorStyleForced = false;
+    bool m_copyOnSelect = false;
+    QString m_selectionForegroundMode = QStringLiteral("theme");
+    QColor m_selectionForeground;
     QColor m_background{0x1a, 0x1b, 0x26};
     QColor m_themeBackground;
     QVariantList m_paletteList;

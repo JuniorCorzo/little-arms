@@ -2,97 +2,199 @@ import QtQuick
 import LittleArms
 import "../Actions.js" as Actions
 
-// Settings > Shortcuts: every action and the keys that run it, read-only
-// for now. Bindings in init.lua win over these once the client reads its
-// keymap from the server.
+// Settings > Shortcuts: matches Rex for Mac's filter bar, categorized actions,
+// interactive Record Shortcut buttons, and Reset All Defaults.
 Flickable {
     id: page
     signal navigate(string pageId)
     property string filter: ""
+    property string recordingAction: ""
+
+    readonly property var overrides: {
+        try { return JSON.parse(Prefs.customShortcuts || "{}"); }
+        catch (e) { return {}; }
+    }
+    readonly property bool hasOverrides: Object.keys(overrides).length > 0
+
+    function effectiveKeys(actionName, defaultKeys) {
+        if (actionName && Object.prototype.hasOwnProperty.call(overrides, actionName))
+            return overrides[actionName];
+        return defaultKeys || "";
+    }
+    function setOverride(actionName, chord) {
+        const next = Object.assign({}, overrides);
+        next[actionName] = chord;
+        Prefs.customShortcuts = JSON.stringify(next);
+    }
+    function resetOverride(actionName) {
+        const next = Object.assign({}, overrides);
+        delete next[actionName];
+        Prefs.customShortcuts = JSON.stringify(next);
+    }
+    function resetAll() {
+        recordingAction = "";
+        Prefs.customShortcuts = "{}";
+    }
+
+    function formatKeyEvent(event) {
+        const key = event.key;
+        if (key === Qt.Key_Control || key === Qt.Key_Shift || key === Qt.Key_Alt || key === Qt.Key_Meta)
+            return "";
+        const parts = [];
+        if (event.modifiers & Qt.ControlModifier) parts.push("Ctrl");
+        if (event.modifiers & Qt.AltModifier) parts.push("Alt");
+        if (event.modifiers & Qt.ShiftModifier) parts.push("Shift");
+        if (event.modifiers & Qt.MetaModifier) parts.push("Meta");
+        if (parts.length === 0) return "";
+        const map = {};
+        map[Qt.Key_Return] = "Enter"; map[Qt.Key_Enter] = "Enter";
+        map[Qt.Key_Tab] = "Tab"; map[Qt.Key_Backtab] = "Tab";
+        map[Qt.Key_Space] = "Space"; map[Qt.Key_Backspace] = "Backspace";
+        map[Qt.Key_Left] = "Left"; map[Qt.Key_Right] = "Right";
+        map[Qt.Key_Up] = "Up"; map[Qt.Key_Down] = "Down";
+        map[Qt.Key_Comma] = ","; map[Qt.Key_Period] = ".";
+        map[Qt.Key_Slash] = "/"; map[Qt.Key_Equal] = "=";
+        map[Qt.Key_Minus] = "-"; map[Qt.Key_Plus] = "+";
+        map[Qt.Key_BracketLeft] = "["; map[Qt.Key_BracketRight] = "]";
+        let name = map[key] || "";
+        if (!name && key >= Qt.Key_A && key <= Qt.Key_Z) name = String.fromCharCode(key);
+        else if (!name && key >= Qt.Key_0 && key <= Qt.Key_9) name = String.fromCharCode(key);
+        else if (!name && key >= Qt.Key_F1 && key <= Qt.Key_F12) name = "F" + (key - Qt.Key_F1 + 1);
+        if (!name) return "";
+        parts.push(name);
+        return parts.join("+");
+    }
 
     readonly property var groups: {
-        const f = filter.toLowerCase();
+        const f = filter.trim().toLowerCase();
         const out = [];
         const at = {};
-        const add = (category, title, keys) => {
-            if (f && (title + " " + keys).toLowerCase().indexOf(f) < 0) return;
+        const add = (category, name, title, defaultKeys, recordable) => {
+            const keys = recordable ? page.effectiveKeys(name, defaultKeys) : defaultKeys;
+            const hay = (title + " " + keys + " " + category + " " + (name || "")).toLowerCase();
+            if (f && hay.indexOf(f) < 0) return;
             if (!(category in at)) {
                 at[category] = out.length;
                 out.push({ title: category, rows: [] });
             }
-            out[at[category]].rows.push({ title: title, keys: keys });
+            out[at[category]].rows.push({
+                name: name || "",
+                title: title,
+                keys: keys,
+                defaultKeys: defaultKeys || "",
+                recordable: recordable,
+                overridden: recordable && Object.prototype.hasOwnProperty.call(page.overrides, name)
+            });
         };
         for (const a of Actions.list)
-            if (a.category !== "Settings" || a.keys) add(a.category, a.title.replace(/…$/, ""), a.keys);
+            add(a.category, a.name, a.title.replace(/…$/, ""), a.keys || "", true);
         for (const h of Actions.leaderHints)
-            add("Leader (Ctrl+Space)", h.label, "Ctrl+Space " + h.key.replace(/ \/ /g, "/"));
+            add("Leader (Ctrl+Space)", "", h.label, "Ctrl+Space " + h.key.replace(/ \/ /g, "/"), false);
         return out;
     }
 
-    contentHeight: column.implicitHeight + 48
+    contentHeight: column.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
 
+    // Key capture while recording a shortcut.
+    Item {
+        id: recorder
+        focus: page.recordingAction !== ""
+        Keys.onPressed: event => {
+            if (!page.recordingAction) return;
+            event.accepted = true;
+            if (event.key === Qt.Key_Escape) {
+                page.recordingAction = "";
+                return;
+            }
+            if ((event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) && event.modifiers === Qt.NoModifier) {
+                page.setOverride(page.recordingAction, "");
+                page.recordingAction = "";
+                return;
+            }
+            const chord = page.formatKeyEvent(event);
+            if (chord) {
+                page.setOverride(page.recordingAction, chord);
+                page.recordingAction = "";
+            }
+        }
+    }
+
     Column {
         id: column
-        x: 28
-        y: 22
-        width: page.width - 56
-        spacing: 22
+        x: 24
+        y: 18
+        width: page.width - 48
+        spacing: 16
 
-        Item {
-            id: shortcutsHeader
+        Row {
             width: parent.width
-            // Too narrow for the filter beside the title (and clear of the
-            // close button): it goes under the title.
-            readonly property bool stacked: width < shortcutsTitle.implicitWidth + 16 + 200 + 34
-            height: stacked ? 30 + 8 + 26 : 30
-            Text {
-                id: shortcutsTitle
-                y: (30 - height) / 2
-                text: "Shortcuts"
-                color: Style.t.text
-                font.family: Style.uiFont
-                font.pixelSize: 20
-                font.weight: Font.DemiBold
-                renderType: Text.NativeRendering
-            }
+            spacing: 8
             Rectangle {
-                x: shortcutsHeader.stacked ? 0 : parent.width - 34 - width
-                y: shortcutsHeader.stacked ? 30 + 8 : 2
-                // Clear of the close button in the corner, stacked or not.
-                width: shortcutsHeader.stacked ? Math.min(200, parent.width - 34) : 200
-                height: 26
-                radius: Style.r(7)
+                width: page.hasOverrides ? parent.width - resetAllBtn.width - 8 : parent.width
+                height: 30
+                radius: Style.r(8)
                 color: Style.t.field
                 border.width: 1
-                border.color: filterInput.activeFocus ? Qt.alpha(Style.t.accent, 0.8) : Style.t.popoverBorder
-                Icon { id: glass; name: "search"; size: 13; color: Style.t.textTertiary
-                       anchors.left: parent.left; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter }
+                border.color: filterInput.activeFocus ? Qt.alpha(Style.t.accent, 0.8) : Style.t.cardBorder
+                Icon {
+                    id: glass
+                    name: "search"
+                    size: 13
+                    color: Style.t.textTertiary
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                }
                 TextInput {
                     id: filterInput
                     anchors.left: glass.right
-                    anchors.leftMargin: 6
-                    anchors.right: parent.right
-                    anchors.rightMargin: 8
+                    anchors.leftMargin: 7
+                    anchors.right: clearBtn.left
+                    anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
                     color: Style.t.text
                     font.family: Style.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: 13
                     clip: true
                     onTextChanged: page.filter = text
-                    Text { visible: !filterInput.text; text: "Filter shortcuts"; color: Style.t.textPlaceholder; font: filterInput.font }
+                    Text {
+                        visible: !filterInput.text
+                        text: "Filter Shortcuts…"
+                        color: Style.t.textPlaceholder
+                        font: filterInput.font
+                    }
                 }
+                Icon {
+                    id: clearBtn
+                    visible: !!filterInput.text
+                    name: "circle-x"
+                    size: 14
+                    color: Style.t.textTertiary
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    MouseArea { anchors.fill: parent; anchors.margins: -4; onClicked: filterInput.text = "" }
+                }
+            }
+            SettingButton {
+                id: resetAllBtn
+                visible: page.hasOverrides
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Reset All"
+                onClicked: page.resetAll()
             }
         }
 
         Text {
             width: parent.width
-            text: "These are Little Arms' defaults. Bindings in init.lua will take their place once the client reads its keymap from the server."
+            text: "A shortcut recorded here takes priority over defaults. Search for a key, such as ctrl+k, to see everything bound to it. Click any button and press a modifier chord to bind it, or Backspace to clear."
             color: Style.t.textSecondary
             font.family: Style.uiFont
-            font.pixelSize: 12
+            font.pixelSize: 11
             wrapMode: Text.Wrap
+            renderType: Text.NativeRendering
         }
 
         Repeater {
@@ -104,44 +206,55 @@ Flickable {
                 Repeater {
                     model: group.modelData.rows
                     delegate: SettingRow {
+                        id: sRow
                         required property var modelData
+                        readonly property bool recording: page.recordingAction !== "" && page.recordingAction === modelData.name
                         title: modelData.title
-                        minHeight: 36
+                        minHeight: 38
                         Row {
-                            spacing: 8
-                            Text {
-                                visible: !modelData.keys
-                                text: "None"
-                                color: Style.t.textTertiary
-                                font.family: Style.uiFont
-                                font.pixelSize: 12
+                            spacing: 6
+                            IconButton {
+                                visible: sRow.modelData.overridden && !sRow.recording
+                                anchors.verticalCenter: parent.verticalCenter
+                                implicitWidth: 22; implicitHeight: 22; iconSize: 12; icon: "rotate-ccw"
+                                onClicked: page.resetOverride(sRow.modelData.name)
                             }
-                            Repeater {
-                                // A space separates the steps of a sequence.
-                                model: modelData.keys ? modelData.keys.split(" ") : []
-                                delegate: Row {
-                                    required property string modelData
-                                    spacing: 3
-                                    Repeater {
-                                        model: parent.modelData.split(/\+(?!$)/)
-                                        delegate: Rectangle {
-                                            required property string modelData
-                                            width: Math.max(20, cap.implicitWidth + 12)
-                                            height: 20
-                                            radius: Style.r(5)
-                                            color: Style.t.field
-                                            border.width: 1
-                                            border.color: Style.t.popoverBorder
-                                            Text {
-                                                id: cap
-                                                anchors.centerIn: parent
-                                                text: modelData
-                                                color: Style.t.textSecondary
-                                                font.family: Style.uiFont
-                                                font.pixelSize: 11
-                                                font.weight: Font.Medium
-                                            }
-                                        }
+                            Rectangle {
+                                id: keyBtn
+                                width: sRow.modelData.recordable ? Math.max(136, keyLabel.implicitWidth + 24)
+                                                                 : Math.max(64, keyLabel.implicitWidth + 20)
+                                height: 24
+                                radius: Style.r(6)
+                                color: sRow.recording ? Qt.alpha(Style.t.accent, 0.25)
+                                     : sRow.modelData.keys ? Style.t.field
+                                     : Qt.alpha(Style.t.field, 0.55)
+                                border.width: 1
+                                border.color: sRow.recording ? Style.t.accent
+                                            : btnArea.containsMouse && sRow.modelData.recordable ? Style.t.popoverBorder
+                                            : Style.t.cardBorder
+                                Text {
+                                    id: keyLabel
+                                    anchors.centerIn: parent
+                                    text: sRow.recording ? "Press shortcut…"
+                                        : sRow.modelData.keys ? sRow.modelData.keys
+                                        : "Record Shortcut"
+                                    color: sRow.recording ? Style.t.text
+                                         : sRow.modelData.keys ? Style.t.text
+                                         : Style.t.textTertiary
+                                    font.family: Style.uiFont
+                                    font.pixelSize: 11
+                                    font.weight: sRow.modelData.keys || sRow.recording ? Font.Medium : Font.Normal
+                                    renderType: Text.NativeRendering
+                                }
+                                MouseArea {
+                                    id: btnArea
+                                    anchors.fill: parent
+                                    enabled: sRow.modelData.recordable
+                                    hoverEnabled: true
+                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: {
+                                        page.recordingAction = sRow.recording ? "" : sRow.modelData.name;
+                                        if (page.recordingAction) recorder.forceActiveFocus();
                                     }
                                 }
                             }

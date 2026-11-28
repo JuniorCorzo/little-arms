@@ -315,6 +315,12 @@ Item {
                                     cmd.activate(list.currentIndex);
                                 }
                                 event.accepted = true;
+                            } else if (Prefs.vimMotionsInSearch && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_J) {
+                                list.incrementCurrentIndex();
+                                event.accepted = true;
+                            } else if (Prefs.vimMotionsInSearch && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_K) {
+                                list.decrementCurrentIndex();
+                                event.accepted = true;
                             } else if (event.key === Qt.Key_Escape) {
                                 event.accepted = true;
                                 if (event.isAutoRepeat) return;

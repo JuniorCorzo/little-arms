@@ -235,11 +235,13 @@ C.Popup {
                         picker.activate(picker.shown.length);
                         return;
                     }
-                    if (mods === Qt.NoModifier && event.key === Qt.Key_Down) {
+                    if ((mods === Qt.NoModifier && event.key === Qt.Key_Down)
+                        || (Prefs.vimMotionsInSearch && mods === Qt.ControlModifier && event.key === Qt.Key_J)) {
                         picker.lockPointer();
                         picker.current = Math.min(picker.rowCount - 1, picker.current + 1);
                         event.accepted = true;
-                    } else if (mods === Qt.NoModifier && event.key === Qt.Key_Up) {
+                    } else if ((mods === Qt.NoModifier && event.key === Qt.Key_Up)
+                               || (Prefs.vimMotionsInSearch && mods === Qt.ControlModifier && event.key === Qt.Key_K)) {
                         picker.lockPointer();
                         picker.current = Math.max(0, picker.current - 1);
                         event.accepted = true;

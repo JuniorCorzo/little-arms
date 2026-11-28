@@ -166,6 +166,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "clearLaunchError"]
         fn clear_launch_error(self: Pin<&mut Workspace>);
+        /// Configure which SSH agent `ssh://` hosts use (system, custom, none).
+        #[qinvokable]
+        #[cxx_name = "setSshAgent"]
+        fn set_ssh_agent(&self, mode: &QString, custom_path: &QString);
+        /// Probe the selected SSH agent and return a human status summary.
+        #[qinvokable]
+        #[cxx_name = "sshAgentStatus"]
+        fn ssh_agent_status(&self, mode: &QString, custom_path: &QString) -> QString;
+        /// Stop the local Rex server via `rex server stop`.
+        #[qinvokable]
+        #[cxx_name = "stopLocalServer"]
+        fn stop_local_server(&self, id: &QString);
     }
 
     impl cxx_qt::Threading for Workspace {}
@@ -452,6 +464,35 @@ impl qobject::Workspace {
     }
     pub fn clear_launch_error(self: Pin<&mut Self>) {
         self.set_launch_error(QString::default());
+    }
+    pub fn set_ssh_agent(&self, mode: &QString, custom_path: &QString) {
+        rex_client::set_ssh_agent(&mode.to_string(), &custom_path.to_string());
+    }
+    pub fn ssh_agent_status(&self, mode: &QString, custom_path: &QString) -> QString {
+        QString::from(&rex_client::probe_ssh_agent(&mode.to_string(), &custom_path.to_string()))
+    }
+    pub fn stop_local_server(&self, id: &QString) {
+        let qt = self.qt_thread();
+        let req_id = id.to_string();
+        std::thread::spawn(move || {
+            let res = std::process::Command::new("rex").args(["server", "stop"]).output();
+            let (ok, body) = match res {
+                Ok(out) if out.status.success() => (true, json!({}).to_string()),
+                Ok(out) => {
+                    let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let msg = if msg.is_empty() {
+                        format!("rex server stop exited with {}", out.status)
+                    } else {
+                        msg
+                    };
+                    (false, json!({"error": msg}).to_string())
+                }
+                Err(e) => (false, json!({"error": format!("couldn't run rex server stop: {e}")}).to_string()),
+            };
+            let _ = qt.queue(move |ws| {
+                ws.reply(QString::from(&req_id), ok, QString::from(&body));
+            });
+        });
     }
 }
 

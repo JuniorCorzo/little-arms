@@ -37,6 +37,11 @@ public:
     bool available() const;
     Q_INVOKABLE void send(const QString &title, const QString &body, const QString &sessionId,
                           const QString &windowId);
+    // Play a short freedesktop alert sound for program activity (blocked/error/done).
+    Q_INVOKABLE void playSound(const QString &kind, qreal volume);
+    // Installed fonts from Qt's font database (for Settings > Terminal > Typography).
+    Q_INVOKABLE QStringList fontFamilies(bool monoOnly) const;
+    Q_INVOKABLE QStringList fontStyles(const QString &family) const;
 
     // Any thread.
     static void terminalNotification(const QString &blockId, const QString &title, const QString &body);

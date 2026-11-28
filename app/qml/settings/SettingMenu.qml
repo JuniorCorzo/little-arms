@@ -5,13 +5,13 @@ import LittleArms
 Rectangle {
     id: control
     property var choices: []
-    property string value: ""
-    signal picked(string id)
+    property var value: ""
+    signal picked(var id)
 
     readonly property string currentTitle: {
         for (const c of choices)
             if (c.id === value) return c.title;
-        return value;
+        return String(value === undefined || value === null ? "" : value);
     }
 
     implicitHeight: 26

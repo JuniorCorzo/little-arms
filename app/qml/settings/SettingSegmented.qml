@@ -45,7 +45,7 @@ Rectangle {
             model: control.choices
             delegate: Text {
                 required property var modelData
-                width: implicitWidth + 22
+                width: implicitWidth + (modelData.icon ? 38 : 22)
                 text: modelData.title
                 font.family: Style.uiFont
                 font.pixelSize: 12
@@ -71,26 +71,38 @@ Rectangle {
                 required property int index
                 readonly property bool chosen: modelData.id === control.value
                 width: control.shared
-                       ? (control.maxWidth - 4) / Math.max(1, control.choices.length) : label.implicitWidth + 22
+                       ? (control.maxWidth - 4) / Math.max(1, control.choices.length)
+                       : segRow.implicitWidth + 20
                 height: control.height - 4
                 radius: Style.capsule(height)
-                color: chosen ? Style.t.containerActive : mouse.containsMouse ? Qt.alpha(Style.t.text, 0.06) : "transparent"
-                border.width: chosen ? 1 : 0
-                border.color: Qt.lighter(Style.t.containerActive, 1.45)
+                color: chosen ? Style.t.accent : mouse.containsMouse ? Qt.alpha(Style.t.text, 0.06) : "transparent"
+                border.width: chosen ? 0 : 0
                 Behavior on color { ColorAnimation { duration: Style.ms(90) } }
 
-                Text {
-                    id: label
+                Row {
+                    id: segRow
                     anchors.centerIn: parent
-                    width: Math.min(implicitWidth, seg.width - 12)
-                    elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignHCenter
-                    text: seg.modelData.title
-                    color: seg.chosen ? Style.t.text : Style.t.textSecondary
-                    font.family: Style.uiFont
-                    font.pixelSize: 12
-                    font.weight: seg.chosen ? Font.Medium : Font.Normal
-                    renderType: Text.NativeRendering
+                    spacing: 5
+                    Icon {
+                        visible: !!seg.modelData.icon
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: seg.modelData.icon || ""
+                        size: 13
+                        color: seg.chosen ? Style.t.onAccent : Style.t.textSecondary
+                    }
+                    Text {
+                        id: label
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, seg.width - (seg.modelData.icon ? 28 : 12))
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignHCenter
+                        text: seg.modelData.title
+                        color: seg.chosen ? Style.t.onAccent : Style.t.textSecondary
+                        font.family: Style.uiFont
+                        font.pixelSize: 12
+                        font.weight: seg.chosen ? Font.Medium : Font.Normal
+                        renderType: Text.NativeRendering
+                    }
                 }
                 MouseArea {
                     id: mouse

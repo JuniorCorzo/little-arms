@@ -155,12 +155,12 @@ Item {
         radius: Style.radius
         color: card.surface
         border.width: Prefs.highlightFocusedPane && card.focused ? 2 : 1
-        border.color: Prefs.highlightFocusedPane && card.focused ? Style.t.accent
+        border.color: Prefs.highlightFocusedPane && card.focused ? Style.activeBorderColor
                     : card.floatingPane ? Style.t.popoverBorder
                     : card.fadeSurface ? Qt.tint(Style.t.chrome, Qt.alpha(Style.t.cardBorder, 0.35))
                     : Style.t.cardBorder
         Behavior on color { ColorAnimation { duration: Style.ms(140) } }
-        Behavior on border.color { ColorAnimation { duration: Style.ms(140) } }
+        Behavior on border.color { enabled: Prefs.activePaneBorderAnimation !== "instant"; ColorAnimation { duration: Style.ms(140) } }
     }
 
     Item {
@@ -168,7 +168,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: card.headerShown || card.headerReserved ? 36 : 0
+        height: card.headerShown || card.headerReserved ? (Style.compactPanes ? 28 : 36) : 0
         opacity: card.headerShown ? 1 : 0
         clip: true
         z: 2
@@ -316,23 +316,41 @@ Item {
         anchors.right: parent.right
         anchors.top: card.headerReserved ? header.bottom : parent.top
         anchors.bottom: parent.bottom
-        anchors.leftMargin: 10
-        anchors.rightMargin: 8
-        anchors.topMargin: card.headerReserved ? 4 : 10
-        anchors.bottomMargin: 8
+        anchors.leftMargin: Math.max(0, Prefs.terminalPaddingX)
+        anchors.rightMargin: Math.max(0, Prefs.terminalPaddingX - 2)
+        anchors.topMargin: card.headerReserved ? Math.min(4, Math.max(0, Prefs.terminalPaddingY)) : Math.max(0, Prefs.terminalPaddingY)
+        anchors.bottomMargin: Math.max(0, Prefs.terminalPaddingY)
         blockId: card.blockId
         fontFamily: Style.monoFont
         fontSize: card.fontSize
+        fontStyle: Prefs.terminalFontStyle
+        fontWeight: Prefs.terminalFontWeight
+        lineHeightPercent: Prefs.terminalLineHeightPercent
+        characterSpacing: Prefs.terminalCharacterSpacing
+        allowsLigatures: Prefs.terminalAllowsLigatures
+        boldItalic: Prefs.terminalBoldItalic
+        fontSmoothing: Prefs.terminalFontSmoothing
+        improveTextContrast: Prefs.terminalImproveTextContrast
+        forceThemePalette: Prefs.terminalForceThemePalette
+        cursorStyle: Prefs.terminalCursorStyle
+        cursorBlinkSpeed: Prefs.terminalCursorBlinkSpeed
+        cursorBlinkIntervalMs: Prefs.terminalCursorBlinkIntervalMs
+        cursorStyleForced: Prefs.terminalCursorStyleForced
+        copyOnSelect: Prefs.terminalCopyOnSelect
+        selectionForegroundMode: Prefs.terminalSelectionForeground
+        selectionForeground: Style.t.selectionForeground || Style.t.text
         // Follow body.color (not card.surface) so the terminal interior and
         // card frame animate in lockstep when focus changes between panes.
         background: body.color
-        themeBackground: Style.t.background
+        themeBackground: Style.t.terminalBackground || Style.t.background
         ansiPalette: Style.t.palette || []
         // Another client may own a wider grid; draw only inside the pane.
         clip: true
-        foreground: Style.t.text
+        foreground: Style.t.terminalForeground || Style.t.text
         cursorColor: Style.t.brightForeground
-        selectionColor: Style.t.selection || Qt.alpha(Style.t.text, 0.25)
+        selectionColor: Prefs.terminalSelectionBackground === "accent"
+            ? Style.t.accent
+            : (Style.t.selection || Qt.alpha(Style.t.text, 0.25))
         active: card.focused
         interceptKeys: card.leaderActive
         opacity: card.fadeContent ? 1 - Math.max(0, Math.min(0.9, Prefs.inactivePaneFadeStrength)) : 1
@@ -397,7 +415,7 @@ Item {
 
         Timer {
             id: resizeTimer
-            interval: 60
+            interval: Prefs.smoothTerminalResizing ? 16 : 60
             onTriggered: {
                 Workspace.resizeBlock(card.blockId, term.columns, term.rows,
                                       term.deviceCellWidth(), term.deviceCellHeight());

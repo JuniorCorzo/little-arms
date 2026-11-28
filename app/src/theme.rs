@@ -6,10 +6,12 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 #[cxx_qt::bridge]
@@ -24,6 +26,8 @@ pub mod qobject {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(QString, tokens_json, cxx_name = "tokensJson")]
+        /// All available built-in and custom themes as a JSON array.
+        #[qproperty(QString, themes_json, cxx_name = "themesJson")]
         type Theme = super::ThemeRust;
 
         #[qinvokable]
@@ -32,6 +36,22 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setFollowOmarchy"]
         fn set_follow_omarchy(self: Pin<&mut Theme>, follow: bool);
+        /// Apply all theme & appearance settings at once (JSON object).
+        #[qinvokable]
+        #[cxx_name = "setThemeConfig"]
+        fn set_theme_config(self: Pin<&mut Theme>, config_json: &QString);
+        /// Import a Ghostty or iTerm2 (.itermcolors) theme file; returns JSON {ok, id, name, appearance, error}.
+        #[qinvokable]
+        #[cxx_name = "importThemeFile"]
+        fn import_theme_file(self: Pin<&mut Theme>, path_or_url: &QString) -> QString;
+        /// Create a new custom theme cloned from `base_id`; returns JSON {ok, id, name, appearance, error}.
+        #[qinvokable]
+        #[cxx_name = "createCustomTheme"]
+        fn create_custom_theme(self: Pin<&mut Theme>, name: &QString, base_id: &QString) -> QString;
+        /// Delete a custom theme by id.
+        #[qinvokable]
+        #[cxx_name = "deleteCustomTheme"]
+        fn delete_custom_theme(self: Pin<&mut Theme>, id: &QString) -> bool;
     }
 
     impl cxx_qt::Threading for Theme {}
@@ -41,10 +61,104 @@ pub mod qobject {
 #[derive(Default)]
 pub struct ThemeRust {
     tokens_json: QString,
+    themes_json: QString,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaletteTheme {
+    id: String,
+    name: String,
+    appearance: String,
+    background: String,
+    foreground: String,
+    cursor: String,
+    cursor_text: String,
+    selection_background: String,
+    selection_foreground: String,
+    ansi: Vec<String>,
+    #[serde(default)]
+    builtin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ThemeConfig {
+    follow_omarchy: bool,
+    color_scheme: String,
+    light_theme_id: String,
+    dark_theme_id: String,
+    tint_with_theme: bool,
+    light_extended: bool,
+    dark_extended: bool,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            follow_omarchy: true,
+            color_scheme: "auto".into(),
+            light_theme_id: "merino-light".into(),
+            dark_theme_id: "merino-dark".into(),
+            tint_with_theme: true,
+            light_extended: true,
+            dark_extended: true,
+        }
+    }
+}
+
+fn theme_config() -> &'static Mutex<ThemeConfig> {
+    static CFG: OnceLock<Mutex<ThemeConfig>> = OnceLock::new();
+    CFG.get_or_init(|| Mutex::new(ThemeConfig::default()))
+}
+
+fn builtin_themes() -> &'static [PaletteTheme] {
+    static THEMES: OnceLock<Vec<PaletteTheme>> = OnceLock::new();
+    THEMES.get_or_init(|| {
+        let mut list: Vec<PaletteTheme> =
+            serde_json::from_str(include_str!("../resources/themes.json")).unwrap_or_default();
+        for t in &mut list {
+            t.builtin = true;
+        }
+        list
+    })
+}
+
+fn custom_themes_dir() -> Option<PathBuf> {
+    xdg_config_home().map(|d| d.join("little-arms").join("themes"))
+}
+
+fn load_all_themes() -> Vec<PaletteTheme> {
+    let mut out = builtin_themes().to_vec();
+    if let Some(dir) = custom_themes_dir()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        let mut custom = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&p)
+                && let Ok(mut theme) = serde_json::from_str::<PaletteTheme>(&raw)
+                && theme.ansi.len() >= 16
+            {
+                theme.builtin = false;
+                custom.push(theme);
+            }
+        }
+        custom.sort_by_key(|a| a.name.to_lowercase());
+        out.extend(custom);
+    }
+    out
+}
+
+fn themes_catalog_json() -> String {
+    serde_json::to_string(&load_all_themes()).unwrap_or_else(|_| "[]".into())
 }
 
 impl cxx_qt::Initialize for qobject::Theme {
     fn initialize(mut self: Pin<&mut Self>) {
+        self.as_mut().set_themes_json(QString::from(&themes_catalog_json()));
         // The first read stays on the Qt thread, so the first frame already
         // has the theme. Later ones run in the background.
         self.as_mut().reload_now();
@@ -97,7 +211,6 @@ impl cxx_qt::Initialize for qobject::Theme {
     }
 }
 
-static FOLLOW_OMARCHY: AtomicBool = AtomicBool::new(true);
 /// Counts reads, so a slow one can't overwrite a newer one.
 static READS: AtomicU64 = AtomicU64::new(0);
 
@@ -117,8 +230,122 @@ impl qobject::Theme {
     /// Settings > Themes. Read right away, as before, so the switch shows
     /// on the next frame; it only happens when the setting changes.
     pub fn set_follow_omarchy(self: Pin<&mut Self>, follow: bool) {
-        if FOLLOW_OMARCHY.swap(follow, Ordering::Relaxed) != follow {
+        let changed = {
+            let mut cfg = theme_config().lock().unwrap();
+            let prev = cfg.follow_omarchy;
+            cfg.follow_omarchy = follow;
+            prev != follow
+        };
+        if changed {
             self.reload_now();
+        }
+    }
+
+    pub fn set_theme_config(self: Pin<&mut Self>, config_json: &QString) {
+        let Ok(v) = serde_json::from_str::<Value>(&config_json.to_string()) else {
+            return;
+        };
+        let next = ThemeConfig {
+            follow_omarchy: v["source"].as_str().unwrap_or("omarchy") == "omarchy",
+            color_scheme: match v["colorScheme"].as_str().unwrap_or("auto") {
+                "light" => "light".into(),
+                "dark" => "dark".into(),
+                _ => "auto".into(),
+            },
+            light_theme_id: v["lightId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("merino-light")
+                .to_string(),
+            dark_theme_id: v["darkId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("merino-dark")
+                .to_string(),
+            tint_with_theme: v["tintWithTheme"].as_bool().unwrap_or(true),
+            light_extended: v["lightExtended"].as_bool().unwrap_or(true),
+            dark_extended: v["darkExtended"].as_bool().unwrap_or(true),
+        };
+        let changed = {
+            let mut cfg = theme_config().lock().unwrap();
+            let diff = *cfg != next;
+            *cfg = next;
+            diff
+        };
+        if changed {
+            self.reload_now();
+        }
+    }
+
+    pub fn import_theme_file(mut self: Pin<&mut Self>, path_or_url: &QString) -> QString {
+        let raw = path_or_url.to_string();
+        let path_str = raw.strip_prefix("file://").unwrap_or(&raw).trim();
+        let path = PathBuf::from(path_str);
+        match import_theme_from_path(&path) {
+            Ok(theme) => {
+                self.as_mut().set_themes_json(QString::from(&themes_catalog_json()));
+                QString::from(
+                    &json!({
+                        "ok": true,
+                        "id": theme.id,
+                        "name": theme.name,
+                        "appearance": theme.appearance,
+                    })
+                    .to_string(),
+                )
+            }
+            Err(err) => QString::from(&json!({ "ok": false, "error": err }).to_string()),
+        }
+    }
+
+    pub fn create_custom_theme(mut self: Pin<&mut Self>, name: &QString, base_id: &QString) -> QString {
+        let name = name.to_string().trim().to_string();
+        if name.is_empty() {
+            return QString::from(&json!({ "ok": false, "error": "Enter a theme name." }).to_string());
+        }
+        let base_id = base_id.to_string();
+        let all = load_all_themes();
+        let base = all
+            .iter()
+            .find(|t| t.id == base_id)
+            .or_else(|| all.iter().find(|t| t.id == "merino-dark"))
+            .cloned();
+        let Some(mut theme) = base else {
+            return QString::from(&json!({ "ok": false, "error": "No base theme found." }).to_string());
+        };
+        theme.id = unique_custom_id(&name);
+        theme.name = name;
+        theme.builtin = false;
+        match save_custom_theme(&theme) {
+            Ok(()) => {
+                self.as_mut().set_themes_json(QString::from(&themes_catalog_json()));
+                QString::from(
+                    &json!({
+                        "ok": true,
+                        "id": theme.id,
+                        "name": theme.name,
+                        "appearance": theme.appearance,
+                    })
+                    .to_string(),
+                )
+            }
+            Err(err) => QString::from(&json!({ "ok": false, "error": err }).to_string()),
+        }
+    }
+
+    pub fn delete_custom_theme(mut self: Pin<&mut Self>, id: &QString) -> bool {
+        let id = id.to_string();
+        if id.is_empty() || id.contains(['/', '\\', '.']) {
+            return false;
+        }
+        let Some(dir) = custom_themes_dir() else { return false };
+        let path = dir.join(format!("{id}.json"));
+        if std::fs::remove_file(path).is_ok() {
+            self.as_mut().set_themes_json(QString::from(&themes_catalog_json()));
+            self.reload_now();
+            true
+        } else {
+            false
         }
     }
 
@@ -140,6 +367,216 @@ impl qobject::Theme {
             self.set_tokens_json(text);
         }
     }
+}
+
+fn slugify_theme_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for c in name.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            if dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            dash = false;
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() {
+            dash = true;
+        }
+    }
+    if slug.is_empty() { "custom-theme".into() } else { slug }
+}
+
+fn unique_custom_id(name: &str) -> String {
+    let base = format!("custom-{}", slugify_theme_name(name));
+    let Some(dir) = custom_themes_dir() else { return base };
+    if !dir.join(format!("{base}.json")).exists() {
+        return base;
+    }
+    for i in 2..1000 {
+        let candidate = format!("{base}-{i}");
+        if !dir.join(format!("{candidate}.json")).exists() {
+            return candidate;
+        }
+    }
+    base
+}
+
+fn save_custom_theme(theme: &PaletteTheme) -> Result<(), String> {
+    let dir = custom_themes_dir().ok_or_else(|| "Cannot determine config directory.".to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create themes directory: {e}"))?;
+    let path = dir.join(format!("{}.json", theme.id));
+    let text = serde_json::to_string_pretty(theme).map_err(|e| format!("Failed to serialize theme: {e}"))?;
+    std::fs::write(path, text).map_err(|e| format!("Could not save theme file: {e}"))
+}
+
+fn parse_ghostty_theme_file(text: &str, name: &str) -> Result<PaletteTheme, String> {
+    let mut bg = None;
+    let mut fg = None;
+    let mut cursor = None;
+    let mut cursor_text = None;
+    let mut sel_bg = None;
+    let mut sel_fg = None;
+    let mut ansi: [Option<String>; 16] = Default::default();
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let key = k.trim();
+        let val = unquote_ghostty(v.trim());
+        let hex = |s: &str| {
+            let s = s.trim();
+            if s.starts_with('#') {
+                normalize_hex(s)
+            } else {
+                normalize_hex(&format!("#{s}"))
+            }
+        };
+        match key {
+            "background" => bg = hex(val),
+            "foreground" => fg = hex(val),
+            "cursor-color" => cursor = hex(val),
+            "cursor-text" => cursor_text = hex(val),
+            "selection-background" => sel_bg = hex(val),
+            "selection-foreground" => sel_fg = hex(val),
+            "palette" => {
+                if let Some((idx, col)) = val.split_once('=')
+                    && let Ok(i) = idx.trim().parse::<usize>()
+                    && i < 16
+                {
+                    ansi[i] = hex(col);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let background = bg.ok_or_else(|| "Theme file is missing a background color.".to_string())?;
+    let foreground = fg.ok_or_else(|| "Theme file is missing a foreground color.".to_string())?;
+    let appearance = if luminance(&background) >= 0.45 { "light" } else { "dark" };
+    let fallback_id = if appearance == "light" { "merino-light" } else { "merino-dark" };
+    let fallback = builtin_themes().iter().find(|t| t.id == fallback_id);
+    let palette: Vec<String> = (0..16)
+        .map(|i| {
+            ansi[i]
+                .clone()
+                .or_else(|| fallback.and_then(|f| f.ansi.get(i).cloned()))
+                .unwrap_or_else(|| if i == 0 { background.clone() } else { foreground.clone() })
+        })
+        .collect();
+    Ok(PaletteTheme {
+        id: unique_custom_id(name),
+        name: name.to_string(),
+        appearance: appearance.into(),
+        cursor: cursor.unwrap_or_else(|| foreground.clone()),
+        cursor_text: cursor_text.unwrap_or_else(|| background.clone()),
+        selection_background: sel_bg.unwrap_or_else(|| mix(&background, &foreground, 0.22)),
+        selection_foreground: sel_fg.unwrap_or_else(|| foreground.clone()),
+        background,
+        foreground,
+        ansi: palette,
+        builtin: false,
+    })
+}
+
+fn parse_itermcolors_file(text: &str, name: &str) -> Result<PaletteTheme, String> {
+    // Minimal plist <key>Name</key><dict>...</dict> reader for .itermcolors XML.
+    fn extract_color(dict: &str) -> Option<String> {
+        let mut r = None;
+        let mut g = None;
+        let mut b = None;
+        let mut rest = dict;
+        while let Some(ks) = rest.find("<key>") {
+            let after_ks = &rest[ks + 5..];
+            let Some(ke) = after_ks.find("</key>") else { break };
+            let key = after_ks[..ke].trim();
+            rest = &after_ks[ke + 6..];
+            let Some(rs) = rest.find("<real>") else { continue };
+            let after_rs = &rest[rs + 6..];
+            let Some(re) = after_rs.find("</real>") else { break };
+            if let Ok(v) = after_rs[..re].trim().parse::<f64>() {
+                let byte = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                match key {
+                    "Red Component" => r = Some(byte),
+                    "Green Component" => g = Some(byte),
+                    "Blue Component" => b = Some(byte),
+                    _ => {}
+                }
+            }
+            rest = &after_rs[re + 7..];
+        }
+        Some(format!("#{:02x}{:02x}{:02x}", r?, g?, b?))
+    }
+
+    let mut colors = std::collections::HashMap::new();
+    let mut rest = text;
+    while let Some(ks) = rest.find("<key>") {
+        let after_ks = &rest[ks + 5..];
+        let Some(ke) = after_ks.find("</key>") else { break };
+        let key = after_ks[..ke].trim();
+        let after_key = &after_ks[ke + 6..];
+        if let Some(ds) = after_key.find("<dict>") {
+            // Only match when <dict> immediately follows this key (skip nested component keys).
+            if after_key[..ds].trim().is_empty() {
+                let after_ds = &after_key[ds + 6..];
+                if let Some(de) = after_ds.find("</dict>") {
+                    if let Some(hex) = extract_color(&after_ds[..de]) {
+                        colors.insert(key.to_string(), hex);
+                    }
+                    rest = &after_ds[de + 7..];
+                    continue;
+                }
+            }
+        }
+        rest = after_key;
+    }
+
+    let background = colors.get("Background Color").cloned().ok_or_else(|| "iTerm theme is missing Background Color.".to_string())?;
+    let foreground = colors.get("Foreground Color").cloned().ok_or_else(|| "iTerm theme is missing Foreground Color.".to_string())?;
+    let appearance = if luminance(&background) >= 0.45 { "light" } else { "dark" };
+    let fallback_id = if appearance == "light" { "merino-light" } else { "merino-dark" };
+    let fallback = builtin_themes().iter().find(|t| t.id == fallback_id);
+    let ansi: Vec<String> = (0..16)
+        .map(|i| {
+            colors
+                .get(&format!("Ansi {i} Color"))
+                .cloned()
+                .or_else(|| fallback.and_then(|f| f.ansi.get(i).cloned()))
+                .unwrap_or_else(|| if i == 0 { background.clone() } else { foreground.clone() })
+        })
+        .collect();
+    Ok(PaletteTheme {
+        id: unique_custom_id(name),
+        name: name.to_string(),
+        appearance: appearance.into(),
+        cursor: colors.get("Cursor Color").cloned().unwrap_or_else(|| foreground.clone()),
+        cursor_text: colors.get("Cursor Text Color").cloned().unwrap_or_else(|| background.clone()),
+        selection_background: colors.get("Selection Color").cloned().unwrap_or_else(|| mix(&background, &foreground, 0.22)),
+        selection_foreground: colors.get("Selected Text Color").cloned().unwrap_or_else(|| foreground.clone()),
+        background,
+        foreground,
+        ansi,
+        builtin: false,
+    })
+}
+
+fn import_theme_from_path(path: &std::path::Path) -> Result<PaletteTheme, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Could not read theme file: {e}"))?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Imported Theme");
+    let theme = if text.contains("<plist") || path.extension().and_then(|s| s.to_str()) == Some("itermcolors") {
+        parse_itermcolors_file(&text, stem)?
+    } else {
+        parse_ghostty_theme_file(&text, stem)?
+    };
+    save_custom_theme(&theme)?;
+    Ok(theme)
 }
 
 fn xdg_config_home() -> Option<PathBuf> {
@@ -537,15 +974,22 @@ fn read_tokens() -> Value {
     });
     let obj = t.as_object_mut().unwrap();
 
+    let cfg = theme_config().lock().unwrap().clone();
+    let mut omarchy_mode: Option<String> = None;
+    let mut applied_omarchy = false;
+
     if let Some(dir) = omarchy_current() {
-        // Settings > Themes can swap Omarchy's colors for the built-in ones;
-        // fonts, sizes and corners still follow Omarchy.
-        let follow = FOLLOW_OMARCHY.load(Ordering::Relaxed);
         if let Ok(name) = std::fs::read_to_string(dir.join("theme.name")) {
             obj.insert("themeName".into(), name.trim().into());
         }
         let theme = dir.join("theme");
-        if let Some(colors) = Some(resolved_colors(&theme.join("colors.toml"))).filter(|c| follow && !c.is_empty()) {
+        let colors = resolved_colors(&theme.join("colors.toml"));
+        if let Some(m) = colors.get("mode") {
+            omarchy_mode = Some(m.clone());
+        }
+        let use_omarchy_colors = cfg.follow_omarchy && cfg.color_scheme == "auto" && !colors.is_empty();
+        if use_omarchy_colors {
+            applied_omarchy = true;
             obj.insert("omarchy".into(), true.into());
             // An empty or malformed value (a partial theme leaves the ANSI
             // colors blank) counts as missing, so the default stays.
@@ -615,7 +1059,7 @@ fn read_tokens() -> Value {
                 .and_then(|h| h.get("active-border"))
                 .and_then(|v| v.as_str())
                 .and_then(first_hex)
-                .filter(|_| follow)
+                .filter(|_| use_omarchy_colors)
             {
                 obj.insert("accent".into(), border.into());
             }
@@ -637,6 +1081,59 @@ fn read_tokens() -> Value {
             if !family.is_empty() {
                 obj.insert("monoFont".into(), family.into());
             }
+        }
+    }
+
+    // Apply the chosen built-in or custom Rex theme whenever we aren't
+    // following Omarchy's live colors.
+    if !applied_omarchy {
+        let effective_mode = match cfg.color_scheme.as_str() {
+            "light" => "light",
+            "dark" => "dark",
+            _ => omarchy_mode.as_deref().unwrap_or("dark"),
+        };
+        let target_id = if effective_mode == "light" { &cfg.light_theme_id } else { &cfg.dark_theme_id };
+        let fallback_id = if effective_mode == "light" { "merino-light" } else { "merino-dark" };
+        let all = load_all_themes();
+        if let Some(chosen) = all.iter().find(|t| t.id == *target_id).or_else(|| all.iter().find(|t| t.id == fallback_id)) {
+            let is_light = chosen.appearance == "light";
+            let chrome_bg = if is_light {
+                mix(&chosen.background, &chosen.foreground, 0.055)
+            } else {
+                mix(&chosen.background, "#000000", 0.30)
+            };
+            let accent = chosen.ansi.get(4).cloned().unwrap_or_else(|| "#3262c0".into());
+            obj.insert("mode".into(), chosen.appearance.clone().into());
+            obj.insert("activeThemeId".into(), chosen.id.clone().into());
+            obj.insert("activeThemeName".into(), chosen.name.clone().into());
+            obj.insert("background".into(), chosen.background.clone().into());
+            obj.insert("darkBackground".into(), chrome_bg.into());
+            obj.insert("foreground".into(), chosen.foreground.clone().into());
+            obj.insert("brightForeground".into(), chosen.cursor.clone().into());
+            obj.insert("selection".into(), chosen.selection_background.clone().into());
+            obj.insert("selectionForeground".into(), chosen.selection_foreground.clone().into());
+            obj.insert("accent".into(), accent.into());
+            obj.insert("palette".into(), chosen.ansi.iter().map(|c| Value::from(c.as_str())).collect::<Vec<_>>().into());
+        }
+    }
+
+    // When "Tint with theme" is off, keep UI surfaces neutral while terminals
+    // retain the active theme's palette and background.
+    let term_bg = obj["background"].as_str().unwrap_or("#0e1116").to_string();
+    let term_fg = obj["foreground"].as_str().unwrap_or("#e7edf3").to_string();
+    let use_extended = if obj["mode"].as_str() == Some("light") { cfg.light_extended } else { cfg.dark_extended };
+    obj.insert("useExtendedPalette".into(), use_extended.into());
+    obj.insert("terminalBackground".into(), term_bg.clone().into());
+    obj.insert("terminalForeground".into(), term_fg.clone().into());
+    if !cfg.tint_with_theme {
+        if obj["mode"].as_str() == Some("light") {
+            obj.insert("background".into(), "#f6f7f9".into());
+            obj.insert("darkBackground".into(), "#eceef2".into());
+            obj.insert("foreground".into(), "#1b1f24".into());
+        } else {
+            obj.insert("background".into(), "#14161a".into());
+            obj.insert("darkBackground".into(), "#0c0d10".into());
+            obj.insert("foreground".into(), "#e7edf3".into());
         }
     }
 
@@ -862,8 +1359,8 @@ fn terminal_theme_args(obj: &Map<String, Value>) -> Value {
         })
         .unwrap_or_default();
     json!({
-        "foreground": obj["foreground"],
-        "background": obj["background"],
+        "foreground": obj.get("terminalForeground").unwrap_or(&obj["foreground"]),
+        "background": obj.get("terminalBackground").unwrap_or(&obj["background"]),
         "cursor": obj["brightForeground"],
         "palette": palette,
         "scheme": obj["mode"],
@@ -1158,5 +1655,49 @@ mod tests {
         assert_eq!(resolve_ghostty_include_with_home(&dir, "~//configs/a", None), None);
         assert_eq!(resolve_ghostty_include_with_home(&dir, "~/configs/a", Some(std::ffi::OsStr::new(""))), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loads_builtin_themes_and_imports_ghostty_and_iterm() {
+        let builtins = builtin_themes();
+        assert_eq!(builtins.len(), 41);
+        assert!(builtins.iter().any(|t| t.id == "merino-dark" && t.appearance == "dark"));
+        assert!(builtins.iter().any(|t| t.id == "merino-light" && t.appearance == "light"));
+
+        let ghostty = "\
+            background = #111820\n\
+            foreground = #d8e2ec\n\
+            cursor-color = #4fe3c1\n\
+            selection-background = #223344\n\
+            palette = 1=#ff5555\n\
+            palette = 4=#4a90e2\n";
+        let gt = parse_ghostty_theme_file(ghostty, "My Ghostty").unwrap();
+        assert_eq!(gt.appearance, "dark");
+        assert_eq!(gt.background, "#111820");
+        assert_eq!(gt.ansi[1], "#ff5555");
+        assert_eq!(gt.ansi[4], "#4a90e2");
+
+        let iterm = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict>
+          <key>Background Color</key><dict>
+            <key>Red Component</key><real>0.98</real>
+            <key>Green Component</key><real>0.96</real>
+            <key>Blue Component</key><real>0.92</real>
+          </dict>
+          <key>Foreground Color</key><dict>
+            <key>Red Component</key><real>0.1</real>
+            <key>Green Component</key><real>0.1</real>
+            <key>Blue Component</key><real>0.1</real>
+          </dict>
+          <key>Ansi 1 Color</key><dict>
+            <key>Red Component</key><real>0.8</real>
+            <key>Green Component</key><real>0.2</real>
+            <key>Blue Component</key><real>0.2</real>
+          </dict>
+        </dict></plist>"#;
+        let it = parse_itermcolors_file(iterm, "Warm Paper").unwrap();
+        assert_eq!(it.appearance, "light");
+        assert_eq!(it.background, "#faf5eb");
+        assert_eq!(it.ansi[1], "#cc3333");
     }
 }

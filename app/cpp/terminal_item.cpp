@@ -591,6 +591,170 @@ void TerminalItem::setFontSize(qreal size)
     emit fontChanged();
 }
 
+void TerminalItem::setFontStyle(const QString &style)
+{
+    if (style == m_fontStyle)
+        return;
+    m_fontStyle = style;
+    m_font.setStyleName(style);
+    if (style.isEmpty())
+        m_font.setWeight(static_cast<QFont::Weight>(std::clamp(m_fontWeight, 100, 900)));
+    updateMetrics();
+    emit fontChanged();
+}
+
+void TerminalItem::setFontWeight(int weight)
+{
+    const int clamped = std::clamp(weight, 100, 900);
+    if (clamped == m_fontWeight)
+        return;
+    m_fontWeight = clamped;
+    if (m_fontStyle.isEmpty())
+        m_font.setWeight(static_cast<QFont::Weight>(clamped));
+    updateMetrics();
+    emit fontChanged();
+}
+
+void TerminalItem::setLineHeightPercent(int pct)
+{
+    const int clamped = std::clamp(pct, -20, 50);
+    if (clamped == m_lineHeightPercent)
+        return;
+    m_lineHeightPercent = clamped;
+    updateMetrics();
+    emit fontChanged();
+}
+
+void TerminalItem::setCharacterSpacing(qreal px)
+{
+    const qreal clamped = std::clamp(px, -2.0, 6.0);
+    if (qFuzzyCompare(clamped + 10.0, m_characterSpacing + 10.0))
+        return;
+    m_characterSpacing = clamped;
+    updateMetrics();
+    emit fontChanged();
+}
+
+void TerminalItem::setAllowsLigatures(bool allow)
+{
+    if (allow == m_allowsLigatures)
+        return;
+    m_allowsLigatures = allow;
+    const quint32 val = allow ? 1 : 0;
+    m_font.setFeature(QFont::Tag("liga"), val);
+    m_font.setFeature(QFont::Tag("calt"), val);
+    m_rebuildAll = true;
+    emit fontChanged();
+    update();
+}
+
+void TerminalItem::setBoldItalic(const QString &mode)
+{
+    if (mode == m_boldItalic)
+        return;
+    m_boldItalic = mode;
+    m_rebuildAll = true;
+    emit fontChanged();
+    update();
+}
+
+void TerminalItem::setFontSmoothing(bool smooth)
+{
+    if (smooth == m_fontSmoothing)
+        return;
+    m_fontSmoothing = smooth;
+    m_font.setStyleStrategy(smooth ? QFont::PreferAntialias : QFont::NoAntialias);
+    m_rebuildAll = true;
+    emit fontChanged();
+    update();
+}
+
+void TerminalItem::setImproveTextContrast(bool improve)
+{
+    if (improve == m_improveTextContrast)
+        return;
+    m_improveTextContrast = improve;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setForceThemePalette(bool force)
+{
+    if (force == m_forceThemePalette)
+        return;
+    m_forceThemePalette = force;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setCursorStyle(const QString &style)
+{
+    if (style == m_cursorStyle)
+        return;
+    m_cursorStyle = style;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setCursorBlinkSpeed(const QString &speed)
+{
+    if (speed == m_cursorBlinkSpeed)
+        return;
+    m_cursorBlinkSpeed = speed;
+    updateCursorBlink();
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setCursorBlinkIntervalMs(int ms)
+{
+    const int clamped = std::clamp(ms, 150, 2000);
+    if (clamped == m_cursorBlinkIntervalMs)
+        return;
+    m_cursorBlinkIntervalMs = clamped;
+    updateCursorBlink();
+    emit colorsChanged();
+}
+
+void TerminalItem::setCursorStyleForced(bool forced)
+{
+    if (forced == m_cursorStyleForced)
+        return;
+    m_cursorStyleForced = forced;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setCopyOnSelect(bool copy)
+{
+    if (copy == m_copyOnSelect)
+        return;
+    m_copyOnSelect = copy;
+    emit colorsChanged();
+}
+
+void TerminalItem::setSelectionForegroundMode(const QString &mode)
+{
+    if (mode == m_selectionForegroundMode)
+        return;
+    m_selectionForegroundMode = mode;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
+void TerminalItem::setSelectionForeground(const QColor &c)
+{
+    if (c == m_selectionForeground)
+        return;
+    m_selectionForeground = c;
+    m_rebuildAll = true;
+    emit colorsChanged();
+    update();
+}
+
 void TerminalItem::setAnsiPalette(const QVariantList &list)
 {
     if (list == m_paletteList) return;
@@ -664,8 +828,10 @@ void TerminalItem::updateMetrics()
     QFontMetricsF fm(plain);
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : qApp->devicePixelRatio();
     const qreal advance = fm.horizontalAdvance(QLatin1Char('M'));
-    m_cellWidth = std::max(1.0, std::round(advance * dpr)) / dpr;
-    m_cellHeight = std::ceil((fm.ascent() + fm.descent()) * dpr) / dpr;
+    m_cellWidth = std::max(1.0, std::round((advance + m_characterSpacing) * dpr)) / dpr;
+    const qreal baseH = fm.ascent() + fm.descent();
+    const qreal scaledH = baseH * (1.0 + m_lineHeightPercent / 100.0);
+    m_cellHeight = std::max(4.0, std::ceil(scaledH * dpr) / dpr);
     m_ascent = fm.ascent();
     m_font.setLetterSpacing(QFont::AbsoluteSpacing, m_cellWidth - advance);
     m_rebuildAll = true;
@@ -1031,8 +1197,12 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
             return;
         }
         QFont font = m_font;
-        font.setBold(st.bold);
-        font.setItalic(st.italic);
+        const bool allowBold = m_boldItalic == QLatin1String("both") || m_boldItalic == QLatin1String("bold");
+        const bool allowItalic = m_boldItalic == QLatin1String("both") || m_boldItalic == QLatin1String("italic");
+        if (allowBold && st.bold)
+            font.setBold(true);
+        if (allowItalic && st.italic)
+            font.setItalic(true);
         font.setStrikeOut(st.strike);
         QTextLayout layout(seg.text, font);
         layout.setCacheEnabled(true);
@@ -1154,6 +1324,36 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                     cell.style.strike = false;
                 }
             }
+            const bool isInvisible = styled && cell.text.isEmpty() && fg == cell.bg;
+            if (!isInvisible && m_forceThemePalette && !m_palette.empty() && fg.rgb() != defaultFg.rgb()) {
+                // Snap arbitrary RGB/256 text colors to the nearest theme ANSI color.
+                int bestDist = INT_MAX;
+                QColor best = fg;
+                for (const QColor &p : m_palette) {
+                    if (!p.isValid())
+                        continue;
+                    const int dr = fg.red() - p.red();
+                    const int dg = fg.green() - p.green();
+                    const int db = fg.blue() - p.blue();
+                    const int d = dr * dr + dg * dg + db * db;
+                    if (d < bestDist) {
+                        bestDist = d;
+                        best = p;
+                    }
+                }
+                best.setAlphaF(fg.alphaF());
+                fg = best;
+            }
+            if (!isInvisible && (m_improveTextContrast || m_forceThemePalette)) {
+                const QColor effBg = cell.hasBg ? cell.bg : defaultBg;
+                QColor opaqueFg = fg;
+                opaqueFg.setAlphaF(1.0);
+                if (contrast(opaqueFg, effBg) < 3.0) {
+                    QColor fixed = readableOn(opaqueFg, effBg, defaultFg);
+                    fixed.setAlphaF(fg.alphaF());
+                    fg = fixed;
+                }
+            }
             if (const int col = int(cells.size()); rowSelected && col >= rowSel.start_x && col <= rowSel.end_x) {
                 // Explicit or the default (which a program can set with
                 // OSC 11), whichever the cell is drawn on.
@@ -1172,7 +1372,12 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 } else {
                     cell.bg = selectionBg;
                     cell.hasBg = true;
-                    fg = readableOn(fg, selectionBg, defaultFg);
+                    if (m_selectionForegroundMode == QLatin1String("invert"))
+                        fg = readableOn(defaultBg, selectionBg, defaultFg);
+                    else if (m_selectionForegroundMode == QLatin1String("theme") && m_selectionForeground.isValid())
+                        fg = readableOn(m_selectionForeground, selectionBg, defaultFg);
+                    else
+                        fg = readableOn(fg, selectionBg, defaultFg);
                 }
             }
             cell.style.fg = fg;
@@ -1339,6 +1544,15 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         const int span = (wideTail && cx > 0) || (col < widths.size() && widths[col] == 2) ? 2 : 1;
         GhosttyCursorStyle cstyle = GHOSTTY_CURSOR_STYLE_BLOCK;
         ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &cstyle);
+        auto preferredCursorStyle = [&]() {
+            if (m_cursorStyle == QLatin1String("bar"))
+                return GHOSTTY_CURSOR_STYLE_BAR;
+            if (m_cursorStyle == QLatin1String("underline"))
+                return GHOSTTY_CURSOR_STYLE_UNDERLINE;
+            return GHOSTTY_CURSOR_STYLE_BLOCK;
+        };
+        if (m_cursorStyleForced || cstyle == GHOSTTY_CURSOR_STYLE_BLOCK)
+            cstyle = preferredCursorStyle();
         QColor cursorColor = colors.cursor_has_value ? toQColor(colors.cursor) : m_cursorColor;
         // Reverse video or a program's colors can put the cell under the
         // cursor on, or near, the cursor's own color. Below 3:1 against the
@@ -2152,6 +2366,8 @@ void TerminalItem::selectRelease(QPointF pos, bool inside)
     QClipboard *clipboard = QGuiApplication::clipboard();
     if (!text.isEmpty() && clipboard->supportsSelection())
         clipboard->setText(text, QClipboard::Selection);
+    if (m_copyOnSelect && !text.isEmpty())
+        clipboard->setText(text, QClipboard::Clipboard);
 }
 
 void TerminalItem::mousePressEvent(QMouseEvent *event)
@@ -2583,7 +2799,21 @@ void TerminalItem::reportFocus()
 
 void TerminalItem::updateCursorBlink()
 {
-    const bool blink = m_cursorBlinking && m_active && hasActiveFocus() && window() && window()->isActive();
+    int interval = 530;
+    bool allowBlink = true;
+    if (m_cursorBlinkSpeed == QLatin1String("off")) {
+        allowBlink = false;
+    } else if (m_cursorBlinkSpeed == QLatin1String("slow")) {
+        interval = 800;
+    } else if (m_cursorBlinkSpeed == QLatin1String("fast")) {
+        interval = 300;
+    } else if (m_cursorBlinkSpeed == QLatin1String("custom")) {
+        interval = std::clamp(m_cursorBlinkIntervalMs, 150, 2000);
+    }
+    if (m_cursorBlink.interval() != interval)
+        m_cursorBlink.setInterval(interval);
+
+    const bool blink = allowBlink && m_cursorBlinking && m_active && hasActiveFocus() && window() && window()->isActive();
     if (blink == m_cursorBlink.isActive())
         return;
     if (blink) {

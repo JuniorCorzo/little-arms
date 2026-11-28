@@ -1,12 +1,16 @@
 #include "notifier.h"
 
 #include <QCoreApplication>
+#include <QFile>
+#include <QFontDatabase>
 #include <QMetaObject>
 #include <QProcess>
 #include <QQmlEngine>
 #include <QStandardPaths>
 #include <QTimer>
 
+#include <algorithm>
+#include <cmath>
 #include <mutex>
 
 namespace {
@@ -182,6 +186,69 @@ void Notifier::sendQueued(const QString &key)
     const Next next = *it->next;
     it->next.reset();
     send(next.title, next.body, next.sessionId, next.windowId);
+}
+
+void Notifier::playSound(const QString &kind, qreal volume)
+{
+    const qreal clamped = std::clamp(volume, 0.0, 1.0);
+    if (clamped <= 0.01)
+        return;
+
+    QStringList candidates;
+    if (kind == QLatin1String("error")) {
+        candidates << QStringLiteral("/usr/share/sounds/freedesktop/stereo/dialog-error.oga")
+                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/bell.oga");
+    } else if (kind == QLatin1String("blocked")) {
+        candidates << QStringLiteral("/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
+                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/message-new-instant.oga")
+                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/bell.oga");
+    } else {
+        candidates << QStringLiteral("/usr/share/sounds/freedesktop/stereo/complete.oga")
+                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/message.oga")
+                   << QStringLiteral("/usr/share/sounds/freedesktop/stereo/bell.oga");
+    }
+    QString soundFile;
+    for (const QString &p : candidates) {
+        if (QFile::exists(p)) {
+            soundFile = p;
+            break;
+        }
+    }
+    if (soundFile.isEmpty())
+        return;
+
+    const QString pwPlay = QStandardPaths::findExecutable(QStringLiteral("pw-play"));
+    if (!pwPlay.isEmpty()) {
+        QProcess::startDetached(pwPlay, {QStringLiteral("--volume"), QString::number(clamped, 'f', 2), soundFile});
+        return;
+    }
+    const QString paPlay = QStandardPaths::findExecutable(QStringLiteral("paplay"));
+    if (!paPlay.isEmpty()) {
+        const int paVol = static_cast<int>(std::round(clamped * 65536.0));
+        QProcess::startDetached(paPlay, {QStringLiteral("--volume=") + QString::number(paVol), soundFile});
+    }
+}
+
+QStringList Notifier::fontFamilies(bool monoOnly) const
+{
+    QStringList out;
+    const QStringList all = QFontDatabase::families();
+    for (const QString &family : all) {
+        if (!monoOnly || QFontDatabase::isFixedPitch(family))
+            out.append(family);
+    }
+    out.sort(Qt::CaseInsensitive);
+    return out;
+}
+
+QStringList Notifier::fontStyles(const QString &family) const
+{
+    if (family.isEmpty())
+        return {QStringLiteral("Regular")};
+    QStringList styles = QFontDatabase::styles(family);
+    if (styles.isEmpty())
+        styles << QStringLiteral("Regular");
+    return styles;
 }
 
 void Notifier::terminalNotification(const QString &blockId, const QString &title, const QString &body)

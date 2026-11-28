@@ -447,11 +447,13 @@ Item {
 
                             ProgramIcon {
                                 id: rowIcon
+                                visible: Prefs.tabIconCount > 0
                                 anchors.left: parent.left
-                                anchors.leftMargin: 11
+                                anchors.leftMargin: visible ? 11 : 0
                                 anchors.verticalCenter: parent.verticalCenter
-                                glyphs: Programs.tabGlyphs(row.modelData, sidebar.blocks)
-                                size: 19
+                                glyphs: Programs.tabGlyphs(row.modelData, sidebar.blocks).slice(0, Math.max(0, Prefs.tabIconCount))
+                                size: visible ? 19 : 0
+                                tiled: Prefs.tabIconColorMode === "always" || (Prefs.tabIconColorMode === "active_tab" && row.selected)
                             }
                             StatusDot {
                                 visible: Prefs.showsProgramStatusInTabs && !!row.status && row.status.record.state !== "idle"
@@ -472,7 +474,7 @@ Item {
                                 elide: Text.ElideRight
                                 color: Style.t.text
                                 font.family: Style.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: Prefs.sidebarTextSize > 0 ? Prefs.sidebarTextSize : 13
                                 renderType: Text.NativeRendering
                             }
                             MouseArea {

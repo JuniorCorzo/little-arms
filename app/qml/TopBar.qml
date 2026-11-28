@@ -110,7 +110,9 @@ Item {
         readonly property var windows: bar.view && bar.view.windows ? bar.view.windows : []
         readonly property real available: Math.max(0, trailing.x - leading.x - leading.width - 16)
         readonly property real minTab: 96
-        readonly property real tabWidth: windows.length ? Math.max(minTab, Math.min(238, available / windows.length)) : 0
+        readonly property real tabWidth: windows.length
+            ? Math.max(minTab, Prefs.tabsFillAvailableSpace ? available / windows.length : Math.min(238, available / windows.length))
+            : 0
         readonly property int activeIndex: windows.findIndex(w => bar.view && w.window_id === bar.view.active_window_id)
         anchors.left: leading.right
         anchors.leftMargin: 8
@@ -188,12 +190,14 @@ Item {
                         }
                         ProgramIcon {
                             id: tabIcon
+                            visible: Prefs.tabIconCount > 0
                             anchors.left: parent.left
-                            anchors.leftMargin: 12
+                            anchors.leftMargin: visible ? 12 : 0
                             anchors.verticalCenter: parent.verticalCenter
-                            glyphs: Programs.tabGlyphs(tab.modelData, bar.blocks)
-                            size: 17
+                            glyphs: Programs.tabGlyphs(tab.modelData, bar.blocks).slice(0, Math.max(0, Prefs.tabIconCount))
+                            size: visible ? 17 : 0
                             fan: "right"
+                            tiled: Prefs.tabIconColorMode === "always" || (Prefs.tabIconColorMode === "active_tab" && tab.active)
                         }
                         StatusDot {
                             visible: Prefs.showsProgramStatusInTabs && !!tab.status && tab.status.record.state !== "idle"

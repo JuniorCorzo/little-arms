@@ -7,6 +7,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::{Mutex, OnceLock};
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -17,6 +18,69 @@ use tokio_tungstenite::tungstenite::http::{HeaderValue, Request};
 use tokio_tungstenite::WebSocketStream;
 
 use crate::{Error, Result};
+
+#[derive(Debug, Clone, Default)]
+struct SshAgentConfig {
+    /// "system", "custom", or "none".
+    mode: String,
+    custom_path: String,
+}
+
+fn ssh_agent_config() -> &'static Mutex<SshAgentConfig> {
+    static CFG: OnceLock<Mutex<SshAgentConfig>> = OnceLock::new();
+    CFG.get_or_init(|| Mutex::new(SshAgentConfig { mode: "system".into(), custom_path: String::new() }))
+}
+
+/// Configure which SSH agent `ssh://` connections use (Settings > Remote Hosts > SSH).
+pub fn set_ssh_agent(mode: &str, custom_path: &str) {
+    let mut cfg = ssh_agent_config().lock().unwrap();
+    cfg.mode = mode.trim().to_ascii_lowercase();
+    cfg.custom_path = custom_path.trim().to_string();
+}
+
+/// Probe the selected SSH agent with `ssh-add -l` and return a short status line.
+pub fn probe_ssh_agent(mode: &str, custom_path: &str) -> String {
+    let m = mode.trim().to_ascii_lowercase();
+    if m == "none" {
+        return "SSH agent disabled. ssh still uses the key files in your ssh configuration.".into();
+    }
+    let custom = custom_path.trim();
+    if m == "custom" && custom.is_empty() {
+        return "Enter a custom SSH agent socket path.".into();
+    }
+    let mut cmd = std::process::Command::new("ssh-add");
+    cmd.arg("-l");
+    if m == "custom" {
+        cmd.env("SSH_AUTH_SOCK", custom);
+    }
+    match cmd.output() {
+        Ok(out) => {
+            if out.status.success() {
+                let count = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty()).count();
+                if count == 1 {
+                    "1 key loaded in the SSH agent.".into()
+                } else {
+                    format!("{count} keys loaded in the SSH agent.")
+                }
+            } else {
+                let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+                let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                if stderr.contains("no identities") || stdout.contains("no identities") {
+                    if m == "custom" {
+                        "The custom agent has no keys loaded. ssh still uses the key files in your ssh configuration.".into()
+                    } else {
+                        "The system agent has no keys loaded. ssh still uses the key files in your ssh configuration.".into()
+                    }
+                } else if m == "custom" {
+                    format!("Could not reach the SSH agent at {custom}.")
+                } else {
+                    "No SSH agent is running. ssh still uses the key files in your ssh configuration.".into()
+                }
+            }
+        }
+        Err(_) => "ssh-add is not installed. ssh still uses the key files in your ssh configuration.".into(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
@@ -245,6 +309,17 @@ impl Endpoint {
         let control_dir = PathBuf::from(runtime).join("little-arms");
         let _ = std::fs::create_dir_all(&control_dir);
         let mut cmd = Command::new(ssh);
+        let agent = ssh_agent_config().lock().unwrap().clone();
+        match agent.mode.as_str() {
+            "none" => {
+                cmd.env_remove("SSH_AUTH_SOCK");
+                cmd.args(["-o", "IdentityAgent=none"]);
+            }
+            "custom" if !agent.custom_path.is_empty() => {
+                cmd.env("SSH_AUTH_SOCK", &agent.custom_path);
+            }
+            _ => {}
+        }
         cmd.arg("-T")
             .args(["-o", "BatchMode=yes"])
             .args(["-o", "ServerAliveInterval=15"])

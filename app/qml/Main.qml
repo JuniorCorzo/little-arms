@@ -37,12 +37,68 @@ Window {
         return view && view.label ? view.label : "";
     }
 
-    // Rex's toolbar layouts.
+    // Rex's toolbar layouts and visibility behavior.
     readonly property string layoutMode: Prefs.toolbarLayout
     readonly property bool vertical: layoutMode === "left" || layoutMode === "right"
-    readonly property bool sidebarShown: vertical && Prefs.sidebarVisible
-    readonly property bool barShown: !sidebarShown
+    readonly property bool toolbarHidden: Prefs.toolbarBehavior === "hidden"
+    readonly property bool sidebarShown: vertical && Prefs.sidebarVisible && !toolbarHidden
+    readonly property bool barShown: !sidebarShown && !toolbarHidden
     readonly property bool barAtBottom: layoutMode === "below"
+
+    readonly property var shortcutOverrides: {
+        try { return JSON.parse(Prefs.customShortcuts || "{}"); }
+        catch (e) { return {}; }
+    }
+    function shortcutFor(actionName, fallback) {
+        if (Object.prototype.hasOwnProperty.call(shortcutOverrides, actionName))
+            return shortcutOverrides[actionName];
+        return fallback;
+    }
+
+    function syncTheme() {
+        Theme.setThemeConfig(JSON.stringify({
+            source: Prefs.themeSource || "omarchy",
+            colorScheme: Prefs.colorScheme || "auto",
+            lightId: Prefs.lightThemeId || "merino-light",
+            darkId: Prefs.darkThemeId || "merino-dark",
+            tintWithTheme: Prefs.tintWithTheme,
+            lightExtended: Prefs.lightUseExtendedPalette,
+            darkExtended: Prefs.darkUseExtendedPalette
+        }));
+    }
+
+    function statusChannelEnabled(statusKey, channel) {
+        const defaults = {
+            working: { tabs: true, notifications: false, sound: false },
+            blocked: { tabs: true, notifications: true, sound: true },
+            error:   { tabs: true, notifications: true, sound: true },
+            done:    { tabs: true, notifications: true, sound: true }
+        };
+        let parsed = {};
+        try { parsed = JSON.parse(Prefs.programActivityStatusPrefs || "{}"); } catch (e) {}
+        const merged = Object.assign({}, defaults[statusKey] || {}, parsed[statusKey] || {});
+        return !!merged[channel];
+    }
+
+    property string pendingExternalLink: ""
+    property string pendingExternalScheme: ""
+    function isStandardScheme(scheme) {
+        return scheme === "http" || scheme === "https" || scheme === "mailto" || scheme === "file" || scheme === "";
+    }
+    function isTrustedScheme(scheme) {
+        try {
+            const list = JSON.parse(Prefs.terminalTrustedSchemes || "[]");
+            return list.indexOf(scheme) >= 0;
+        } catch (e) { return false; }
+    }
+    function trustScheme(scheme) {
+        let list = [];
+        try { list = JSON.parse(Prefs.terminalTrustedSchemes || "[]"); } catch (e) {}
+        if (scheme && list.indexOf(scheme) < 0) {
+            list.push(scheme);
+            Prefs.terminalTrustedSchemes = JSON.stringify(list);
+        }
+    }
 
     readonly property real fontSize: Math.max(7, Style.t.monoSize + Prefs.fontDelta)
     // The font size's range, as a change from the theme's size: Settings'
@@ -59,14 +115,14 @@ Window {
     // The picker counts from the moment it starts opening (`visible`), not
     // once its animation ends (`opened`): it has the keyboard by then.
     readonly property bool modalOpen: commandPalette.open || settingsWindow.open || hostSheet.open || sessionPicker.visible
-                                      || pasteConfirm.open || launchErrorOpen
+                                      || pasteConfirm.open || launchErrorOpen || pendingExternalLink !== ""
                                       || switchPending
     // Shortcuts wait too while the leader waits for its key, which goes to
     // the leader instead (a chord with Ctrl or Alt just ends it), or while a
     // context menu handles its own shortcuts.
     readonly property bool shortcutsOff: modalOpen || leaderActive || Nav.openMenus > 0
     // The full-window overlays also take the pointer off the panes.
-    readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open || launchErrorOpen
+    readonly property bool overlayOpen: commandPalette.open || settingsWindow.open || hostSheet.open || launchErrorOpen || pendingExternalLink !== ""
     // The keyboard is in a terminal (not the sidebar filter or a field),
     // so terminal paste and program clipboard writes apply.
     readonly property bool terminalFocused: activeFocusItem instanceof TerminalItem
@@ -188,7 +244,8 @@ Window {
     property bool leaderActive: false
 
     Component.onCompleted: {
-        Theme.setFollowOmarchy(Prefs.themeSource === "omarchy");
+        root.syncTheme();
+        Workspace.setSshAgent(Prefs.sshAgentChoice, Prefs.sshAgentCustomPath);
         Actions.preferGenerated = Prefs.prefersGeneratedTitles;
         Workspace.start(Prefs.lastSessionId, Prefs.clientLabel || "");
         Workspace.setTerminalTheme(JSON.stringify(Style.t.terminalTheme));
@@ -199,7 +256,15 @@ Window {
     }
     Connections {
         target: Prefs
-        function onThemeSourceChanged() { Theme.setFollowOmarchy(Prefs.themeSource === "omarchy"); }
+        function onThemeSourceChanged() { root.syncTheme(); }
+        function onColorSchemeChanged() { root.syncTheme(); }
+        function onLightThemeIdChanged() { root.syncTheme(); }
+        function onDarkThemeIdChanged() { root.syncTheme(); }
+        function onTintWithThemeChanged() { root.syncTheme(); }
+        function onLightUseExtendedPaletteChanged() { root.syncTheme(); }
+        function onDarkUseExtendedPaletteChanged() { root.syncTheme(); }
+        function onSshAgentChoiceChanged() { Workspace.setSshAgent(Prefs.sshAgentChoice, Prefs.sshAgentCustomPath); }
+        function onSshAgentCustomPathChanged() { Workspace.setSshAgent(Prefs.sshAgentChoice, Prefs.sshAgentCustomPath); }
         function onPrefersGeneratedTitlesChanged() {
             Actions.preferGenerated = Prefs.prefersGeneratedTitles;
             root.titleRevision++;
@@ -226,6 +291,19 @@ Window {
                 linkNotice.failure("Couldn't open " + original + ": " + error);
                 return;
             }
+            const m = String(url).match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+            const scheme = m ? m[1].toLowerCase() : "";
+            if (!root.isStandardScheme(scheme) && !root.isTrustedScheme(scheme)) {
+                if (Prefs.terminalCustomSchemeLinks === "never") {
+                    linkNotice.failure("Blocked " + scheme + ":// link (Settings > Terminal > Links)");
+                    return;
+                }
+                if (Prefs.terminalCustomSchemeLinks === "ask") {
+                    root.pendingExternalLink = url;
+                    root.pendingExternalScheme = scheme;
+                    return;
+                }
+            }
             if (!Qt.openUrlExternally(url)) {
                 linkNotice.failure("Couldn't open " + url);
                 return;
@@ -247,6 +325,13 @@ Window {
     function performFor(hostKey, json) {
         let r = {};
         try { r = JSON.parse(json); } catch (e) { return; }
+        if (!Prefs.remoteControl) {
+            Workspace.callHost(hostKey, "client.reply", JSON.stringify({
+                call_id: r.call_id,
+                error: { code: "refused", message: "Remote Control is turned off in Settings > General" }
+            }));
+            return;
+        }
         const name = r.action || "";
         const args = Object.assign({}, r.args || {});
         if (r.session_id && !args.session_id) args.session_id = r.session_id;
@@ -359,14 +444,42 @@ Window {
             }
         }
         seenStates = next;
-        if (!Prefs.showsProgramActivityNotifications || root.active) return;
         for (const c of changed) {
+            const st = c.record.state;
+            if (Prefs.playsProgramActivitySounds && root.statusChannelEnabled(st, "sound"))
+                Notifier.playSound(st, Prefs.programActivitySoundVolume);
+            if (!Prefs.showsProgramActivityNotifications || root.active || !root.statusChannelEnabled(st, "notifications"))
+                continue;
             const tab = tabOf(c.blockId);
             const title = tab ? Actions.tabTitle(tab.window, blocks) : Actions.displayTitle(blocks[c.blockId] || {});
-            const e = { state: c.record.state, kind: c.record.kind || "",
+            const e = { state: st, kind: c.record.kind || "",
                         progress: c.record.progress === undefined ? null : c.record.progress };
             const msg = c.record.msg || c.record.title || "";
             notifyFor(c.blockId, title || "Little Arms", Activity.stateLabel(e) + (msg ? ": " + msg : ""));
+        }
+    }
+
+    // Tailscale state system notifications (Settings > Notifications > System Notifications).
+    property string lastTailscaleState: ""
+    property string lastTailscaleError: ""
+    Connections {
+        target: Remote
+        function onTailscaleChanged() {
+            const ts = Remote.tailscale;
+            if (!ts || !Notifier.available) return;
+            const st = ts.state || "";
+            const err = ts.error || "";
+            if (st !== root.lastTailscaleState) {
+                if (st === "needs_login" && Prefs.notifyTailscaleSignIn)
+                    Notifier.send("Tailscale sign-in required", "Open Settings > Server to finish signing in.", "", "");
+                else if (st === "needs_machine_approval" && Prefs.notifyTailscaleApproval)
+                    Notifier.send("Tailscale device approval needed", "A tailnet administrator must approve this computer.", "", "");
+                root.lastTailscaleState = st;
+            }
+            if (err && err !== root.lastTailscaleError && Prefs.notifyTailscaleFailures) {
+                Notifier.send("Tailscale error", err, "", "");
+            }
+            root.lastTailscaleError = err;
         }
     }
     Connections {
@@ -754,11 +867,67 @@ Window {
 
     LinkNotice {
         id: linkNotice
+        readonly property string pos: Prefs.notificationPosition || "bottom-right"
         maxWidth: panes.width - 32
-        anchors.horizontalCenter: panes.horizontalCenter
-        anchors.bottom: panes.bottom
-        anchors.bottomMargin: 14
+        x: pos.indexOf("left") >= 0 ? panes.x + 14
+         : pos.indexOf("right") >= 0 ? panes.x + panes.width - width - 14
+         : panes.x + (panes.width - width) / 2
+        y: pos.indexOf("top") >= 0 ? panes.y + 14 : panes.y + panes.height - height - 14
         z: 5
+    }
+
+    // Confirmation overlay for non-web links (ssh://, etc.) when "Links that open apps" is Ask First.
+    Item {
+        id: linkConfirmOverlay
+        anchors.fill: parent
+        z: 13
+        visible: root.pendingExternalLink !== ""
+        Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.42) }
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: root.pendingExternalLink = "" }
+        Rectangle {
+            width: Math.min(440, parent.width - 48)
+            height: linkCol.implicitHeight + 32
+            anchors.centerIn: parent
+            radius: Style.r(12)
+            color: Style.t.container
+            border.width: 1
+            border.color: Style.t.popoverBorder
+            Column {
+                id: linkCol
+                x: 18; y: 16; width: parent.width - 36; spacing: 12
+                Text {
+                    text: "Open " + root.pendingExternalScheme + ":// link?"
+                    color: Style.t.text; font.family: Style.uiFont; font.pixelSize: 15; font.weight: Font.DemiBold
+                }
+                Text {
+                    width: parent.width; wrapMode: Text.WrapAnywhere
+                    text: root.pendingExternalLink
+                    color: Style.t.textSecondary; font.family: Style.monoFont; font.pixelSize: 12
+                }
+                Row {
+                    anchors.right: parent.right; spacing: 8
+                    SettingButton { text: "Cancel"; onClicked: root.pendingExternalLink = "" }
+                    SettingButton {
+                        text: "Always Open"
+                        onClicked: {
+                            const u = root.pendingExternalLink;
+                            root.trustScheme(root.pendingExternalScheme);
+                            root.pendingExternalLink = "";
+                            if (!Qt.openUrlExternally(u)) linkNotice.failure("Couldn't open " + u);
+                        }
+                    }
+                    SettingButton {
+                        text: "Open"
+                        primary: true
+                        onClicked: {
+                            const u = root.pendingExternalLink;
+                            root.pendingExternalLink = "";
+                            if (!Qt.openUrlExternally(u)) linkNotice.failure("Couldn't open " + u);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     LeaderHint {
@@ -1044,6 +1213,21 @@ Window {
                 autoRepeat: false
                 enabled: !root.shortcutsOff
                 onActivated: if (index < root.sessions.length) Nav.switchSession(root.sessions[index].session_id)
+            }
+        }
+    }
+
+    // Custom shortcuts recorded in Settings > Shortcuts take priority.
+    Repeater {
+        model: Object.keys(root.shortcutOverrides).filter(k => !!root.shortcutOverrides[k])
+        delegate: Item {
+            required property string modelData
+            Shortcut {
+                context: Qt.ApplicationShortcut
+                autoRepeat: false
+                sequence: root.shortcutOverrides[modelData] || ""
+                enabled: !root.shortcutsOff && sequence !== ""
+                onActivated: root.run(modelData)
             }
         }
     }

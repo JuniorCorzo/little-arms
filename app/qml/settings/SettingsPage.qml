@@ -4,8 +4,9 @@ import QtCore
 import LittleArms
 import "../SettingsSchema.js" as Schema
 
-// A settings page built from SettingsSchema.js, or the search spotlight's
-// results across every page when `query` is set.
+// A settings page built from SettingsSchema.js (including sub-pages like
+// Customize Tabs, Customize Panes, and Advanced Font Settings), or the search
+// spotlight's results across every page when `query` is set.
 Flickable {
     id: page
     property string pageId: "general"
@@ -14,12 +15,14 @@ Flickable {
 
     readonly property var info: Schema.page(pageId)
     readonly property var groups: {
-        const list = query ? Schema.search(query, Prefs)
-                           : Schema.rows.filter(r => r.page === pageId && Schema.visible(r, Prefs));
+        const list = query
+            ? Schema.search(query, Prefs)
+            : Schema.rows.filter(r => r.page === pageId && !r.customOnly && Schema.visible(r, Prefs));
         const out = [];
         const at = {};
         for (const r of list) {
-            const name = query ? Schema.page(r.page).title + " › " + r.section : r.section;
+            const p = Schema.page(r.page);
+            const name = query ? (p ? p.title + " › " : "") + r.section : r.section;
             if (!(name in at)) {
                 at[name] = out.length;
                 out.push({ title: name, rows: [] });
@@ -34,10 +37,16 @@ Flickable {
     readonly property string settingsPath:
         StandardPaths.writableLocation(StandardPaths.ConfigLocation).toString().replace(/^file:\/\//, "") + "/little-arms/settings.ini"
     property string reloadNote: ""
+    property bool copiedEndpoint: false
 
-    contentHeight: column.implicitHeight + 48
+    contentHeight: column.implicitHeight + 40
     clip: true
     boundsBehavior: Flickable.StopAtBounds
+    onPageIdChanged: contentY = 0
+    onQueryChanged: contentY = 0
+
+    Timer { id: copyTimer; interval: 1400; onTriggered: page.copiedEndpoint = false }
+    TextEdit { id: clip; visible: false; function put(s) { text = s; selectAll(); copy(); } }
 
     Connections {
         target: Workspace
@@ -46,26 +55,18 @@ Flickable {
             const r = JSON.parse(result);
             if (!ok) { page.reloadNote = r.error || "Couldn't reload."; return; }
             const problems = (r.diagnostics || []).length;
-            page.reloadNote = problems ? problems + (problems === 1 ? " problem" : " problems") + " in init.lua; run rex config check for details."
-                                       : "Reloaded with no problems.";
+            page.reloadNote = problems
+                ? problems + (problems === 1 ? " problem" : " problems") + " in init.lua; run rex config check for details."
+                : "Reloaded with no problems.";
         }
     }
 
     Column {
         id: column
-        x: 28
-        y: 22
-        width: page.width - 56
-        spacing: 22
-
-        Text {
-            text: page.query ? "Results" : (page.info ? page.info.title : "")
-            color: Style.t.text
-            font.family: Style.uiFont
-            font.pixelSize: 20
-            font.weight: Font.DemiBold
-            renderType: Text.NativeRendering
-        }
+        x: 24
+        y: 18
+        width: page.width - 48
+        spacing: 20
 
         Text {
             visible: !!page.query && page.groups.length === 0
@@ -79,12 +80,12 @@ Flickable {
             renderType: Text.NativeRendering
         }
 
+        // General > App Version card.
         Loader {
             width: parent.width
             active: !page.query && page.pageId === "general"
             visible: active
             sourceComponent: SettingGroup {
-                title: "App Version"
                 Item {
                     width: parent ? parent.width : 400
                     implicitHeight: Math.max(58, aboutTexts.implicitHeight + 22)
@@ -121,7 +122,7 @@ Flickable {
                         }
                         Text {
                             width: parent.width
-                            text: "A Rex client for Linux. Update it with your package manager."
+                            text: "A native Rex client for Linux. Update it with your package manager."
                             color: Style.t.textSecondary
                             font.family: Style.uiFont
                             font.pixelSize: 11
@@ -151,6 +152,7 @@ Flickable {
             }
         }
 
+        // General > Configuration (init.lua).
         Loader {
             width: parent.width
             active: !page.query && page.pageId === "general"
@@ -166,7 +168,6 @@ Flickable {
                         SettingButton { text: "Open"; onClicked: Qt.openUrlExternally("file://" + page.configPath) }
                         SettingButton {
                             text: "Reload"
-                            // The path shown is this machine's init.lua, so reload the local server.
                             onClicked: Workspace.requestHost("settings-config-reload", "local", "server.config_reload", "{}")
                         }
                     }
@@ -174,21 +175,30 @@ Flickable {
             }
         }
 
+        // Developer > Local API + Diagnostics when Developer Mode is on.
         Loader {
             width: parent.width
-            active: !page.query && page.pageId === "themes"
+            active: !page.query && page.pageId === "developer" && Prefs.developerModeEnabled
             visible: active
             sourceComponent: SettingGroup {
-                title: "Omarchy"
-                note: "Fonts, corners and motion follow Omarchy and Hyprland either way."
+                title: "Local API"
                 SettingRow {
-                    title: "Current theme"
-                    desc: Style.t.themeName ? Style.t.themeName.split("-").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") + (Prefs.themeSource === "rex" ? " (not in use)" : "") : "Not running on Omarchy"
-                    SettingButton { text: "Reload Theme"; icon: "refresh-cw"; onClicked: Theme.reload() }
+                    title: "Local API URL"
+                    desc: Remote.localHost && Remote.localHost.endpoint ? Remote.localHost.endpoint : "Not connected"
+                    SettingButton {
+                        text: page.copiedEndpoint ? "Copied" : "Copy"
+                        icon: page.copiedEndpoint ? "check" : "copy"
+                        enabled: !!(Remote.localHost && Remote.localHost.endpoint)
+                        onClicked: {
+                            const ep = Remote.localHost.endpoint;
+                            clip.put(ep.indexOf("://") >= 0 ? ep : "unix://" + ep);
+                            page.copiedEndpoint = true;
+                            copyTimer.restart();
+                        }
+                    }
                 }
             }
         }
-
         Loader {
             width: parent.width
             active: !page.query && page.pageId === "developer" && Prefs.developerModeEnabled
