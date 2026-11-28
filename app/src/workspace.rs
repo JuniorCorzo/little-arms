@@ -616,7 +616,11 @@ fn first_leaf_id(node: &Value) -> Option<String> {
     if let Some(id) = node["block_id"].as_str() {
         return Some(id.to_string());
     }
-    first_leaf_id(&node["split"]["before"]).or_else(|| first_leaf_id(&node["split"]["after"]))
+    let split = &node["split"];
+    if !split.is_object() {
+        return None;
+    }
+    first_leaf_id(&split["before"]).or_else(|| first_leaf_id(&split["after"]))
 }
 
 /// Count how many leaves a subtree contributes along `direction` ("horizontal"
@@ -863,6 +867,9 @@ fn zoomed_share(view: &Value, block: &str) -> Option<(f64, f64)> {
             return Some((node["rect"][2].as_f64()?, node["rect"][3].as_f64()?));
         }
         let split = &node["split"];
+        if !split.is_object() {
+            return None;
+        }
         find(&split["before"], block).or_else(|| find(&split["after"], block))
     }
     find(&layer["layout"], block)
@@ -2355,5 +2362,33 @@ mod tests {
         assert_eq!(resizes[0].1, "b1");
         assert_eq!(resizes[0].2, "b2");
         assert!((resizes[0].3 - (1.0 / 3.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn zoomed_share_and_first_leaf_do_not_recurse_on_leaves_or_null() {
+        assert_eq!(first_leaf_id(&Value::Null), None);
+        assert_eq!(first_leaf_id(&json!({})), None);
+
+        let view = json!({
+            "windows": [{
+                "window_id": "w1",
+                "zoomed_block_id": "b2",
+                "layers": [{
+                    "layer_id": "l1",
+                    "kind": "tiled",
+                    "blocks": [{"block_id": "b1"}, {"block_id": "b2"}],
+                    "layout": {
+                        "split": {
+                            "direction": "horizontal",
+                            "ratio": 0.5,
+                            "before": {"block_id": "b1", "rect": [0.0, 0.0, 0.5, 1.0]},
+                            "after": {"block_id": "b2", "rect": [0.5, 0.0, 0.5, 1.0]}
+                        }
+                    }
+                }]
+            }]
+        });
+        assert_eq!(zoomed_share(&view, "b2"), Some((0.5, 1.0)));
+        assert_eq!(zoomed_share(&view, "b1"), None);
     }
 }
