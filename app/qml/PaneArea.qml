@@ -191,6 +191,7 @@ Item {
     function sync() {
         const items = [];
         const splits = [];
+        const floatLayers = [];
         const win = activeWindow;
         if (win) {
             // A zoomed tiled pane fills the tiled layer and floating panes stay
@@ -210,6 +211,11 @@ Item {
                                      layerId: layer.layer_id || "", lx: 0, ly: 0, lw: 1, lh: 1 });
                         continue;
                     }
+                    if (layer.kind !== "tiled" && layer.bounds && (layer.blocks || []).length > 0) {
+                        floatLayers.push({ layerId: layer.layer_id || "", layerIndex: i,
+                                           lx: layer.bounds[0], ly: layer.bounds[1],
+                                           lw: layer.bounds[2], lh: layer.bounds[3] });
+                    }
                     collect(layer.layout, layer, i, layer.kind !== "tiled", items);
                     collectSplits(layer.layout, layer, i, splits);
                 }
@@ -217,6 +223,17 @@ Item {
                     items.unshift({ blockId: zoomed, rx: 0, ry: 0, rw: 1, rh: 1, floating: false, layerIndex: 0,
                                     layerId: "", lx: 0, ly: 0, lw: 1, lh: 1 });
             }
+        }
+        const wantedLayers = {};
+        for (const fl of floatLayers) wantedLayers[fl.layerId] = true;
+        for (let i = floatingLayers.count - 1; i >= 0; i--)
+            if (!wantedLayers[floatingLayers.get(i).layerId]) floatingLayers.remove(i);
+        for (const fl of floatLayers) {
+            let found = -1;
+            for (let i = 0; i < floatingLayers.count; i++)
+                if (floatingLayers.get(i).layerId === fl.layerId) { found = i; break; }
+            if (found < 0) floatingLayers.append(fl);
+            else floatingLayers.set(found, fl);
         }
         const wanted = {};
         for (const item of items) wanted[item.blockId] = item;
@@ -631,6 +648,43 @@ Item {
 
     ListModel { id: panes }
     ListModel { id: dividers }
+    ListModel { id: floatingLayers }
+
+    // One unified drop shadow and crisp outer border per floating layer so
+    // split floating windows render as a single window without colliding shadows.
+    Repeater {
+        model: floatingLayers
+        delegate: Item {
+            id: flShell
+            required property string layerId
+            required property int layerIndex
+            required property real lx
+            required property real ly
+            required property real lw
+            required property real lh
+            readonly property var lres: area.layerResize[layerId] || null
+            readonly property var loff: area.layerOffset[layerId] || ({ dx: 0, dy: 0 })
+            readonly property bool interacting: (area.dragging && area.dragLayerId === layerId)
+                                                || area.resizingLayer === layerId || !!lres
+            z: layerIndex * 10 - 1
+            x: area.px(lx, area.width) + (lres ? lres.dx : 0) + loff.dx
+            y: area.px(ly, area.height) + (lres ? lres.dy : 0) + loff.dy
+            width: Math.max(0, area.px(lw, area.width) - area.gap + (lres ? lres.dw : 0))
+            height: Math.max(0, area.px(lh, area.height) - area.gap + (lres ? lres.dh : 0))
+            Behavior on x { enabled: !Style.reduceMotion && !flShell.interacting; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: !Style.reduceMotion && !flShell.interacting; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
+            Behavior on width { enabled: !Style.reduceMotion && !flShell.interacting; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
+            Behavior on height { enabled: !Style.reduceMotion && !flShell.interacting; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
+            RectangularShadow {
+                anchors.fill: parent
+                radius: Style.radius
+                offset.y: 10
+                blur: 30
+                spread: -4
+                color: Qt.rgba(0, 0, 0, Style.t.mode === "light" ? 0.18 : 0.42)
+            }
+        }
+    }
 
     // The borders between split panes: drag one to move it, as in Rex.
     // While dragging, the new ratio goes to the server every few frames and
@@ -654,13 +708,20 @@ Item {
             required property string layerId
             // Window fractions to pixels, through the layer's live resize.
             readonly property var lres: area.layerResize[layerId] || null
+            readonly property bool inFloating: layerIndex > 0
+            readonly property real flX: area.px(lx, area.width) + (lres ? lres.dx : 0)
+            readonly property real flY: area.px(ly, area.height) + (lres ? lres.dy : 0)
+            readonly property real flW: Math.max(1, area.px(lw, area.width) - area.gap + (lres ? lres.dw : 0))
+            readonly property real flH: Math.max(1, area.px(lh, area.height) - area.gap + (lres ? lres.dh : 0))
             function mx(f) {
+                if (inFloating) return flX + ((f - lx) / Math.max(1e-6, lw)) * flW;
                 const p = area.px(f, area.width);
                 if (!lres) return p;
                 const L = area.px(lx, area.width), LW = area.px(lw, area.width);
                 return L + lres.dx + (p - L) * (LW + lres.dw) / Math.max(1, LW);
             }
             function my(f) {
+                if (inFloating) return flY + ((f - ly) / Math.max(1e-6, lh)) * flH;
                 const p = area.px(f, area.height);
                 if (!lres) return p;
                 const L = area.px(ly, area.height), LH = area.px(lh, area.height);
@@ -693,17 +754,17 @@ Item {
             hoverEnabled: true
             preventStealing: true
             cursorShape: horizontal ? Qt.SplitHCursor : Qt.SplitVCursor
-            x: (horizontal ? mx(sx + sw * shown) - area.gap / 2 - grab / 2 : mx(sx)) + offset.dx
-            y: (horizontal ? my(sy) : my(sy + sh * shown) - area.gap / 2 - grab / 2) + offset.dy
-            width: horizontal ? grab : mx(sx + sw) - mx(sx) - area.gap
-            height: horizontal ? my(sy + sh) - my(sy) - area.gap : grab
+            x: (horizontal ? mx(sx + sw * shown) - (inFloating ? 0 : area.gap / 2) - grab / 2 : mx(sx)) + offset.dx
+            y: (horizontal ? my(sy) : my(sy + sh * shown) - (inFloating ? 0 : area.gap / 2) - grab / 2) + offset.dy
+            width: horizontal ? grab : mx(sx + sw) - mx(sx) - (inFloating ? 0 : area.gap)
+            height: horizontal ? my(sy + sh) - my(sy) - (inFloating ? 0 : area.gap) : grab
             function ratioAt(mouse) {
                 const p = mapToItem(area, mouse.x, mouse.y);
                 // The border's centre is half a grab past the press point's
                 // offset into it, and half a gap past where the before pane ends.
-                const along = (horizontal ? p.x - offset.dx : p.y - offset.dy) - pressOffset + grab / 2 + area.gap / 2;
-                const r = horizontal ? (along - area.px(sx, area.width)) / Math.max(1, area.px(sw, area.width))
-                                     : (along - area.px(sy, area.height)) / Math.max(1, area.px(sh, area.height));
+                const along = (horizontal ? p.x - offset.dx : p.y - offset.dy) - pressOffset + grab / 2 + (inFloating ? 0 : area.gap / 2);
+                const r = horizontal ? (along - mx(sx)) / Math.max(1, mx(sx + sw) - mx(sx))
+                                     : (along - my(sy)) / Math.max(1, my(sy + sh) - my(sy));
                 // Each side keeps room for a usable terminal: about 12
                 // columns across, or 4 rows plus a header down, with the
                 // card's padding and the gap. The font's cell is estimated
@@ -893,12 +954,21 @@ Item {
             canFloat: area.tiledCount > 1
             onLeaderKey: (text, key, modifiers) => area.leaderKey(text, key, modifiers)
 
-            x: lres ? area.px(lx, area.width) + lres.dx + (area.px(rx, area.width) - area.px(lx, area.width)) * sx
-                    : area.px(rx, area.width) + dx
-            y: lres ? area.px(ly, area.height) + lres.dy + (area.px(ry, area.height) - area.px(ly, area.height)) * sy
-                    : area.px(ry, area.height) + dy
-            width: lres ? area.px(rw, area.width) * sx - area.gap : area.px(rw, area.width) - area.gap + dw
-            height: lres ? area.px(rh, area.height) * sy - area.gap : area.px(rh, area.height) - area.gap + dh
+            // Floating layers partition their outer box flush without internal
+            // gaps so split floating panes form one unified floating window.
+            readonly property real flX: area.px(lx, area.width) + (lres ? lres.dx : 0) + dx
+            readonly property real flY: area.px(ly, area.height) + (lres ? lres.dy : 0) + dy
+            readonly property real flW: Math.max(1, area.px(lw, area.width) - area.gap + (lres ? lres.dw : 0))
+            readonly property real flH: Math.max(1, area.px(lh, area.height) - area.gap + (lres ? lres.dh : 0))
+            readonly property real flU0: (rx - lx) / Math.max(1e-6, lw)
+            readonly property real flU1: (rx + rw - lx) / Math.max(1e-6, lw)
+            readonly property real flV0: (ry - ly) / Math.max(1e-6, lh)
+            readonly property real flV1: (ry + rh - ly) / Math.max(1e-6, lh)
+
+            x: floating ? flX + Math.round(flU0 * flW) : area.px(rx, area.width) + dx
+            y: floating ? flY + Math.round(flV0 * flH) : area.px(ry, area.height) + dy
+            width: floating ? Math.max(1, Math.round(flU1 * flW) - Math.round(flU0 * flW)) : area.px(rw, area.width) - area.gap + dw
+            height: floating ? Math.max(1, Math.round(flV1 * flH) - Math.round(flV0 * flH)) : area.px(rh, area.height) - area.gap + dh
             opacity: area.dragging && area.dragBlockId === blockId && !floating ? 0.45 : 1
 
             onHeaderPressed: p => { dx0 = dx; dy0 = dy; area.beginDrag(pane, p); }
@@ -917,19 +987,6 @@ Item {
             Behavior on width { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
             Behavior on height { enabled: !Style.reduceMotion && !pane.interacting && area.splitDrags === 0; NumberAnimation { duration: Style.ms(140); easing.type: Easing.OutCubic } }
             Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
-
-            // Floating panes get a soft shadow drawn behind the card only, so
-            // the terminal itself is never rendered through an effect.
-            RectangularShadow {
-                visible: pane.floatingPane
-                z: -1
-                anchors.fill: parent
-                radius: Style.radius
-                offset.y: 10
-                blur: 30
-                spread: -4
-                color: Qt.rgba(0, 0, 0, Style.t.mode === "light" ? 0.18 : 0.42)
-            }
         }
     }
 

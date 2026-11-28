@@ -10,6 +10,7 @@ Rectangle {
     property real restOpacity: 0.62
     property bool showDot: false
     property bool active: false
+    readonly property bool hovered: mouse.containsMouse
     signal clicked()
 
     implicitWidth: 28

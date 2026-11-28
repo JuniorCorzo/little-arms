@@ -153,14 +153,23 @@ Item {
         onHoveredChanged: if (hovered && Prefs.focusFollowsMouse && card.hoverFocus) card.requestFocus(card.blockId)
     }
 
+    readonly property bool multiFloating: floatingPane && outerEdges !== 15
+    readonly property real tlRadius: !floatingPane || ((outerEdges & 3) === 3) ? Style.radius : 0
+    readonly property real trRadius: !floatingPane || ((outerEdges & 6) === 6) ? Style.radius : 0
+    readonly property real blRadius: !floatingPane || ((outerEdges & 9) === 9) ? Style.radius : 0
+    readonly property real brRadius: !floatingPane || ((outerEdges & 12) === 12) ? Style.radius : 0
+
     Rectangle {
         id: body
         anchors.fill: parent
-        radius: Style.radius
+        topLeftRadius: card.tlRadius
+        topRightRadius: card.trRadius
+        bottomLeftRadius: card.blRadius
+        bottomRightRadius: card.brRadius
         color: card.surface
         border.width: Prefs.highlightFocusedPane && card.focused ? 2 : 1
         border.color: Prefs.highlightFocusedPane && card.focused ? Style.activeBorderColor
-                    : card.floatingPane ? Style.t.popoverBorder
+                    : card.floatingPane && !card.multiFloating ? Style.t.popoverBorder
                     : card.fadeSurface ? Qt.tint(Style.t.chrome, Qt.alpha(Style.t.cardBorder, 0.35))
                     : Style.t.cardBorder
         Behavior on color { ColorAnimation { duration: Style.ms(140) } }
@@ -259,7 +268,7 @@ Item {
             text: Actions.displayTitle(card.info) || "shell"
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            color: card.focused || card.floatingPane ? Style.t.text : Style.t.textSecondary
+            color: card.focused || (card.floatingPane && !card.multiFloating) ? Style.t.text : Style.t.textSecondary
             font.family: Style.uiFont
             font.pixelSize: 13
             font.weight: Font.Medium
@@ -292,24 +301,89 @@ Item {
             spacing: 0
             opacity: hover.hovered ? 1 : card.focused ? 0.75 : 0.4
             Behavior on opacity { NumberAnimation { duration: Style.ms(120) } }
-            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "columns-2"; restOpacity: 0.45
-                visible: !card.floatingPane
+            IconButton { id: splitRightBtn; implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "columns-2"; restOpacity: 0.45
                 onClicked: card.act("pane.split.right") }
-            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "rows-2"; restOpacity: 0.45
-                visible: !card.floatingPane
+            IconButton { id: splitDownBtn; implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "rows-2"; restOpacity: 0.45
                 onClicked: card.act("pane.split.down") }
-            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "minus"; restOpacity: 0.45
-                visible: card.floatingPane
-                onClicked: card.act("pane.minimize_floating") }
-            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "copy"; restOpacity: 0.45
+            IconButton { id: floatBtn; implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "copy"
+                tint: card.floatingPane ? Style.t.accentText : Style.t.text
+                restOpacity: card.floatingPane ? 0.85 : 0.45
                 visible: card.floatingPane ? card.canDock : card.canFloat
                 onClicked: card.act("pane.float") }
-            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; restOpacity: 0.45
-                icon: card.filling ? "minimize-2" : "maximize-2"
-                visible: !card.floatingPane || card.filling
+            IconButton { id: zoomBtn; implicitWidth: 24; implicitHeight: 24; iconSize: 14; restOpacity: 0.45
+                icon: card.zoomed ? "minimize-2" : "maximize-2"
                 onClicked: card.act("pane.zoom") }
-            IconButton { implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "x"; restOpacity: 0.45
+            IconButton { id: minBtn; implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "minus"; restOpacity: 0.45
+                visible: card.floatingPane && !card.filling
+                onClicked: card.act("pane.minimize_floating") }
+            IconButton { id: closeBtn; implicitWidth: 24; implicitHeight: 24; iconSize: 14; icon: "x"; restOpacity: 0.45
                 onClicked: card.act("pane.close") }
+        }
+    }
+
+    // Hover tooltip pill below pane header buttons (matching Rex for Mac).
+    readonly property var hoveredButton:
+        splitRightBtn.hovered ? { btn: splitRightBtn, label: "Split Right", key: "Ctrl+Shift+D" } :
+        splitDownBtn.hovered  ? { btn: splitDownBtn,  label: "Split Down",  key: "Ctrl+Shift+E" } :
+        floatBtn.hovered      ? { btn: floatBtn,      label: card.floatingPane ? "Dock Pane" : "Float Pane", key: "Ctrl+Alt+Enter" } :
+        zoomBtn.hovered       ? { btn: zoomBtn,       label: card.zoomed ? "Unzoom Pane" : "Zoom Pane", key: "Ctrl+Shift+Enter" } :
+        minBtn.hovered        ? { btn: minBtn,        label: "Minimize",    key: "Ctrl+Alt+M" } :
+        closeBtn.hovered      ? { btn: closeBtn,      label: "Close Pane",  key: "Ctrl+Shift+W" } : null
+    property var shownTip: null
+    onHoveredButtonChanged: {
+        if (hoveredButton) {
+            if (shownTip) shownTip = hoveredButton;
+            else tipDelay.restart();
+        } else {
+            tipDelay.stop();
+            shownTip = null;
+        }
+    }
+    Timer { id: tipDelay; interval: 320; onTriggered: card.shownTip = card.hoveredButton }
+    Rectangle {
+        visible: !!card.shownTip && card.headerShown && !card.compactHeader
+        z: 6
+        y: header.height + 2
+        x: {
+            if (!card.shownTip) return 0;
+            const p = card.shownTip.btn.mapToItem(card, card.shownTip.btn.width / 2, 0);
+            return Math.max(8, Math.min(card.width - width - 8, p.x - width / 2));
+        }
+        width: tipRow.implicitWidth + 16
+        height: 26
+        radius: Style.r(7)
+        color: Style.t.container
+        border.width: 1
+        border.color: Style.t.popoverBorder
+        Row {
+            id: tipRow
+            anchors.centerIn: parent
+            spacing: 8
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: card.shownTip ? card.shownTip.label : ""
+                color: Style.t.text
+                font.family: Style.uiFont
+                font.pixelSize: 12
+                renderType: Text.NativeRendering
+            }
+            Rectangle {
+                visible: !!card.shownTip && !!card.shownTip.key
+                anchors.verticalCenter: parent.verticalCenter
+                width: tipKey.implicitWidth + 10
+                height: 18
+                radius: Style.r(4)
+                color: Style.t.field
+                Text {
+                    id: tipKey
+                    anchors.centerIn: parent
+                    text: card.shownTip ? card.shownTip.key : ""
+                    color: Style.t.textSecondary
+                    font.family: Style.uiFont
+                    font.pixelSize: 10
+                    renderType: Text.NativeRendering
+                }
+            }
         }
     }
 
@@ -398,10 +472,8 @@ Item {
                     : { title: "Float Pane", icon: "copy", shortcut: "Ctrl+Alt+Enter", enabled: card.canFloat, run: () => card.act("pane.float") },
                 ...(card.floatingPane
                     ? [{ title: "Minimize", icon: "minus", shortcut: "Ctrl+Alt+M", run: () => card.act("pane.minimize_floating") }] : []),
-                // A zoomed floating pane can be unzoomed from here too.
-                ...(!card.floatingPane || card.filling
-                    ? [{ title: "Zoom Pane", icon: card.filling ? "minimize-2" : "maximize-2", shortcut: "Ctrl+Shift+Enter",
-                         run: () => card.act("pane.zoom") }] : []),
+                { title: card.zoomed ? "Unzoom Pane" : "Zoom Pane", icon: card.zoomed ? "minimize-2" : "maximize-2", shortcut: "Ctrl+Shift+Enter",
+                  run: () => card.act("pane.zoom") },
                 { separator: true },
                 { title: "Close Pane", icon: "x", shortcut: "Ctrl+Shift+W", run: () => card.act("pane.close") },
                 { title: "Reset Terminal", icon: "rotate-ccw", run: () => card.act("pane.reset") },
@@ -493,7 +565,10 @@ Item {
     Rectangle {
         id: copyFlash
         anchors.fill: body
-        radius: Style.radius
+        topLeftRadius: card.tlRadius
+        topRightRadius: card.trRadius
+        bottomLeftRadius: card.blRadius
+        bottomRightRadius: card.brRadius
         color: Style.t.accent
         opacity: 0
         visible: opacity > 0.001

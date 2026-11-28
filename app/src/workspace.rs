@@ -2003,16 +2003,26 @@ impl State {
                 }
             }
             "pane.balance" => {
-                if let Some(view) = self.views.get(&s)
-                    && let Some(win) = active_window.as_deref().and_then(|w| window_of(view, w))
-                    && let Some(tiled) = win["layers"].as_array().and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled"))
-                {
-                    for (dir, before_id, after_id, ratio) in balanced_split_resizes(&tiled["layout"]) {
-                        send(
-                            "session.resize_pane",
-                            json!({"session_id": s, "direction": dir, "before_block_id": before_id,
-                                   "after_block_id": after_id, "ratio": ratio}),
-                        );
+                if let Some(view) = self.views.get(&s) {
+                    let target_layer = focused
+                        .as_deref()
+                        .and_then(|b| layer_of(view, b).map(|(_, l)| l))
+                        .or_else(|| {
+                            active_window
+                                .as_deref()
+                                .and_then(|w| window_of(view, w))
+                                .and_then(|win| {
+                                    win["layers"].as_array().and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled")).cloned()
+                                })
+                        });
+                    if let Some(layer) = target_layer {
+                        for (dir, before_id, after_id, ratio) in balanced_split_resizes(&layer["layout"]) {
+                            send(
+                                "session.resize_pane",
+                                json!({"session_id": s, "direction": dir, "before_block_id": before_id,
+                                       "after_block_id": after_id, "ratio": ratio}),
+                            );
+                        }
                     }
                 }
             }
@@ -2149,14 +2159,19 @@ impl State {
             self.fresh_view(&s).await;
             if let Some(view) = self.views.get(&s)
                 && let Some(win) = active_window.as_deref().and_then(|w| window_of(view, w))
-                && let Some(tiled) = win["layers"].as_array().and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled"))
             {
-                for (dir, before_id, after_id, ratio) in balanced_split_resizes(&tiled["layout"]) {
-                    self.control.send(
-                        "session.resize_pane",
-                        json!({"session_id": s, "direction": dir, "before_block_id": before_id,
-                               "after_block_id": after_id, "ratio": ratio}),
-                    );
+                let cur_focused = win["focused_block_id"].as_str();
+                let target_layer = cur_focused
+                    .and_then(|b| layer_of(view, b).map(|(_, l)| l))
+                    .or_else(|| win["layers"].as_array().and_then(|ls| ls.iter().find(|l| l["kind"] == "tiled")).cloned());
+                if let Some(layer) = target_layer {
+                    for (dir, before_id, after_id, ratio) in balanced_split_resizes(&layer["layout"]) {
+                        self.control.send(
+                            "session.resize_pane",
+                            json!({"session_id": s, "direction": dir, "before_block_id": before_id,
+                                   "after_block_id": after_id, "ratio": ratio}),
+                        );
+                    }
                 }
             }
         }
