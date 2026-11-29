@@ -19,29 +19,53 @@ A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/),
 
 Little Arms is a client only and requires a Rex server (either installed locally or reachable on a remote host). The Rex server is not distributed in public package repositories — follow the [Rex installation guide](https://www.superlogical.com/rex/docs/installation) (account sign-in required) to install it.
 
-### Arch Linux / Omarchy
+### Omarchy
 
-Install `little-arms`:
+Install `little-arms` from the Omarchy package repository:
 
 ```sh
 sudo pacman -S little-arms
 ```
 
-### Building from source
+### Arch Linux
+
+On standard Arch Linux (without the Omarchy repository), download the included [PKGBUILD](packaging/arch/PKGBUILD) and build/install it with `makepkg`:
+
+```sh
+mkdir -p /tmp/little-arms-pkg && cd /tmp/little-arms-pkg
+curl -fsSLO https://raw.githubusercontent.com/ryanrhughes/little-arms/main/packaging/arch/PKGBUILD
+makepkg -si
+```
+
+### Other Linux distributions (build from source)
+
+Little Arms targets Wayland and builds on any modern Linux distribution with Qt 6.9+ and Rust 1.90+.
 
 Dependencies:
 
 - Rust 1.90+ (`cargo`)
-- Qt 6.9+ (`qt6-base`, `qt6-declarative`, `qt6-wayland`, `qt6-svg`, `qt6-shadertools`)
-- `fontconfig`, `libnotify`, `libxkbcommon`, `wayland`
+- Qt 6.9+ development packages: Base, Declarative (Qt Quick), Wayland, SVG, and ShaderTools
+  - **Arch:** `qt6-base qt6-declarative qt6-wayland qt6-svg qt6-shadertools pkgconf`
+  - **Fedora:** `qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel qt6-qtsvg-devel qt6-qtshadertools-devel pkgconf-pkg-config`
+  - **Debian / Ubuntu:** `qt6-base-dev qt6-declarative-dev qt6-wayland-dev libqt6svg6-dev libqt6shadertools6-dev pkg-config`
+- System libraries: `fontconfig`, `libnotify`, `libxkbcommon`, `wayland` (plus their `-dev`/`-devel` headers on Fedora/Debian/Ubuntu)
 - Zig 0.17+ (only required to build `libghostty-vt`)
 
-Build `libghostty-vt` once (downloaded from Ghostty's release archive and checked against pinned SHA-256 hashes), then build and run the app:
+Clone the repo, build `libghostty-vt` once (downloaded from Ghostty's release archive and checked against pinned SHA-256 hashes), then build the app:
 
 ```sh
+git clone https://github.com/ryanrhughes/little-arms.git
+cd little-arms
 scripts/build-libghostty-vt.sh
 cargo build --release -p little-arms
-./target/release/little-arms
+```
+
+Run it directly from `./target/release/little-arms`, or install the binary, desktop entry, and icon for your user:
+
+```sh
+install -Dm755 target/release/little-arms ~/.local/bin/little-arms
+install -Dm644 packaging/little-arms.desktop ~/.local/share/applications/little-arms.desktop
+install -Dm644 packaging/icons/little-arms.svg ~/.local/share/icons/hicolor/scalable/apps/little-arms.svg
 ```
 
 To link against a prebuilt `libghostty-vt`, set `LIBGHOSTTY_VT_DIR` to a prefix containing `include/ghostty/vt.h` and `lib/libghostty-vt.a`.
