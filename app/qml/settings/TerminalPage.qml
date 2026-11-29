@@ -394,7 +394,7 @@ Flickable {
             title: "Keyboard"
             SettingRow {
                 title: "Show key sequence hints"
-                desc: "Show the keys that can come next after the first key of a sequence, such as the Ctrl+Space leader."
+                desc: "Show the keys that can come next after the first key of a sequence, such as the leader (Ctrl+Space by default)."
                 SettingSwitch {
                     checked: Prefs.showsKeySequenceHints
                     onToggled: on => Prefs.showsKeySequenceHints = on

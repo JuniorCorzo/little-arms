@@ -97,6 +97,7 @@ Settings {
     // Integrations, Shortcuts, Developer & Session state.
     property bool agentsNameSessions: false           // rex.agents.names-sessions
     property string customShortcuts: "{}"             // JSON map: actionName -> shortcut string
+    property string leaderShortcuts: "{}"             // JSON map: actionName -> key after the leader
     property bool developerModeEnabled: false
     property string terminalAnchor: "top"             // top, bottom
     property string lastSessionId: ""

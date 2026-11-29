@@ -93,7 +93,7 @@ You can rebind or clear any shortcut in **Settings > Shortcuts** (`Ctrl+,`).
 | `Ctrl+Shift+P` | Command Palette |
 | `Ctrl+,` | Settings |
 | `F11` | Toggle Full Screen |
-| `Ctrl+Space` | Leader key (press twice to send `Ctrl+Space` to the terminal) |
+| `Ctrl+Space` | Leader key (press twice to send it to the terminal) |
 
 ### Sessions
 
@@ -169,6 +169,8 @@ You can rebind or clear any shortcut in **Settings > Shortcuts** (`Ctrl+,`).
 | `Shift+PgUp` / `Shift+PgDown` | Scroll Page Up / Down (primary screen) |
 
 ### Leader Sequences (`Ctrl+Space`, then key)
+
+The leader key and the keys after it can be changed under **Leader** in **Settings > Shortcuts**: `Ctrl+S` as the leader for a tmux prefix, say, or `h` / `j` / `k` / `l` to focus panes.
 
 | Key | Action |
 | --- | --- |

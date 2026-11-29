@@ -3,10 +3,13 @@ import QtQuick.Effects
 import LittleArms
 import "Actions.js" as Actions
 
-// The key-sequence hint after Ctrl+Space: what each next key does.
+// The key-sequence hint after the leader: what each next key does.
 Rectangle {
     id: hint
     property bool shown: false
+    // The leader's chord ("Ctrl+Space") and the overrides of its keys.
+    property string chord: ""
+    property var overrides: ({})
     // The widest it may be (the window, less margins): fewer columns when
     // three don't fit.
     property real maxWidth: 100000
@@ -55,8 +58,10 @@ Rectangle {
         x: 16
         y: 14
         spacing: 5
-        Keycap { label: "Ctrl"; lit: true }
-        Keycap { label: "Space"; lit: true }
+        Repeater {
+            model: hint.chord.split("+")
+            delegate: Keycap { required property string modelData; label: modelData; lit: true }
+        }
         Text {
             anchors.verticalCenter: parent.verticalCenter
             leftPadding: 4
@@ -77,7 +82,7 @@ Rectangle {
         columnSpacing: 22
         rowSpacing: 8
         Repeater {
-            model: Actions.leaderHints
+            model: Actions.leaderKeys(hint.overrides).filter(k => k.hint && k.key)
             delegate: Row {
                 required property var modelData
                 spacing: 8
