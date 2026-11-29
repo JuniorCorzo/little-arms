@@ -152,6 +152,9 @@ public:
     // `scan`: its native scan code, which matches the key's repeats however
     // the layout reports them (Alt+Shift+1 as "1" or "!").
     Q_INVOKABLE void swallowHeldKey(int key, int scan = 0) { s_swallowedKey = key; s_swallowedScan = scan; }
+    // From a handler of interceptedKey: that key is for the program after
+    // all (the leader's chord pressed twice), and is typed as usual.
+    Q_INVOKABLE void passInterceptedKey() { m_passIntercepted = true; }
     static bool isSwallowed(const QKeyEvent *event)
     {
         if (s_swallowedScan != 0) return int(event->nativeScanCode()) == s_swallowedScan;
@@ -327,6 +330,7 @@ private:
     QColor m_selectionColor{0x2b, 0x3a, 0x55};
     bool m_active = false;
     bool m_interceptKeys = false;
+    bool m_passIntercepted = false;
     bool m_rebuildAll = true;
     qreal m_cellWidth = 8;
     qreal m_cellHeight = 16;

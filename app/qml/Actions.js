@@ -136,6 +136,73 @@ function expandShortcut(s) {
     return out;
 }
 
+// The chord a key press makes, as Settings > Shortcuts records it ("" for
+// none).
+function chordFor(key, modifiers) {
+    if (key === Qt.Key_Control || key === Qt.Key_Shift || key === Qt.Key_Alt || key === Qt.Key_Meta)
+        return "";
+    const isFnKey = key >= Qt.Key_F1 && key <= Qt.Key_F12;
+    const hasPrimaryMod = !!(modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier));
+    const shiftNav = !!(modifiers & Qt.ShiftModifier)
+        && (key === Qt.Key_PageUp || key === Qt.Key_PageDown || key === Qt.Key_Insert);
+    // Reject bare keys and Shift-only letters/F-keys so recording never
+    // hijacks text entry or TUI function keys, while still allowing
+    // Shift+PgUp/PgDown/Insert for scrollback and selection paste.
+    if (!hasPrimaryMod && !shiftNav) return "";
+    const parts = [];
+    if (modifiers & Qt.ControlModifier) parts.push("Ctrl");
+    if (modifiers & Qt.AltModifier) parts.push("Alt");
+    if (modifiers & Qt.ShiftModifier) parts.push("Shift");
+    if (modifiers & Qt.MetaModifier) parts.push("Meta");
+    const map = {};
+    map[Qt.Key_Return] = "Return"; map[Qt.Key_Enter] = "Enter";
+    map[Qt.Key_Tab] = "Tab"; map[Qt.Key_Backtab] = "Tab";
+    map[Qt.Key_Space] = "Space"; map[Qt.Key_Backspace] = "Backspace";
+    map[Qt.Key_PageUp] = "PgUp"; map[Qt.Key_PageDown] = "PgDown";
+    map[Qt.Key_Home] = "Home"; map[Qt.Key_End] = "End"; map[Qt.Key_Insert] = "Insert";
+    map[Qt.Key_Left] = "Left"; map[Qt.Key_Right] = "Right";
+    map[Qt.Key_Up] = "Up"; map[Qt.Key_Down] = "Down";
+    map[Qt.Key_Comma] = ","; map[Qt.Key_Less] = ",";
+    map[Qt.Key_Period] = "."; map[Qt.Key_Greater] = ".";
+    map[Qt.Key_Slash] = "/"; map[Qt.Key_Question] = "/";
+    map[Qt.Key_Backslash] = "\\"; map[Qt.Key_Bar] = "\\";
+    map[Qt.Key_Semicolon] = ";"; map[Qt.Key_Colon] = ";";
+    map[Qt.Key_Apostrophe] = "'"; map[Qt.Key_QuoteDbl] = "'";
+    map[Qt.Key_QuoteLeft] = "`"; map[Qt.Key_AsciiTilde] = "`";
+    map[Qt.Key_Equal] = "="; map[Qt.Key_Plus] = "=";
+    map[Qt.Key_Minus] = "-"; map[Qt.Key_Underscore] = "-";
+    map[Qt.Key_BracketLeft] = "["; map[Qt.Key_BraceLeft] = "[";
+    map[Qt.Key_BracketRight] = "]"; map[Qt.Key_BraceRight] = "]";
+    map[Qt.Key_Exclam] = "1"; map[Qt.Key_At] = "2"; map[Qt.Key_NumberSign] = "3";
+    map[Qt.Key_Dollar] = "4"; map[Qt.Key_Percent] = "5"; map[Qt.Key_AsciiCircum] = "6";
+    map[Qt.Key_Ampersand] = "7"; map[Qt.Key_Asterisk] = "8"; map[Qt.Key_ParenLeft] = "9";
+    map[Qt.Key_ParenRight] = "0";
+    let name = map[key] || "";
+    if (!name && key >= Qt.Key_A && key <= Qt.Key_Z) name = String.fromCharCode(key);
+    else if (!name && key >= Qt.Key_0 && key <= Qt.Key_9) name = String.fromCharCode(key);
+    else if (!name && isFnKey) name = "F" + (key - Qt.Key_F1 + 1);
+    if (!name) return "";
+    parts.push(name);
+    return parts.join("+");
+}
+
+// The key a press after the leader stands for ("" for none).
+function leaderKeyFor(text, key, modifiers) {
+    // Ctrl, Alt or Super with the key makes another chord, not the binding
+    // for its letter (Shift is part of some bindings).
+    if (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return "";
+    // Composed text from an input method (more than one character) is never
+    // a binding.
+    if (key === 0 && text.length > 1) return "";
+    // Letters by their key and Shift, not the text: Caps Lock turns k into
+    // K, and K closes the whole session.
+    if (key >= Qt.Key_A && key <= Qt.Key_Z) {
+        var c = String.fromCharCode(key).toLowerCase();
+        return (modifiers & Qt.ShiftModifier) ? c.toUpperCase() : c;
+    }
+    return text;
+}
+
 // Choices for the setting pages: one per choice setting in SettingsSchema.js
 // ("setting:<key>"), plus the older names menus still open.
 var pages = {};
@@ -206,48 +273,79 @@ function highlight(text, indices, color) {
     return out;
 }
 
-// Map a key pressed after the Ctrl+Space leader to an action, mirroring
-// Omarchy's tmux config (~/.config/tmux/tmux.conf).
-function leaderAction(text) {
-    switch (text) {
-    case "h": return { name: "pane.split.down" };
-    case "v": return { name: "pane.split.right" };
-    case "x": return { name: "pane.close" };
-    case "z": return { name: "pane.zoom" };
-    case "f": return { name: "pane.float" };
-    case "=": return { name: "pane.balance" };
-    case "c": return { name: "client.tab.new" };
-    case "k": return { name: "client.tab.close" };
-    case "r": return { page: "rename-tab" };
-    case "s": return { page: "sessions" };
-    case "C": return { name: "session.new" };
-    case "R": return { page: "rename-session" };
-    case "K": return { name: "session.close" };
-    case "P": return { name: "session.previous" };
-    case "N": return { name: "session.next" };
-    case "?": return { name: "client.palette.toggle" };
+// The keys after the leader and what they run, mirroring Omarchy's tmux
+// config (~/.config/tmux/tmux.conf). A key is one character as typed: "K" is
+// Shift+K. A row with no key waits to be given one in Settings > Shortcuts,
+// `hint: false` keeps one out of the hint, and `fixed` rows can't be changed.
+var leaderList = [
+    { name: "pane.split.down", key: "h", label: "Split down" },
+    { name: "pane.split.right", key: "v", label: "Split right" },
+    { name: "pane.close", key: "x", label: "Close pane" },
+    { name: "pane.zoom", key: "z", label: "Zoom" },
+    { name: "pane.float", key: "f", label: "Float / dock" },
+    { name: "pane.balance", key: "=", label: "Balance splits" },
+    { name: "pane.focus.left", key: "", label: "Focus pane left" },
+    { name: "pane.focus.down", key: "", label: "Focus pane down" },
+    { name: "pane.focus.up", key: "", label: "Focus pane up" },
+    { name: "pane.focus.right", key: "", label: "Focus pane right" },
+    { name: "client.tab.new", key: "c", label: "New tab" },
+    { name: "client.tab.close", key: "k", label: "Close tab" },
+    { name: "client.tab.rename", key: "r", label: "Rename tab" },
+    { name: "client.tab.goto", key: "1–9", label: "Go to tab", fixed: true },
+    { name: "session.switch", key: "s", label: "Sessions" },
+    { name: "session.new", key: "C", label: "New session" },
+    { name: "session.rename", key: "R", label: "Rename session" },
+    { name: "session.close", key: "K", label: "Close session", hint: false },
+    { name: "session.previous", key: "P", label: "Previous session" },
+    { name: "session.next", key: "N", label: "Next session" },
+    { name: "client.palette.toggle", key: "?", label: "Command palette", hint: false },
+];
+
+// The leader's keys with the overrides from Settings > Shortcuts applied
+// (action name -> key, "" for none). A key given to one action is taken from
+// the default that had it.
+function leaderKeys(overrides) {
+    overrides = overrides || {};
+    var taken = {};
+    for (var n in overrides)
+        if (overrides[n]) taken[overrides[n]] = n;
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < leaderList.length; i++) {
+        var e = leaderList[i];
+        var overridden = !e.fixed && Object.prototype.hasOwnProperty.call(overrides, e.name);
+        seen[e.name] = true;
+        out.push({
+            name: e.name, label: e.label, defaultKey: e.key, fixed: !!e.fixed, hint: e.hint !== false,
+            key: overridden ? overrides[e.name] : (!e.fixed && taken[e.key]) ? "" : e.key,
+            overridden: overridden
+        });
+    }
+    // Any other action, bound by hand in settings.ini.
+    for (var name in overrides) {
+        if (seen[name] || !overrides[name]) continue;
+        var a = list.find(function (x) { return x.name === name; });
+        if (a)
+            out.push({ name: name, label: a.title.replace(/…$/, ""), defaultKey: "", fixed: false, hint: true,
+                       key: overrides[name], overridden: true });
+    }
+    return out;
+}
+
+// Map a key pressed after the leader to an action.
+function leaderAction(text, overrides) {
+    if (!text) return null;
+    var keys = leaderKeys(overrides);
+    for (var i = 0; i < keys.length; i++) {
+        if (keys[i].fixed || keys[i].key !== text) continue;
+        var name = keys[i].name;
+        var a = list.find(function (x) { return x.name === name; });
+        return a && a.page ? { page: a.page } : { name: name };
     }
     if (text >= "1" && text <= "9")
         return { name: "client.tab.goto", args: { index: parseInt(text) } };
     return null;
 }
-
-var leaderHints = [
-    { key: "h", label: "Split down" },
-    { key: "v", label: "Split right" },
-    { key: "x", label: "Close pane" },
-    { key: "z", label: "Zoom" },
-    { key: "f", label: "Float / dock" },
-    { key: "=", label: "Balance splits" },
-    { key: "c", label: "New tab" },
-    { key: "k", label: "Close tab" },
-    { key: "r", label: "Rename tab" },
-    { key: "1–9", label: "Go to tab" },
-    { key: "s", label: "Sessions" },
-    { key: "C", label: "New session" },
-    { key: "R", label: "Rename session" },
-    { key: "P / N", label: "Prev / next session" },
-];
 
 // Shorten a path the way Rex's generated titles do: ~ for home.
 function shortPath(path) {

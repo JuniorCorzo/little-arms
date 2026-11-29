@@ -1789,7 +1789,7 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
     // sees wherever it goes.)
     if (m_interceptKeys) {
         // A held key's repeats aren't a second press: holding the leader's
-        // Ctrl+Space mustn't count as pressing it twice.
+        // chord mustn't count as pressing it twice.
         if (!event->isAutoRepeat()) {
             switch (event->key()) {
             case Qt::Key_Shift: case Qt::Key_Control: case Qt::Key_Alt: case Qt::Key_AltGr: case Qt::Key_Meta:
@@ -1798,10 +1798,16 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
                 s_swallowedKey = event->key();
                 s_swallowedScan = int(event->nativeScanCode());
             }
+            m_passIntercepted = false;
             emit interceptedKey(event->text(), event->key(), int(event->modifiers()));
         }
-        event->accept();
-        return;
+        // The leader's own chord pressed again is for the program: typed
+        // below like any key.
+        if (!m_passIntercepted) {
+            event->accept();
+            return;
+        }
+        m_passIntercepted = false;
     }
 
     // Typing clears the selection, as in Ghostty. Modifiers alone don't, so

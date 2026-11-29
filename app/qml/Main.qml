@@ -151,7 +151,15 @@ Window {
     function chordClaimed(seq) {
         return !!claimedChords[Actions.chordKey(seq)];
     }
+    readonly property var leaderOverrides: {
+        try { return JSON.parse(Prefs.leaderShortcuts || "{}"); }
+        catch (e) { return {}; }
+    }
+    // The leader's chord: Ctrl+Space unless Settings > Shortcuts gave it
+    // another, and empty when it has none.
+    readonly property string leaderChord: sequencesFor("client.leader", ["Ctrl+Space"])[0] || ""
     readonly property var builtinShortcutActions: ({
+        "client.leader": true,
         "client.palette.toggle": true, "client.settings": true, "client.window.fullscreen.toggle": true,
         "session.switch": true, "session.new": true, "session.next": true, "session.previous": true,
         "session.refresh": true,
@@ -864,32 +872,13 @@ Window {
             return; // wait for the real key
         leaderActive = false;
         if (key === Qt.Key_Escape) return;
-        const mods = modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier);
-        if (key === Qt.Key_Space && mods === Qt.ControlModifier) {
-            // Ctrl+Space twice sends Ctrl+Space through to the program.
-            // The terminal the keyboard is in, which a click can put ahead
-            // of Rex's focus.
-            const block = root.keyboardBlockId || panes.focusedBlockId;
-            const card = block ? panes.cardFor(block) : null;
-            if (card) card.typedElsewhere();
-            if (block) Workspace.sendKey(block, JSON.stringify({ key: "space", mods: "ctrl", consumed_mods: "", text: "",
-                                                                 unshifted_codepoint: 32, composing: false, action: "press" }));
+        if (leaderChord && Actions.chordKey(Actions.chordFor(key, modifiers)) === Actions.chordKey(leaderChord)) {
+            // The leader's chord twice sends it through to the program,
+            // typed by the terminal the keyboard is in.
+            if (leaderTerminal && leaderTerminal.passInterceptedKey) leaderTerminal.passInterceptedKey();
             return;
         }
-        // Ctrl, Alt or Super with the second key makes another chord, not
-        // the binding for its letter (Shift is part of some bindings).
-        if (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return;
-        // Letters by their key and Shift, not the text: Caps Lock turns k
-        // into K, and K closes the whole session.
-        let chord = text;
-        // Composed text from an input method (more than one character) is
-        // never a binding.
-        if (key === 0 && chord.length > 1) return;
-        if (key >= Qt.Key_A && key <= Qt.Key_Z) {
-            const c = String.fromCharCode(key).toLowerCase();
-            chord = (modifiers & Qt.ShiftModifier) ? c.toUpperCase() : c;
-        }
-        const action = Actions.leaderAction(chord);
+        const action = Actions.leaderAction(Actions.leaderKeyFor(text, key, modifiers), leaderOverrides);
         if (!action) return;
         if (action.page) commandPalette.show(action.page, "");
         else run(action.name, action.args);
@@ -1298,6 +1287,8 @@ Window {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 32
         shown: root.leaderActive && Prefs.showsKeySequenceHints
+        chord: root.leaderChord
+        overrides: root.leaderOverrides
     }
 
     CommandPalette {
@@ -1490,10 +1481,10 @@ Window {
     // Ghostty-style splits, Alt and Ctrl+Alt from Omarchy's tmux config, and
     // Ctrl+Space as the leader. A binding in init.lua will replace these once
     // the client reads its keymap from the server.
-    // Off while the leader waits, so a second Ctrl+Space reaches leaderKey,
-    // which sends it through to the program.
+    // Off while the leader waits, so a second press of its chord reaches
+    // leaderKey, which sends it through to the program.
     // Only in a terminal: the leader's next key has to reach one.
-    Shortcut { sequence: "Ctrl+Space"; autoRepeat: false; enabled: !root.modalOpen && !root.leaderActive && root.terminalFocused && !root.chordClaimed("Ctrl+Space")
+    Shortcut { sequences: root.sequencesFor("client.leader", ["Ctrl+Space"]); autoRepeat: false; enabled: sequences.length > 0 && !root.modalOpen && !root.leaderActive && root.terminalFocused
                onActivated: root.startLeader() }
     // The host sheet, paste prompt, and launch error sit above both; they keep
     // the keyboard until dismissed. ApplicationShortcut lets workspace chords
