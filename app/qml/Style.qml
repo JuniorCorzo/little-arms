@@ -7,10 +7,15 @@ import LittleArms
 QtObject {
     readonly property var t: JSON.parse(Theme.tokensJson)
 
+    readonly property bool kittyMinimal: Prefs.interfaceStyle === "kitty"
+    readonly property real bgOpacity: Math.max(0.3, Math.min(1.0, Prefs.backgroundOpacity))
+    readonly property bool transparentBg: bgOpacity < 0.999
+    readonly property color windowBg: Qt.alpha(kittyMinimal ? (t.terminalBackground || t.background) : t.chrome, bgOpacity)
+
     readonly property bool hyprCorners: Prefs.cornerStyle === "hyprland"
     readonly property bool compactPanes: Prefs.paneDensity === "compact"
-    readonly property real radius: hyprCorners ? t.hyprRadius : (compactPanes ? Math.min(t.radius, 6) : t.radius)
-    readonly property real gap: compactPanes ? 4 : 8
+    readonly property real radius: kittyMinimal ? 0 : (hyprCorners ? t.hyprRadius : (compactPanes ? Math.min(t.radius, 6) : t.radius))
+    readonly property real gap: (kittyMinimal && Prefs.kittyZeroGaps) ? 0 : (compactPanes ? 4 : 8)
     readonly property string uiFont: t.uiFont
     readonly property string monoFont: Prefs.terminalFontFamily || t.monoFont
     // Hyprland's animations off, or Settings > Interface > Animation > Off.

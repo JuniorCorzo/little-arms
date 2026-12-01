@@ -1126,7 +1126,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         }
     }
     if (!haveTerminal) {
-        root->background->setColor(m_background);
+        root->background->setColor(m_background.alphaF() < 1.0 ? Qt::transparent : m_background);
         root->images.clear(root->imagesBelow, root->imagesAbove);
         deleteChildren(root->rows);
         deleteChildren(root->links);
@@ -1190,15 +1190,21 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         defaultBg = bg;
         defaultFg = fg;
     }
-    root->background->setColor(defaultBg);
+    const QColor opaqueDefaultBg(defaultBg.rgb());
+    // Avoid double-blending when the pane/window already paints the translucent
+    // background behind us. Program-overridden backgrounds (OSC 11, reverse)
+    // still paint their own color.
+    const bool usingTransparentCardBg = m_background.isValid() && m_background.alphaF() < 1.0
+        && defaultBg.rgba() == m_background.rgba();
+    root->background->setColor(usingTransparentCardBg ? QColor(Qt::transparent) : defaultBg);
     // Selected cells: the selection color, made opaque on the background so
     // text can be checked against what's actually drawn.
     QColor selectionBg = m_selectionColor.isValid() ? m_selectionColor : QColor(0x2b, 0x3a, 0x55);
     if (selectionBg.alphaF() < 1.0) {
         const qreal a = selectionBg.alphaF();
-        selectionBg = QColor::fromRgbF(selectionBg.redF() * a + defaultBg.redF() * (1 - a),
-                                       selectionBg.greenF() * a + defaultBg.greenF() * (1 - a),
-                                       selectionBg.blueF() * a + defaultBg.blueF() * (1 - a));
+        selectionBg = QColor::fromRgbF(selectionBg.redF() * a + opaqueDefaultBg.redF() * (1 - a),
+                                       selectionBg.greenF() * a + opaqueDefaultBg.greenF() * (1 - a),
+                                       selectionBg.blueF() * a + opaqueDefaultBg.blueF() * (1 - a));
     }
 
     GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
@@ -1439,7 +1445,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
                 fg = best;
             }
             if (!isInvisible && (m_improveTextContrast || m_forceThemePalette)) {
-                const QColor effBg = cell.hasBg ? cell.bg : defaultBg;
+                const QColor effBg = cell.hasBg ? cell.bg : opaqueDefaultBg;
                 QColor opaqueFg = fg;
                 opaqueFg.setAlphaF(1.0);
                 if (contrast(opaqueFg, effBg) < 3.0) {

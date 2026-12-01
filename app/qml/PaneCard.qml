@@ -57,7 +57,7 @@ Item {
     readonly property bool lit: focused && (Window.active || !Prefs.usesInactivePaneStylesInInactiveWindows)
     readonly property bool fadeSurface: !lit && !floatingPane && (fadeMode === "surface" || fadeMode === "both")
     readonly property bool fadeContent: !lit && (fadeMode === "content" || fadeMode === "both")
-    readonly property string headerMode: Prefs.paneHeaderVisibility || "always"
+    readonly property string headerMode: (Style.kittyMinimal && Prefs.kittyHidePaneHeaders) ? "hidden" : (Prefs.paneHeaderVisibility || "always")
     readonly property bool headerShown: headerMode === "always" || floatingPane
                                         || (headerMode === "hover" && hover.hovered)
     // Whether the header has its own strip above the terminal. A hover
@@ -67,7 +67,11 @@ Item {
     // The handle (glyph and a short title, about 90 px) plus the buttons
     // don't fit: the header goes compact.
     readonly property bool compactHeader: width < 8 + 90 + 8 + buttons.implicitWidth + 8
-    readonly property color surface: fadeSurface ? Style.t.chrome : Style.t.card
+    readonly property color surface: Style.kittyMinimal
+        ? "transparent"
+        : (Style.transparentBg
+            ? Qt.alpha(Style.t.card, fadeSurface ? 0.0 : 0.14)
+            : (fadeSurface ? Style.t.chrome : Style.t.card))
 
     function takeFocus() { term.forceActiveFocus(); }
     function scrollPages(pages) { term.scrollPages(pages); }
@@ -163,7 +167,9 @@ Item {
         bottomLeftRadius: card.blRadius
         bottomRightRadius: card.brRadius
         color: card.surface
-        border.width: Prefs.highlightFocusedPane && card.focused ? 2 : 1
+        border.width: Style.kittyMinimal
+            ? (Prefs.highlightFocusedPane && card.focused ? 1 : 0)
+            : (Prefs.highlightFocusedPane && card.focused ? 2 : 1)
         border.color: Prefs.highlightFocusedPane && card.focused ? Style.activeBorderColor
                     : card.floatingPane && !card.multiFloating ? Style.t.popoverBorder
                     : card.fadeSurface ? Qt.tint(Style.t.chrome, Qt.alpha(Style.t.cardBorder, 0.35))
@@ -438,7 +444,9 @@ Item {
         terminalAnchor: Prefs.terminalAnchor
         // Follow body.color (not card.surface) so the terminal interior and
         // card frame animate in lockstep when focus changes between panes.
-        background: body.color
+        background: Style.transparentBg
+            ? Qt.alpha(Style.t.terminalBackground || Style.t.background, Style.bgOpacity)
+            : body.color
         themeBackground: Style.t.terminalBackground || Style.t.background
         ansiPalette: Style.t.palette || []
         // Another client may own a wider grid; draw only inside the pane.

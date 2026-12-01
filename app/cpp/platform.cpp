@@ -36,6 +36,7 @@ std::unique_ptr<QGuiApplication> la_new_gui_application(const QVector<QByteArray
     fmt.setRedBufferSize(8);
     fmt.setGreenBufferSize(8);
     fmt.setBlueBufferSize(8);
+    fmt.setAlphaBufferSize(8);
     QSurfaceFormat::setDefaultFormat(fmt);
 
     auto *holder = new ArgvHolder(args);

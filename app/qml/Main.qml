@@ -14,7 +14,7 @@ Window {
     minimumHeight: 320
     visible: true
     title: sessionLabel ? sessionLabel + " · Little Arms" : "Little Arms"
-    color: Style.t.chrome
+    color: Style.transparentBg ? "transparent" : Style.windowBg
     onClosing: close => {
         // Closing via the WM while a `-e` launch failed or never reached Rex
         // exits 1, matching Close / Escape / Enter. Rejecting the default close
@@ -40,7 +40,7 @@ Window {
     // Rex's toolbar layouts and visibility behavior.
     readonly property string layoutMode: Prefs.toolbarLayout
     readonly property bool vertical: layoutMode === "left" || layoutMode === "right"
-    readonly property bool toolbarHidden: Prefs.toolbarBehavior === "hidden"
+    readonly property bool toolbarHidden: Prefs.toolbarBehavior === "hidden" || (Style.kittyMinimal && Prefs.kittyHideChrome)
     readonly property bool toolbarHoverMode: Prefs.toolbarBehavior === "hover"
     property bool toolbarHovered: false
     property bool toolbarRevealed: false
@@ -640,7 +640,7 @@ Window {
 
     // The window's own color as an item too, so a grab of the content (the
     // --screenshot hook) shows it rather than black.
-    Rectangle { anchors.fill: parent; color: root.color; z: -1 }
+    Rectangle { anchors.fill: parent; color: Style.windowBg; z: -1 }
 
     // Actions the client performs itself; everything else goes to the server.
     Connections {

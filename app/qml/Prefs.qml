@@ -19,6 +19,11 @@ Settings {
     property bool vimMotionsInSearch: true
 
     // Appearance & panes.
+    property string interfaceStyle: "rex"             // rex, kitty
+    property real backgroundOpacity: 1.0              // 0.3..1.0 (1.0 = opaque)
+    property bool kittyHideChrome: true
+    property bool kittyHidePaneHeaders: true
+    property bool kittyZeroGaps: true
     property string colorScheme: "auto"               // auto, light, dark
     property string cornerStyle: "rex"                // rex, hyprland
     property bool tintWithTheme: true
